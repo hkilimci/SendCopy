@@ -282,6 +282,8 @@ class LiveTest {
         assertTrue(a.session.peers.value.isEmpty())
         wait("removal") { b.session.pairingCode.value == null && b.notices.any { "no longer in the group" in it } }
         // It can come back with the same code, and a member decides again.
+        // The relay makes it sign in again first.
+        wait("b online") { b.session.state.value == ConnectionState.Online }
         enter(b, a)
         assertEquals(old, b.session.pairingCode.value)
         a.session.leaveGroup()

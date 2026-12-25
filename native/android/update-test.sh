@@ -70,7 +70,10 @@ for _ in $(seq 90); do
         if tap 'text="(Install|INSTALL|Update|UPDATE)"'; then isAsked=yes; fi
     elif tap 'resource-id="skipWelcome"'; then :
     elif tap 'resource-id="installUpdate"'; then :
-    elif grep -q 'resource-id="closeSettings"' <<<"$content"; then "$ADB" shell input swipe 300 900 300 300 200
+    # The app looks for the new version by itself a moment after its start.
+    elif grep -qE 'resource-id="(checkNow|cancelUpdate)"' <<<"$content"; then :
+    # Slow, so that the page does not run past the button.
+    elif grep -q 'resource-id="settings"' <<<"$content"; then "$ADB" shell input swipe 300 1200 300 600 1000
     else tap 'resource-id="section.Settings"' || true
     fi
     sleep 1
