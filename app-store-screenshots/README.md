@@ -10,6 +10,7 @@ swift app-store-screenshots/render.swift
 
 PNG files are written to `app-store-screenshots/export/{ios,macos}/{locale}/{display type}/`.
 The renderer uses the existing screenshots in `screenshots/apple` and requires macOS.
+Run `ascelerate screenshot run` to capture the iPhone and iPad screens again, and `app-store-screenshots/capture-mac.sh` to capture the Mac screens. The terminal needs the macOS permission for screen recording to capture the Mac screens.
 Mac captures currently exist in English only. Capture Turkish Mac screens before exporting a Turkish Mac set.
 
 After reviewing the images, upload using ASCelerate with the appropriate app record and platform.

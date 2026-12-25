@@ -17,8 +17,8 @@ Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Andr
 
 <p>
   <img src="screenshots/apple/en-US/iPhone%2017%20Pro%20Max-01_History.png" alt="Clipboard history on an iPhone" width="32%">
-  <img src="screenshots/apple/en-US/iPhone%2017%20Pro%20Max-04_Pairing.png" alt="Pairing code on an iPhone" width="32%">
-  <img src="screenshots/apple/en-US/iPhone%2017%20Pro%20Max-05_Settings.png" alt="Settings on an iPhone" width="32%">
+  <img src="screenshots/apple/en-US/iPhone%2017%20Pro%20Max-02_Devices.png" alt="Devices on an iPhone" width="32%">
+  <img src="screenshots/apple/en-US/iPhone%2017%20Pro%20Max-03_Transfers.png" alt="Transfers on an iPhone" width="32%">
 </p>
 
 ## Architecture

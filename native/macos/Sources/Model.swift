@@ -121,7 +121,8 @@ final class AppModel:ObservableObject {
         receiveFolder=UserDefaults.standard.string(forKey:"sendcopy.receiveFolder").map{URL(fileURLWithPath:$0,isDirectory:true)} ?? downloads
         #if DEBUG
         if ProcessInfo.processInfo.environment["SENDCOPY_SCREENSHOT_DIR"] != nil {
-            connected=true
+            // The installed app can hold the shortcut, so the captures do not register it.
+            connected=true;shortcutActive=true
             pairingCode="river-stone-cloud-lamp"
             recentTransfers=[PastTransfer(screenshotID:"1",direction:.receive,title:"Project brief.pdf",peer:"iPad Pro",minutesAgo:2),PastTransfer(screenshotID:"2",direction:.send,title:"Design assets.zip",peer:"iPhone",minutesAgo:8),PastTransfer(screenshotID:"3",direction:.receive,title:"Meeting notes.txt",peer:"iPad Pro",minutesAgo:15)]
             peers=[Peer(id:"ipad",name:"iPad Pro",platform:"iPad",online:true,route:"paired"),Peer(id:"iphone",name:"iPhone",platform:"iPhone",online:true,route:"paired")]

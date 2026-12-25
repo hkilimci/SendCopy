@@ -47,8 +47,7 @@ private final class Stage {
             let model = host.model!
             switch page {
             case "history":
-                if ProcessInfo.processInfo.arguments.contains("-ASC_SCREENSHOT") { fillStoreHistory(model) }
-                else { fillHistory(model) }
+                if Self.isStore { fillStoreHistory(model) } else { fillHistory(model) }
             case "devices-offline": show(.devices, model)
             case "devices-no-group": try await connect(model)
             case "devices":
@@ -73,13 +72,13 @@ private final class Stage {
             case "transfers-empty": show(.transfers, model)
             case "transfers":
                 try await join(model)
-                try await fillTransfers(model)
+                if Self.isStore { try await fillStoreTransfers(model) } else { try await fillTransfers(model) }
                 show(.transfers, model)
             case "settings-offline":
                 show(.history, model)
                 model.isSettingsOpen = true
             case "settings":
-                fillHistory(model)
+                if Self.isStore { fillStoreHistory(model) } else { fillHistory(model) }
                 try await connect(model)
                 model.isSettingsOpen = true
             case "send":
@@ -89,6 +88,11 @@ private final class Stage {
             }
         } catch { fatalError("\(error)") }
     }
+
+    /// The captures for the App Store show what a person would see. The tests use long names, which must fit.
+    private static let isStore = ProcessInfo.processInfo.arguments.contains("-ASC_SCREENSHOT")
+
+    private static func name(_ short: String) -> String { isStore ? short : short + " of a person with a long name" }
 
     private func show(_ section: Presentation.Section, _ model: AppModel) {
         model.skipWelcome()
@@ -107,15 +111,19 @@ private final class Stage {
         _ = model.devices.typeWord("river stone cloud lamp", in: 0)
         model.devices.joinGroup()
         try await until("group") { model.devices.group != .none && model.activity.current == nil }
-        core.emit("devices-updated", #"{"devices":[\#(device("mac", "MacBook Pro of a person with a long name", "macos", true)),\#(device("android", "Pixel", "android", true)),\#(device("pc", "PC", "windows", false))]}"#)
+        // Apple does not accept other phones in the pictures of the App Store.
+        let others = Self.isStore
+            ? [device("ipad", "iPad", "ios", true), device("mini", "Mac mini", "macos", false)]
+            : [device("android", "Pixel", "android", true), device("pc", "PC", "windows", false)]
+        core.emit("devices-updated", #"{"devices":[\#(([device("mac", Self.name("MacBook Pro"), "macos", true)] + others).joined(separator: ","))]}"#)
         try await until("devices") { if case .member(let peers) = model.devices.group { peers.count == 3 } else { false } }
     }
 
     /// A join request, a device to save, and one known device for each rule.
     private func fillDevices(_ model: AppModel) async throws {
-        func known(_ id: String, _ name: String, _ more: String) -> String { #"{"knownDeviceId":"\#(id)","knownDeviceName":"\#(name)","knownDevicePlatform":"windows","isConnected":true,"action":"ask"\#(more)}"# }
-        core.answer("join_requests", #"[{"deviceId":"tablet","deviceName":"Tablet of a person with a long name","platform":"android"}]"#)
-        core.answer("contacts", #"[{"deviceId":"laptop","deviceName":"Laptop of a person with a long name","platform":"linux","fingerprint":"f","metAt":"1"}]"#)
+        func known(_ id: String, _ name: String, _ more: String) -> String { #"{"knownDeviceId":"\#(id)","knownDeviceName":"\#(name)","knownDevicePlatform":"\#(Self.isStore ? "macos" : "windows")","isConnected":true,"action":"ask"\#(more)}"# }
+        core.answer("join_requests", #"[{"deviceId":"tablet","deviceName":"\#(Self.isStore ? "iPad Air" : Self.name("Tablet"))","platform":"\#(Self.isStore ? "ios" : "android")"}]"#)
+        core.answer("contacts", #"[{"deviceId":"laptop","deviceName":"\#(Self.isStore ? "MacBook Air" : Self.name("Laptop"))","platform":"\#(Self.isStore ? "macos" : "linux")","fingerprint":"f","metAt":"1"}]"#)
         core.answer("known_devices", "[\(known("office", "Office", #","remoteAction":"allow","tag":"Work""#)),\(known("home", "Home", #","remoteAction":"oneTimeCode","tag":"Family""#)),\(known("new", "New", ""))]")
         core.emit("join-requests-changed")
         core.emit("known-devices-changed")
@@ -174,6 +182,25 @@ private final class Stage {
         model.send.send(to: "mac")
         try await until("recent transfers") { model.transfers.recent.count == 2 && model.activity.current == nil }
         model.send.begin(ClipEntry(text: "Shared by code", origin: "", now: Date()))
+        model.send.sendByCode()
+        try await until("code") { model.transfers.share != nil }
+    }
+
+    /// Two files and a text that arrive, a text that was sent, and our own code.
+    private func fillStoreTransfers(_ model: AppModel) async throws {
+        func offer(_ id: Int, _ name: String, _ size: Int) -> String {
+            #"{"transferId":"00000000-0000-0000-0000-00000000000\#(id)","fileName":"\#(name)","fileSize":\#(size),"senderDeviceId":"mac","senderDeviceName":"MacBook Pro","route":"paired"}"#
+        }
+        let isTurkish = Locale.preferredLanguages.first?.hasPrefix("tr") == true
+        core.answer("create_one_time_file", #"{"code":"123456","validitySeconds":600}"#)
+        core.answer("pending_offers", "[\(offer(1, isTurkish ? "Proje özeti.pdf" : "Project brief.pdf", 2_480_000)),\(offer(2, isTurkish ? "Tasarımlar.zip" : "Design assets.zip", 18_600_000))]")
+        core.emit("transfer-v2-offers")
+        core.emit("clipboard-incoming", #"{"clipboardTransferId":"7","text":"\#(isTurkish ? "Saat onda istasyonda buluşalım." : "Meet me at the station at ten.")","from":{"deviceName":"MacBook Pro"}}"#)
+        try await until("offers") { model.transfers.incomingCount == 3 }
+        model.send.begin(ClipEntry(text: isTurkish ? "Akşam görüşürüz!" : "See you this evening!", origin: "", now: Date()))
+        model.send.send(to: "mac")
+        try await until("recent transfers") { model.transfers.recent.count == 1 && model.activity.current == nil }
+        model.send.begin(ClipEntry(text: isTurkish ? "Toplantı notları" : "Meeting notes", origin: "", now: Date()))
         model.send.sendByCode()
         try await until("code") { model.transfers.share != nil }
     }
