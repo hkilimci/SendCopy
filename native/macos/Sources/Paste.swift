@@ -42,6 +42,12 @@ final class QuickPanel:NSPanel {
 
 @MainActor
 enum DirectPaste {
+    #if SENDCOPY_STORE
+    static var allowed:Bool{false}
+    static func request(){}
+    static func openSettings()async{}
+    static func send(to target:NSRunningApplication)async->Bool{false}
+    #else
     /// Accessibility comes first: a running app hears at once when the user allows it there. The answer to the
     /// second question can stay "no" until SendCopy starts again.
     static var allowed:Bool{AXIsProcessTrusted() || CGPreflightPostEventAccess()}
@@ -81,4 +87,5 @@ enum DirectPaste {
         down.post(tap:.cgSessionEventTap);up.post(tap:.cgSessionEventTap)
         return true
     }
+    #endif
 }

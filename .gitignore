@@ -9,6 +9,8 @@ backend/*.db-shm
 # Native builds
 rust-core/target/
 native/*/build/
+native/macos/store/build/
+app-store-screenshots/yuzu-appscreen/
 native/android/*/build/
 native/android/platform/jniLibs/
 .gradle/

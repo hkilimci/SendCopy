@@ -404,11 +404,15 @@ struct SettingsView:View {
                 Toggle(isOn:$model.copyReceived){Text("Copy received items");Text("Clipboard content from other devices is ready to paste at once.")}
             }header:{Text("Clipboard sync")}
             Section("Direct paste"){
+                #if SENDCOPY_STORE
+                Text("Return copies the item. Press ⌘V in your destination app to paste it.")
+                #else
                 if model.canPaste{Text("On. Return pastes into the app you were using.")}
                 else{
                     Text("Off. Return only copies. macOS requires Accessibility permission to paste into other apps; SendCopy uses it only to press ⌘V.")
                     Button("Allow direct paste…"){Task{await DirectPaste.openSettings()}}
                 }
+                #endif
             }
             Section("Privacy"){
                 Text("History stays on this Mac, encrypted with a Keychain-backed key. Copied text is sent on its own only when you turn that on above. Sensitive clipboard marks are respected, but not all apps mark secrets.").font(.caption).foregroundStyle(.secondary)
