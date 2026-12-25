@@ -157,8 +157,14 @@ private fun Updates(model: AppModel) {
 /** A line that shows a value and lets the user choose another one. */
 @Composable
 private fun ValueCell(text: String, value: String, tag: String, choose: () -> Unit) = Cell(Modifier.testTag(tag), choose) {
-    Text(text, Modifier.weight(1f))
-    Hint(value, style = MaterialTheme.typography.bodyLarge)
+    val hint = @Composable { Hint(value, style = MaterialTheme.typography.bodyLarge) }
+    if (isTight) Column(Modifier.weight(1f)) {
+        Text(text)
+        hint()
+    } else {
+        Text(text, Modifier.weight(1f))
+        hint()
+    }
 }
 
 /** A line that leads to the settings of Android. */
