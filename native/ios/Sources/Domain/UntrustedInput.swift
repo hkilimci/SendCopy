@@ -65,8 +65,11 @@ public enum ReceivedFile {
 }
 
 public enum RelayAddress {
-    /// The relay of SendCopy. The user can also choose an own one.
+    /// The relay of SendCopy. The user can also choose an own one. This is its first address. It stays the name of the relay in
+    /// the saved groups, transfers and settings, so it never changes.
     public static let sendCopy = "https://sendcopy-production.up.railway.app"
+    /// Where the relay of SendCopy is now.
+    public static let sendCopyNow = "https://relay.sendcopy.cc"
     private static let defaultPorts = ["https": 443, "wss": 443, "http": 80, "ws": 80]
 
     /// Returns one spelling for each relay, because saved groups and transfers refer to it.
@@ -85,6 +88,10 @@ public enum RelayAddress {
         let port = address.port.flatMap { $0 == defaultPorts[scheme] ? nil : ":\($0)" } ?? ""
         var path = address.percentEncodedPath[...]
         while path.hasSuffix("/") { path = path.dropLast() }
-        return "\(scheme)://\(host)\(port)\(path)"
+        let relay = "\(scheme)://\(host)\(port)\(path)"
+        return relay == sendCopyNow ? sendCopy : relay
     }
+
+    /// The address to connect to, for a relay from `normalize`.
+    public static func toConnect(_ relay: String) -> String { relay == sendCopy ? sendCopyNow : relay }
 }

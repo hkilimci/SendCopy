@@ -41,7 +41,7 @@ impl DeviceInfo {
 /// The relay of SendCopy. Its devices signed in with the seed itself before each
 /// relay got a key of its own, and the relay binds a device to its first key for
 /// good. If this relay gets another address, add that one here.
-const FIRST_RELAYS: [&str; 1] = ["wss://sendcopy-production.up.railway.app"];
+const FIRST_RELAYS: [&str; 2] = ["wss://sendcopy-production.up.railway.app", "wss://relay.sendcopy.cc"];
 
 /// The embedding app owns the seed and must store it in OS secure storage.
 /// This type intentionally provides neither Debug nor serialization.
@@ -126,6 +126,7 @@ mod tests {
         let key = |origin| identity.for_relay(origin).public_key_base64();
         // These must never change, because each relay remembers the key of a device.
         assert_eq!(key("wss://sendcopy-production.up.railway.app"), identity.public_key_base64());
+        assert_eq!(key("wss://relay.sendcopy.cc"), identity.public_key_base64());
         assert_eq!(key("wss://relay.example"), "4kdI4YO6GvfuEOweXGUgwzegyMMlMiRwSsyna7OQmDg=");
         let mut keys = vec![identity.public_key_base64(), key("wss://relay.example"), key("wss://relay.example:8443"), key("wss://other.example"), key("loopback")];
         keys.sort();

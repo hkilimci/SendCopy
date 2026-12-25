@@ -64,6 +64,15 @@ final class SessionTests {
 
     // Connection and group
 
+    @Test func theRelayOfSendCopyKeepsItsSavedNameAtItsNewAddress() async throws {
+        secrets.write("vault-key", Data(count: 32))
+        try FileManager.default.createDirectory(at: folder["data"], withIntermediateDirectories: true)
+        secrets.write("pairing:\(RelayAddress.sendCopy)", Data("one two".utf8))
+        let session = try await open()
+        try await session.connect(RelayAddress.sendCopyNow)
+        #expect(core.servers == [RelayAddress.sendCopyNow] && session.settings.server == RelayAddress.sendCopy && session.pairingCode == "one two")
+    }
+
     @Test func groupReturnsAfterARestart() async throws {
         core.answer("generate_pairing_code", #"{"pairingCode":"one two"}"#)
         var session = try await connect()

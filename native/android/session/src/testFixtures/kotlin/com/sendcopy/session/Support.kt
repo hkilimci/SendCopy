@@ -93,6 +93,7 @@ class FakeCore : Core {
     val calls = mutableListOf<JsonObject>()
     val cancelled = mutableListOf<String>()
     var connections = 0
+    val servers = mutableListOf<String>()
     /** Holds the attempts to connect while it is not complete. */
     var attempt: CompletableDeferred<Unit>? = null
     var isClosed = false
@@ -109,6 +110,7 @@ class FakeCore : Core {
 
     override suspend fun connect(server: String, identity: DeviceIdentity, deviceName: String) {
         connections++
+        servers += server
         attempt?.await()
     }
 

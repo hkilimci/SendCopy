@@ -27,6 +27,12 @@ struct UntrustedInputTests {
         #expect(RelayAddress.normalize("wss://relay.example.com:8443/a/") == "wss://relay.example.com:8443/a")
     }
 
+    @Test func theRelayOfSendCopyKeepsItsSavedName() {
+        for same in ["https://sendcopy-production.up.railway.app", "https://relay.sendcopy.cc/"] { #expect(RelayAddress.normalize(same) == RelayAddress.sendCopy) }
+        #expect(RelayAddress.toConnect(RelayAddress.sendCopy) == "https://relay.sendcopy.cc")
+        #expect(RelayAddress.toConnect("https://relay.example.com") == "https://relay.example.com")
+    }
+
     @Test(arguments: ["http://localhost:3000", "ws://127.0.0.1:3000", "http://[::1]:3000"])
     func thisPhoneIsReachedWithoutTls(address: String) { #expect(RelayAddress.normalize(address) == address) }
 

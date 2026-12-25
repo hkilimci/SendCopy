@@ -170,7 +170,7 @@ public final class TransfersModel {
         let share = progress?.waitingFor == nil ? Int((progress?.share ?? 0) * 100) : 0
         let percent = share > 0 ? share : nil
         let state = if let problem = job.problem, phase == .stopped { problem }
-            else if job.server != session.settings.server { "Waiting for \(job.server)" }
+            else if job.server != session.settings.server { "Waiting for \(job.server == RelayAddress.sendCopy ? "SendCopy" : job.server)" }
             else if phase == .waiting { "Waiting" }
             else if let reason = progress?.waitingFor { reason }
             else if let percent { "\(percent)%" }

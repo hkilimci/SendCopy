@@ -54,6 +54,13 @@ class UntrustedInputTest {
     }
 
     @Test
+    fun `The relay of SendCopy keeps its saved name at its new address`() {
+        for (same in listOf("https://sendcopy-production.up.railway.app", "https://relay.sendcopy.cc/")) assertEquals(RelayAddress.SENDCOPY, RelayAddress.normalize(same))
+        assertEquals("https://relay.sendcopy.cc", RelayAddress.toConnect(RelayAddress.SENDCOPY))
+        assertEquals("https://relay.example.com", RelayAddress.toConnect("https://relay.example.com"))
+    }
+
+    @Test
     fun `Only this phone is reached without TLS`() {
         for (local in listOf("http://localhost:3000", "ws://127.0.0.1:3000", "http://[::1]:3000")) assertEquals(local, RelayAddress.normalize(local))
         for (refused in listOf(

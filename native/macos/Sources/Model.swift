@@ -14,7 +14,10 @@ final class AppModel:ObservableObject {
     let panelList=HistoryBrowser(),libraryList=HistoryBrowser()
     @Published var section=AppSection.history
     /// The relay that SendCopy runs. Everybody can also use their own.
+    /// This is its first address. It stays the name of the relay in the saved groups and transfers, so it never changes.
     static let sendCopyRelay="https://sendcopy-production.up.railway.app"
+    /// Where the relay of SendCopy is now.
+    static let sendCopyAddress="https://relay.sendcopy.cc"
     @Published var ownRelay:Bool{didSet{UserDefaults.standard.set(ownRelay,forKey:"sendcopy.ownRelay")}}
     /// Address of the user's own relay.
     @Published var ownServer:String{didSet{UserDefaults.standard.set(ownServer,forKey:"sendcopy.server")}}
@@ -266,7 +269,8 @@ final class AppModel:ObservableObject {
     func connect(){
         guard !busy else{tell(Self.busyNote);return}
         guard let identity else{tell("Secure identity unavailable.");return}
-        let endpoint=server.trimmingCharacters(in:.whitespacesAndNewlines).trimmingCharacters(in:CharacterSet(charactersIn:"/"))
+        let typed=server.trimmingCharacters(in:.whitespacesAndNewlines).trimmingCharacters(in:CharacterSet(charactersIn:"/"))
+        let endpoint=typed==Self.sendCopyAddress ? Self.sendCopyRelay:typed
         guard let u=URLComponents(string:endpoint),let host=u.host,!host.isEmpty,u.user==nil,u.password==nil,
               u.scheme=="https"||u.scheme=="wss"||((u.scheme=="http"||u.scheme=="ws")&&["localhost","127.0.0.1","::1"].contains(host)) else{tell("Enter a TLS relay URL (HTTP only for localhost).");return}
         reconnect=true;nextReconnect=Date().addingTimeInterval(10)
@@ -277,7 +281,7 @@ final class AppModel:ObservableObject {
             // Without this, each new attempt would ask for Keychain access again.
             do{code=try Secrets.read(self.account(endpoint)).flatMap{String(data:$0,encoding:.utf8)}}catch{self.reconnect=false;throw error}
             let name=self.deviceName
-            try await self.attempt{try await self.core.connect(server:endpoint,identity:identity,name:name)}
+            try await self.attempt{try await self.core.connect(server:endpoint==Self.sendCopyRelay ? Self.sendCopyAddress:endpoint,identity:identity,name:name)}
             self.announcedName=name
             var member=true
             if let code{

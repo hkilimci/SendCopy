@@ -267,7 +267,7 @@ struct TransfersView:View {
     private func detail(_ job:TransferJob)->String{
         let peer=(job.direction == .send ? "To ":"From ")+job.peer
         if let problem=job.problem{return "\(peer) · \(problem)"}
-        if job.server != model.activeServer{return "\(peer) · Waiting for \(job.server)"}
+        if job.server != model.activeServer{return "\(peer) · Waiting for \(job.server==AppModel.sendCopyRelay ? "SendCopy":job.server)"}
         guard model.running.contains(job.id) else{return "\(peer) · Waiting"}
         if let waiting=model.progress[job.id]?.waitingFor{return "\(peer) · \(waiting)"}
         guard let done=model.progress[job.id]?.share,done>0 else{return job.direction == .send ? "\(peer) · Waiting for approval":"\(peer) · Starting"}

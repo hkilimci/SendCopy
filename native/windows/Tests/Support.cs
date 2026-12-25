@@ -77,6 +77,7 @@ sealed class FakeCore : ICore
     public readonly Dictionary<string, Func<JsonElement, Task<object?>>> Answers = [];
     public readonly List<string> Cancelled = [];
     public int Connections;
+    public List<string> Servers { get; } = [];
     /// Lets the test decide when an attempt to connect ends.
     public Task Connecting = Task.CompletedTask;
 
@@ -95,6 +96,7 @@ sealed class FakeCore : ICore
     public Task ConnectAsync(string server, DeviceIdentity identity, string deviceName)
     {
         Connections++;
+        Servers.Add(server);
         return Connecting;
     }
 

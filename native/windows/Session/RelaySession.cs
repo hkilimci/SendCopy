@@ -139,7 +139,7 @@ public sealed class RelaySession : IAsyncDisposable
         try
         {
             _announcedName = DeviceName;
-            await _core.ConnectAsync(address, _identity, _announcedName);
+            await _core.ConnectAsync(RelayAddress.ToConnect(address), _identity, _announcedName);
             Continue();
             var group = ReadSecret(GroupSecret(address));
             Joining = group is null ? ReadSecret(JoinSecret(address)) : null;

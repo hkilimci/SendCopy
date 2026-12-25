@@ -2,7 +2,7 @@ import Foundation
 
 public enum RelayAddress {
     /// The relay of SendCopy. The user can also choose an own one.
-    public static let sendCopy = "https://sendcopy-production.up.railway.app"
+    public static let sendCopy = "https://relay.sendcopy.cc"
 
     /// Nil when the address is not usable. The token opens the whole relay, so only a relay on this Mac may be reached without TLS.
     public static func url(_ input: String) -> URL? {

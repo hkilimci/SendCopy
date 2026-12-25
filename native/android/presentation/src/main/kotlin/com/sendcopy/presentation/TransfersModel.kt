@@ -4,6 +4,7 @@ import com.sendcopy.domain.IncomingOffer
 import com.sendcopy.domain.OneTimeShare
 import com.sendcopy.domain.PastTransfer
 import com.sendcopy.domain.ReceivedFile
+import com.sendcopy.domain.RelayAddress
 import com.sendcopy.domain.TransferDirection
 import com.sendcopy.domain.TransferJob
 import com.sendcopy.domain.TransferResult
@@ -187,7 +188,7 @@ class TransfersModel internal constructor(
         val percent = progress?.takeIf { it.waitingFor == null }?.let { (it.share * 100).toInt() }?.takeIf { it > 0 }
         val state = when {
             phase == TransferPhase.Stopped -> job.problem
-            job.server != session.settings.value.server -> "Waiting for ${job.server}"
+            job.server != session.settings.value.server -> "Waiting for ${if (job.server == RelayAddress.SENDCOPY) "SendCopy" else job.server}"
             phase == TransferPhase.Waiting -> "Waiting"
             phase == TransferPhase.Saving -> "Saving"
             progress?.waitingFor != null -> progress.waitingFor

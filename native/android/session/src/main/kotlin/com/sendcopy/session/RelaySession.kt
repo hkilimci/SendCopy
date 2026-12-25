@@ -362,7 +362,7 @@ class RelaySession private constructor(
         }
         try {
             val name = deviceName
-            core.connect(address, stored.identity, name)
+            core.connect(RelayAddress.toConnect(address), stored.identity, name)
             announcedName = name
             mustContinue()
             val saved = withContext(io) { secrets.read(groupSecret(address)) }

@@ -9,6 +9,7 @@ import com.sendcopy.domain.DeviceRule
 import com.sendcopy.domain.JoinRequest
 import com.sendcopy.domain.KnownDevice
 import com.sendcopy.domain.Peer
+import com.sendcopy.domain.RelayAddress
 import com.sendcopy.domain.RelayUsage
 import com.sendcopy.domain.SharedContent
 import com.sendcopy.domain.SharedFile
@@ -107,6 +108,15 @@ class SessionTest {
 
     private fun workFolders() = folder["data/staging"].list().orEmpty().toList()
     private val RelaySession.titles get() = history.current.value.entries.map { it.title }
+
+    @Test
+    fun `The relay of SendCopy keeps its saved name at its new address`() = test {
+        secrets.values["pairing:${RelayAddress.SENDCOPY}"] = "one two".encodeToByteArray()
+        val session = open().also { it.connect(RelayAddress.SENDCOPY_NOW) }
+        assertEquals(listOf(RelayAddress.SENDCOPY_NOW), core.servers.toList())
+        assertEquals(RelayAddress.SENDCOPY, session.settings.value.server)
+        assertEquals("one two", session.pairingCode.value)
+    }
 
     @Test
     fun `Group returns after a restart`() = test {

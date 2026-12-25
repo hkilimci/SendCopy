@@ -101,6 +101,7 @@ public final class FakeCore: Core {
     private var answers: [String: Answer] = [:]
     public private(set) var calls: [JSON] = []
     public private(set) var connections = 0
+    public private(set) var servers: [String] = []
     public private(set) var names: [String] = []
     private let cancelledIds = Locked<[String]>([])
     private let closed = Locked(false)
@@ -127,6 +128,7 @@ public final class FakeCore: Core {
 
     public func connect(server: String, identity: DeviceIdentity, deviceName: String) async throws {
         connections += 1
+        servers.append(server)
         names.append(deviceName)
         _ = try await answers["connect"]?(.null)
     }

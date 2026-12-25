@@ -431,7 +431,7 @@ public final class RelaySession {
         func mustContinue() throws { if current != connection { throw SessionError("The connection was interrupted.") } }
         do {
             let name = settings.deviceName
-            try await core.connect(server: address, identity: identity, deviceName: name)
+            try await core.connect(server: RelayAddress.toConnect(address), identity: identity, deviceName: name)
             try mustContinue()
             let (saved, asked) = try await inBackground { [secrets] in
                 let saved = try secrets.read(Self.groupSecret(address))

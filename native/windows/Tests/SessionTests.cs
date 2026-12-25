@@ -383,6 +383,8 @@ public class SessionTests : IDisposable
         Assert.Equal((Server, Server), (session.Settings.Server, session.Settings.OwnServer));
         await session.ConnectAsync(RelayAddress.SendCopy);
         Assert.Equal((RelayAddress.SendCopy, Server), (session.Settings.Server, session.Settings.OwnServer));
+        // The saved name is the first address, but the relay is at a new one.
+        Assert.Equal([Server, RelayAddress.SendCopyNow], _core.Servers);
     });
 
     [Fact]

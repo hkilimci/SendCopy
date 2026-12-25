@@ -148,6 +148,7 @@ public class StorageTests : IDisposable
     [InlineData("http://localhost:3000", "http://localhost:3000")]
     [InlineData("ws://127.0.0.1:3000/", "ws://127.0.0.1:3000")]
     [InlineData("http://[::1]:3000", "http://[::1]:3000")]
+    [InlineData("https://relay.sendcopy.cc/", RelayAddress.SendCopy)]
     [InlineData("http://relay.example.com", null)]
     [InlineData("https://user:secret@relay.example.com", null)]
     [InlineData("ftp://localhost", null)]
