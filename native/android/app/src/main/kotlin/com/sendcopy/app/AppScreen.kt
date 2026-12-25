@@ -80,6 +80,7 @@ interface Phone {
     fun openNotificationSettings()
     /** The page of SendCopy in the settings of Android, with its permissions and its use of the battery. */
     fun openAppSettings()
+    fun openPrivacyPolicy()
 }
 
 @Composable

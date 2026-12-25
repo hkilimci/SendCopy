@@ -69,6 +69,7 @@ fun SettingsScreen(model: AppModel, phone: Phone, close: () -> Unit) {
         }
         Group { ValueCell("Appearance", settings.appearance.name, "appearance") { isChoosingAppearance = true } }
         Group("History", "Up to 500 items or 32 MB. Pinned items stay.") { ValueCell("Keep for", Texts.keepDays(settings.keepDays), "keep") { isChoosingDays = true } }
+        Group { LinkCell("Privacy policy", "privacy", phone::openPrivacyPolicy) }
         Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
             Hint(SettingsModel.PRIVACY, style = MaterialTheme.typography.bodySmall)
             Hint("Version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)

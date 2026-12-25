@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SendCopy — Privacy policy</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<meta name="description" content="What the SendCopy app for Android and the SendCopy relay do with your data.">
+<style>
+/* No fonts or scripts from other sites, so that reading this page tells nobody else about it. */
+:root{color-scheme:light dark;--bg:#faf9fe;--text:#1a1626;--text-2:#524d68;--border:#d0cce0;--link:#6a3de6}
+@media (prefers-color-scheme:dark){:root{--bg:#07060e;--text:#e4e1ed;--text-2:#9d99b0;--border:#2a2740;--link:#ab73ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.65 system-ui,sans-serif}
+main{max-width:46rem;margin:0 auto;padding:3rem 1.25rem 4rem}
+h1{font-size:2rem;line-height:1.2;margin:1.5rem 0 .25rem}
+h2{font-size:1.25rem;margin:2.5rem 0 .5rem}
+p,ul{margin:.75rem 0}
+li{margin:.35rem 0}
+a{color:var(--link)}
+.date{color:var(--text-2)}
+.table{overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin:1rem 0}
+th,td{border:1px solid var(--border);padding:.6rem .75rem;text-align:left;vertical-align:top}
+</style>
+</head>
+<body>
+<main>
+<a href="index.html">SendCopy</a>
+<h1>Privacy policy</h1>
+<p class="date">Last updated: 25 December 2026</p>
+
+<p>This policy covers the SendCopy app for Android and the relay that the app uses at first. Hasan Harun Kilimci is responsible for both. You can reach us at <a href="mailto:contact@azrapps.com">contact@azrapps.com</a>.</p>
+
+<h2>In short</h2>
+<ul>
+<li>SendCopy has no accounts, no ads and no advertising trackers. We do not sell your data.</li>
+<li>What you send goes only to the devices that you choose.</li>
+<li>SendCopy has <strong>no end-to-end encryption</strong>. The connection to the relay is encrypted, but the relay itself can read the texts and files that pass through it. We do not look at them and do not keep them after delivery.</li>
+<li>The relay keeps a list of finished transfers for up to one year. It holds the names of the devices, the size and the time, but no texts, no files and no file names.</li>
+</ul>
+
+<h2>What stays on your phone</h2>
+<ul>
+<li><strong>History.</strong> Texts and pictures that you copied, sent or received with SendCopy, up to 500 items or 32 MB. Items are deleted after 30 days, unless you choose another time in Settings. Pinned items stay until you remove them. The history is encrypted with a key from the Android Keystore and is not part of Android backups.</li>
+<li><strong>Received files.</strong> They are saved in <code>Downloads/SendCopy</code>. They stay there until you delete them.</li>
+<li><strong>The key of your device.</strong> It proves to the relay that this is your phone. The key never leaves the phone.</li>
+</ul>
+
+<h2>What the relay processes</h2>
+<p>The relay connects your devices. It runs on servers of Railway (Railway Corporation), which can be outside your country.</p>
+<div class="table">
+<table>
+<tr><th>Data</th><th>Why</th><th>How long</th></tr>
+<tr><td>Texts that you send</td><td>To deliver them</td><td>Only during delivery. A text behind a one-time code is stored until the code is used or ends, and is deleted a few minutes later.</td></tr>
+<tr><td>Files that you send</td><td>To deliver them when your devices cannot reach each other directly</td><td>Parts of a file are only in memory during the transfer. They are not written to disk.</td></tr>
+<tr><td>Name, size and checksum of a file</td><td>To continue a transfer after an interruption</td><td>Until one hour after the end of the transfer</td></tr>
+<tr><td>Device: a random ID, public key, name and platform</td><td>To recognize your devices and show them to your group</td><td>Name and group until you leave the group. The ID and the public key stay, so that nobody else can use your ID.</td></tr>
+<tr><td>Known devices: name, platform and your rules for them</td><td>To send to devices outside your group</td><td>Until you remove them</td></tr>
+<tr><td>Devices that you met with a one-time code</td><td>So that you can save each other</td><td>30 days</td></tr>
+<tr><td>List of finished transfers: IDs, names and platforms of both devices, kind, size, route, result and times</td><td>To operate the relay, find faults and plan its capacity</td><td>Up to one year</td></tr>
+<tr><td>Amount of data that each device sent through the relay</td><td>For the monthly limit of your group</td><td>Until the next month begins</td></tr>
+<tr><td>IP address</td><td>To limit abuse, and to let your devices connect</td><td>In memory for a short time. It can be written to the server log when the relay refuses a connection.</td></tr>
+<tr><td>Server log: events with device IDs and device names</td><td>To find faults</td><td>As long as our plan at Railway keeps logs</td></tr>
+</table>
+</div>
+<p>When two devices are in the same network, files can go directly from one to the other. Then the relay does not see their content.</p>
+<p>You can choose another relay in Settings. Then its operator is responsible for the data there, and this policy does not cover it.</p>
+
+<h2>Google</h2>
+<p>SendCopy finds text in the pictures of your history, so that you can search and copy it. Google ML Kit, a part of Google Play services, does this on your phone. The pictures and the text are not sent to Google.</p>
+<p>ML Kit sends technical data to Google for diagnostics and usage analytics: device model and Android version, app name and version, identifiers of the device and the installation, speed, input and output sizes, settings and error codes. See <a href="https://developers.google.com/ml-kit/android-data-disclosure">what ML Kit collects</a> and the <a href="https://policies.google.com/privacy">privacy policy of Google</a>.</p>
+
+<h2>Who else receives data</h2>
+<ul>
+<li>The devices that you send to, and the members of your group. They see the name and platform of your device.</li>
+<li>Railway, which hosts the relay for us.</li>
+<li>Google, as described above.</li>
+<li>Authorities, if the law requires it.</li>
+</ul>
+
+<h2>Permissions of the app</h2>
+<ul>
+<li><strong>Clipboard:</strong> SendCopy reads it only when you tap Paste, or when you turned on that copied text goes to your group. Android allows this only while the app is open.</li>
+<li><strong>Camera:</strong> only to scan the QR code of a group. The pictures stay in memory and are not saved.</li>
+<li><strong>Notifications:</strong> to show incoming items and running transfers.</li>
+<li><strong>Network, running in the background and start with the phone:</strong> to receive items and to finish transfers.</li>
+<li><strong>Install apps:</strong> only when you open an APK file that you received. Android asks you first.</li>
+</ul>
+
+<h2>How to delete your data</h2>
+<ul>
+<li><strong>On the phone:</strong> clear the history in the app, or uninstall SendCopy. Files in <code>Downloads/SendCopy</code> must be deleted separately.</li>
+<li><strong>On the relay:</strong> open Devices and choose <em>Leave this group</em>. This deletes the entry of your device in the group. Remove known devices in the same place.</li>
+<li><strong>Everything else on the relay:</strong> write to <a href="mailto:contact@azrapps.com">contact@azrapps.com</a> with the name of your device. Because there are no accounts, we may ask for details that show that the device is yours.</li>
+</ul>
+<p>Depending on where you live, you can also have the right to see, correct or move your data, to object to its use, and to complain to a data protection authority. Write to us for this too.</p>
+
+<h2>Security</h2>
+<p>Connections to our relay use TLS. Direct transfers in the local network are encrypted with a key for each transfer. No system is perfectly safe, so do not send passwords or secrets through a relay that you do not trust.</p>
+
+<h2>Children</h2>
+<p>SendCopy is not made for children under 13, and we do not knowingly collect their data.</p>
+
+<h2>Changes</h2>
+<p>When this policy changes, we publish the new version here with a new date.</p>
+</main>
+</body>
+</html>

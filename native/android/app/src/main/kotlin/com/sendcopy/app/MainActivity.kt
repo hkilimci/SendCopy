@@ -93,6 +93,8 @@ class MainActivity : ComponentActivity(), Phone {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }
 
+    override fun openPrivacyPolicy() = start("Open $PRIVACY_POLICY in a browser.") { startActivity(Intent(Intent.ACTION_VIEW, PRIVACY_POLICY.toUri())) }
+
     private fun receive(intent: Intent) {
         // The list of recent apps starts an app with its old intent.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
@@ -123,5 +125,7 @@ class MainActivity : ComponentActivity(), Phone {
         const val PICKED_FOR = "pickedFor"
         const val ASKED = "askedForNotifications"
         const val NO_SETTINGS = "Open the settings of the phone, and look for SendCopy."
+        /** `landing/privacy.html`. Google Play needs a link to it in the app. */
+        const val PRIVACY_POLICY = "https://hkilimci.github.io/SendCopy/privacy.html"
     }
 }

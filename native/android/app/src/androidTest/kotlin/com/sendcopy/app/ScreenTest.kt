@@ -79,6 +79,7 @@ class ScreenTest {
         override fun askForNotificationsOnce() { calls += "ask" }
         override fun openNotificationSettings() { calls += "notifications" }
         override fun openAppSettings() { calls += "battery" }
+        override fun openPrivacyPolicy() { calls += "privacy" }
     }
 
     private class FakeClipboard : Clipboard {
@@ -307,6 +308,8 @@ class ScreenTest {
         rule.onNodeWithTag("deviceName").performScrollTo().performTextReplacement("Pocket")
         tap("rename")
         until("name") { session.deviceName == "Pocket" }
+        tap("privacy")
+        until("privacy policy") { "privacy" in phone.calls }
         tap("shareCopies")
         tap("copyReceived")
         until("clipboard") { model.settings.state.value.run { sharesCopies && !copiesReceived } }
