@@ -79,6 +79,12 @@ struct TransferJob:Codable,Equatable,Identifiable {
 struct PastTransfer:Codable,Equatable,Identifiable {
     enum Result:String,Codable{case done,cancelled,failed}
     let id:String;let direction:TransferJob.Direction;let title,peer:String;let ended:Date;let result:Result;let note:String?
+    #if DEBUG
+    init(screenshotID:String,direction:TransferJob.Direction,title:String,peer:String,minutesAgo:Double){
+        id=screenshotID;self.direction=direction;self.title=title;self.peer=peer
+        ended=Date().addingTimeInterval(-minutesAgo*60);result = .done;note=nil
+    }
+    #endif
     init(_ job:TransferJob,_ end:TransferJob.End,at ended:Date){
         id=job.id;direction=job.direction;title=job.title;peer=job.peer;self.ended=ended;result=end.result;note=end.note
     }

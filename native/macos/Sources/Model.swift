@@ -119,6 +119,20 @@ final class AppModel:ObservableObject {
         count=board.changeCount;paused=UserDefaults.standard.bool(forKey:"sendcopy.paused")
         let downloads=FileManager.default.urls(for:.downloadsDirectory,in:.userDomainMask).first ?? FileManager.default.homeDirectoryForCurrentUser
         receiveFolder=UserDefaults.standard.string(forKey:"sendcopy.receiveFolder").map{URL(fileURLWithPath:$0,isDirectory:true)} ?? downloads
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["SENDCOPY_SCREENSHOT_DIR"] != nil {
+            connected=true
+            pairingCode="river-stone-cloud-lamp"
+            recentTransfers=[PastTransfer(screenshotID:"1",direction:.receive,title:"Project brief.pdf",peer:"iPad Pro",minutesAgo:2),PastTransfer(screenshotID:"2",direction:.send,title:"Design assets.zip",peer:"iPhone",minutesAgo:8),PastTransfer(screenshotID:"3",direction:.receive,title:"Meeting notes.txt",peer:"iPad Pro",minutesAgo:15)]
+            peers=[Peer(id:"ipad",name:"iPad Pro",platform:"iPad",online:true,route:"paired"),Peer(id:"iphone",name:"iPhone",platform:"iPhone",online:true,route:"paired")]
+            for (origin, text) in [("iPad", "Meeting notes\nMonday 10:00 AM"), ("iPhone", "See you this evening!"), ("MacBook Pro", "Design files are ready."), ("iPad", "https://example.com/project-plan")] {
+                history.insert(ClipEntry(parts:[ClipPart(format:"text",data:Data(text.utf8))],origin:origin))
+            }
+            if let first=history.entries.first { history.pin(first.id) }
+            panelList.update(history);libraryList.update(history)
+            return
+        }
+        #endif
         do{
             let vault=try Vault.open(),store=HistoryStore(vault:vault)
             history=try store.load();identity=try Secrets.identity()

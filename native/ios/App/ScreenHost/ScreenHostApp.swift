@@ -46,7 +46,9 @@ private final class Stage {
             try await until("start") { host.model != nil }
             let model = host.model!
             switch page {
-            case "history": fillHistory(model)
+            case "history":
+                if ProcessInfo.processInfo.arguments.contains("-ASC_SCREENSHOT") { fillStoreHistory(model) }
+                else { fillHistory(model) }
             case "devices-offline": show(.devices, model)
             case "devices-no-group": try await connect(model)
             case "devices":
@@ -123,6 +125,18 @@ private final class Stage {
     private func device(_ id: String, _ name: String, _ platform: String, _ isOnline: Bool) -> String { #"{"deviceId":"\#(id)","deviceName":"\#(name)","platform":"\#(platform)","isConnected":\#(isOnline)}"# }
 
     private static let longName = "A very long file name of a yearly report that nobody can read in one line 2026.pdf"
+
+    private func fillStoreHistory(_ model: AppModel) {
+        show(.history, model)
+        let tr = Locale.preferredLanguages.first?.hasPrefix("tr") == true
+        let entries = tr
+            ? [("MacBook Pro", "https://example.com/proje-planı"), ("iPad", "Toplantı notları\nPazartesi 10.00"), ("MacBook Pro", "Tasarım dosyaları hazır."), ("iPhone", "Akşam görüşürüz!")]
+            : [("MacBook Pro", "https://example.com/project-plan"), ("iPad", "Meeting notes\nMonday 10:00 AM"), ("MacBook Pro", "Design files are ready."), ("iPhone", "See you this evening!")]
+        for (origin, text) in entries {
+            if let entry = ClipEntry(created: Date(), origin: origin, parts: [.text(text)], files: []) { host.history!.add(entry) }
+        }
+        if let row = model.history.rows.last { model.history.togglePin(row.id) }
+    }
 
     private func fillHistory(_ model: AppModel) {
         show(.history, model)

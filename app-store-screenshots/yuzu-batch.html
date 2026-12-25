@@ -1,0 +1,21 @@
+<!doctype html><html lang="tr"><meta charset="utf-8"><title>YUZU SendCopy Export</title>
+<h1>YUZU SendCopy export</h1><p id="status">Başlatılıyor…</p>
+<script>
+const jobs=[['phone','en-US'],['tablet','en-US'],['phone','tr-TR'],['tablet','tr-TR'],['mac','en-US']];
+let index=0, frame;
+function next(){
+  if(frame) frame.remove();
+  if(index===jobs.length){document.querySelector('#status').textContent='24 PNG tamamlandı.';return;}
+  const [device,locale]=jobs[index];
+  document.querySelector('#status').textContent=(index+1)+' / '+jobs.length+' '+device+' '+locale;
+  frame=document.createElement('iframe');
+  frame.style='width:1200px;height:800px;position:absolute;left:-1500px';
+  frame.src='/app-store-screenshots/yuzu-appscreen/index.html?device='+device+'&lang='+locale+'&export=1&revision=2';
+  document.body.append(frame);
+}
+addEventListener('message',event=>{
+  if(event.origin!==location.origin || event.source!==frame?.contentWindow || event.data?.type!=='yuzu-done')return;
+  index++;next();
+});
+next();
+</script></html>

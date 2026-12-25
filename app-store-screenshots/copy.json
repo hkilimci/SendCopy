@@ -1,0 +1,16 @@
+{
+  "en-US": [
+    ["Clipboard across devices", "Keep copied text close on every device."],
+    ["Pair your devices", "Connect your iPhone, iPad and Mac."],
+    ["Send files directly", "Move files between your paired devices."],
+    ["Pair with a code", "Use the QR code to connect a device."],
+    ["Make it yours", "Choose how SendCopy works for you."]
+  ],
+  "tr-TR": [
+    ["Pano tüm cihazlarında", "Kopyaladığın metinlere her cihazdan ulaş."],
+    ["Cihazlarını eşleştir", "iPhone, iPad ve Mac cihazlarını bağla."],
+    ["Dosyalarını doğrudan gönder", "Eşleşen cihazların arasında dosya aktar."],
+    ["Kodla eşleştir", "QR koduyla bir cihazı bağla."],
+    ["SendCopy’yi özelleştir", "SendCopy’yi kendine göre ayarla."]
+  ]
+}

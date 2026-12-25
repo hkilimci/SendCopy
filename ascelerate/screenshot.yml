@@ -1,0 +1,16 @@
+project: native/ios/App/SendCopy.xcodeproj
+scheme: Screenshots
+devices:
+  - simulator: iPhone 17 Pro Max
+  - simulator: iPad Pro 13-inch (M5)
+languages:
+  - en-US
+  - tr-TR
+outputDirectory: ./screenshots/apple
+helperPath: native/ios/App/UITests/ScreenshotHelper.swift
+overrideStatusBar: true
+clearPreviousScreenshots: true
+eraseSimulator: false
+localizeSimulator: true
+headless: true
+waitAfterEraseAndReboot: 0

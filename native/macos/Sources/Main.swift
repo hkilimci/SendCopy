@@ -20,6 +20,37 @@ final class AppDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate{
         // Restrict plaintext staging files and other app-created files.
         umask(0o077)
         let model=AppModel();self.model=model
+        #if DEBUG
+        if let directory=ProcessInfo.processInfo.environment["SENDCOPY_SCREENSHOT_DIR"] {
+            NSApp.appearance=NSAppearance(named:.aqua)
+            showMain(.history)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds:2_000_000_000)
+                guard let window=self.window else { NSApp.terminate(nil);return }
+                window.setContentSize(NSSize(width:960,height:600))
+                for (section, filename) in [(AppSection.history,"01_History.png"),(.devices,"02_Devices.png"),(.transfers,"03_Transfers.png"),(.settings,"04_Settings.png")] {
+                model.section=section
+                try? await Task.sleep(nanoseconds:1_500_000_000)
+                let capture=Process()
+                let destination=URL(fileURLWithPath:directory).appendingPathComponent(filename)
+                let temporary=FileManager.default.temporaryDirectory.appendingPathComponent("sendcopy-window-\(UUID().uuidString).png")
+                capture.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture")
+                capture.arguments=["-x","-o","-l",String(window.windowNumber),temporary.path]
+                if (try? capture.run()) != nil {
+                    capture.waitUntilExit()
+                    if capture.terminationStatus==0, let data=try? Data(contentsOf:temporary), let picture=NSImage(data:data), picture.size.width>100 {
+                        try? data.write(to:destination)
+                        try? FileManager.default.removeItem(at:temporary)
+                        continue
+                    }
+                }
+                fputs("Window capture failed. Check macOS Screen Recording permission.\n",stderr)
+                }
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        #endif
         let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength);self.statusItem=item
         item.button?.image=Logo.image(plain:model.plainIcon)
         model.appearance.apply()
