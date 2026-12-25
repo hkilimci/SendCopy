@@ -2,7 +2,7 @@
 
 SendCopy shares the clipboard and files between macOS, Windows, Android and iOS. Files go directly over the local network when both devices reach each other, and otherwise through a relay that you can run yourself.
 
-There are no ready-made packages yet, so build the apps yourself. The relay can read what passes through it: SendCopy has no end-to-end encryption.
+There are no ready-made packages yet, so build the apps yourself.
 
 ## Architecture
 
