@@ -34,6 +34,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import com.sendcopy.domain.AppVersion
 import com.sendcopy.domain.ClipEntry
 import com.sendcopy.domain.ClipFormat
 import com.sendcopy.domain.ClipPart
@@ -45,6 +46,9 @@ import com.sendcopy.presentation.AppModel
 import com.sendcopy.presentation.Clipboard
 import com.sendcopy.presentation.GroupUi
 import com.sendcopy.presentation.Section
+import com.sendcopy.presentation.UpdateStatus
+import com.sendcopy.presentation.Updater
+import com.sendcopy.session.AppRelease
 import com.sendcopy.session.Appearance
 import com.sendcopy.session.FakeCore
 import com.sendcopy.session.MemorySecrets
@@ -134,10 +138,10 @@ class ScreenTest {
         }
     }
 
-    private fun open(skipsWelcome: Boolean = true) {
+    private fun open(skipsWelcome: Boolean = true, updater: Updater? = null) {
         act {
             session = RelaySession.open(SessionOptions(folder["data"], "Phone"), MemorySecrets(), TestFiles(folder["Download"]), CoroutineScope(Dispatchers.Main), core, clock, Dispatchers.Unconfined) { ByteArray(32) }
-            model = AppModel(session, clipboard, CoroutineScope(Dispatchers.Main), clock)
+            model = AppModel(session, clipboard, CoroutineScope(Dispatchers.Main), clock, updater)
             model.setVisible(true)
         }
         show { AppScreen(model, phone) }
@@ -296,6 +300,32 @@ class ScreenTest {
         tap("deleteKnown")
         tap("confirm")
         until("deleted") { core.callsTo("delete_known_device").size == 1 }
+    }
+
+    @Test
+    fun aNewVersionIsShownAndInstalled() {
+        val installed = CompletableDeferred<AppRelease>()
+        open(updater = object : Updater {
+            override val version = AppVersion.read("1.0.0")!!
+            override suspend fun newest() = AppRelease(AppVersion.read("1.2.0")!!, "https://example.com/a.apk", 1 shl 20, "")
+            override suspend fun install(release: AppRelease, progress: (Float) -> Unit) {
+                progress(0.5f)
+                installed.complete(release)
+                CompletableDeferred<Unit>().await()
+            }
+        })
+        rule.onNodeWithTag("updateBadge", useUnmergedTree = true).assertDoesNotExist()
+        go(Section.Settings)
+        tap("checkNow")
+        until("new version") { model.updates.state.value?.available == "1.2.0" }
+        tap("installUpdate")
+        until("download") { model.updates.state.value?.status == UpdateStatus.Downloading(50) && installed.isCompleted }
+        tap("cancelUpdate")
+        until("cancelled") { model.updates.state.value?.status == UpdateStatus.Idle }
+        tap("checkUpdates")
+        until("setting") { model.updates.state.value?.isAutomatic == false }
+        tap("closeSettings")
+        rule.waitUntil(30_000) { rule.onAllNodesWithTag("updateBadge", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		04C3DB0BB7C4BE7A91E601CF /* UpdateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A56CE7257F7F98E8973B13 /* UpdateView.swift */; };
 		06919B2F100AFF6BEDA5788C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5AB11DE77E5BF56C8F566906 /* Assets.xcassets */; };
 		07D52B85856CB25A7FC51754 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = 9DA7DE294A8A55C1EA1D26DF /* LICENSE */; };
 		0AE719376D28C1EB55741024 /* Logo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E759CED8C624DD3FA8EB0A0 /* Logo.swift */; };
@@ -16,6 +17,7 @@
 		308112AB168AC46EA6CF18EB /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA447529DE2675B5781251C6 /* Model.swift */; };
 		3ED88C1058E008A629E0E513 /* SendCopyCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100044BAF0A45D95DFFF4F0 /* SendCopyCore.swift */; };
 		44EB992A49C45FA8581176C3 /* Preview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37A92B2EEE4E8CA0E20D9AC7 /* Preview.swift */; };
+		484DB21E470DF3EA4F2305CA /* Update.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86D71E0641A0FF8CA80B4E79 /* Update.swift */; };
 		4D00574360413473270E556F /* LoginItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5BA8E13F88DB316EFEC225C /* LoginItem.swift */; };
 		6D6CDE8C4E922E92D3EFE89C /* Core.swift in Sources */ = {isa = PBXBuildFile; fileRef = F52B9F5DFC775DA586B8D4FA /* Core.swift */; };
 		868436CF8D5E0CA744EAD0C3 /* Shortcut.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD60CBCC729EBD9E7D8334AE /* Shortcut.swift */; };
@@ -40,12 +42,14 @@
 		7116B632F25CBC1E203672B1 /* Main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Main.swift; sourceTree = "<group>"; };
 		75AF36DFACD6A60DB9F88A43 /* SendCopy.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SendCopy.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		836ACCA382717CC7CFFBF2C2 /* Paste.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Paste.swift; sourceTree = "<group>"; };
+		86D71E0641A0FF8CA80B4E79 /* Update.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Update.swift; sourceTree = "<group>"; };
 		86D799DA5CF12EF20C69AA1A /* MainWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWindow.swift; sourceTree = "<group>"; };
 		9DA7DE294A8A55C1EA1D26DF /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
 		B100044BAF0A45D95DFFF4F0 /* SendCopyCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendCopyCore.swift; sourceTree = "<group>"; };
 		B12EAB3E4D1BEAD5B6FE0ED3 /* Shared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared.swift; sourceTree = "<group>"; };
 		BA447529DE2675B5781251C6 /* Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Model.swift; sourceTree = "<group>"; };
 		C5BA8E13F88DB316EFEC225C /* LoginItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginItem.swift; sourceTree = "<group>"; };
+		D1A56CE7257F7F98E8973B13 /* UpdateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateView.swift; sourceTree = "<group>"; };
 		D4D13AC2DDD435E59D6B8EB5 /* Panel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panel.swift; sourceTree = "<group>"; };
 		DD60CBCC729EBD9E7D8334AE /* Shortcut.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shortcut.swift; sourceTree = "<group>"; };
 		F52B9F5DFC775DA586B8D4FA /* Core.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core.swift; sourceTree = "<group>"; };
@@ -69,6 +73,8 @@
 				B12EAB3E4D1BEAD5B6FE0ED3 /* Shared.swift */,
 				DD60CBCC729EBD9E7D8334AE /* Shortcut.swift */,
 				18C6D4235A00996DEA3D54B5 /* Transfers.swift */,
+				86D71E0641A0FF8CA80B4E79 /* Update.swift */,
+				D1A56CE7257F7F98E8973B13 /* UpdateView.swift */,
 			);
 			name = Sources;
 			path = ../Sources;
@@ -228,6 +234,8 @@
 				2E41EFF6A9B7DDC85B7FA59F /* Shared.swift in Sources */,
 				868436CF8D5E0CA744EAD0C3 /* Shortcut.swift in Sources */,
 				FD235818B89748DA72F71C17 /* Transfers.swift in Sources */,
+				484DB21E470DF3EA4F2305CA /* Update.swift in Sources */,
+				04C3DB0BB7C4BE7A91E601CF /* UpdateView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -314,7 +322,7 @@
 					"@executable_path/../Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/build/rust/release";
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 1.0.0;
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = "$(SRCROOT)/build/rust/release/libsendcopy_core.a -framework Security -framework SystemConfiguration";
 				PRODUCT_BUNDLE_IDENTIFIER = com.azrapps.sendcopy;
@@ -398,7 +406,7 @@
 					"@executable_path/../Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/build/rust/release";
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 1.0.0;
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = "$(SRCROOT)/build/rust/release/libsendcopy_core.a -framework Security -framework SystemConfiguration";
 				PRODUCT_BUNDLE_IDENTIFIER = com.azrapps.sendcopy;

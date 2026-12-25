@@ -130,7 +130,7 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
 ### S6 Native apps
 - paths: `native/macos/**`, `native/windows/**`, `native/android/**`, `native/ios/**`, `native/apple/**`
 - reached by: P2, P3, P4, P9
-- input: names, texts, images and files of other devices, the system clipboard, content from share menus, the file manager and the camera.
+- input: names, texts, images and files of other devices, the system clipboard, content from share menus, the file manager and the camera, the newest release on GitHub.
 - invariants:
   - I1 Seeds, vault keys and pairing codes are in the Keychain (macOS, iOS), in files under a key of the Android Keystore, or under DPAPI. Enforced: `native/macos/Sources/Clipboard.swift`, `native/ios/Sources/Platform/KeychainSecrets.swift`, `KeystoreSecrets`, `DpapiSecrets`.
   - I2 History and transfers are saved with AES-GCM under the vault key. Enforced: `Vault` of each app.
@@ -141,7 +141,8 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
   - I7 Another app cannot make SendCopy send its own files, and nothing is sent before the user chooses a device. Enforced: `SharedStorage.isForeign` (Android), `Inbox` and `Vault.holds` (iOS), `MessageWindow` (Windows, accepts only one full path).
   - I8 Large images are refused before they are decoded on Android and iOS, and before text is read from them on Apple systems. Enforced: `PngImage`, `PictureText`.
   - I9 The data of the Android app and the iOS app is not in backups. Enforced: `native/android/app/src/main/AndroidManifest.xml`, `native/ios/Sources/Platform/Host.swift`.
-- sinks: system clipboard, chosen receive folder, notifications, simulated paste on macOS and Windows.
+  - I10 Only copies from GitHub on macOS and Android update themselves, and only when the user agrees. The file must have the SHA-256 that GitHub publishes. On macOS the disk image and the app must have the Developer ID signature of the installed copy, and the app must have the version of the release. The quarantine mark is removed only after these checks. Android checks the key and refuses an older version. Enforced: `native/macos/Sources/Update.swift`, `GitHubUpdater`, `native/android/app/build.gradle.kts`.
+- sinks: system clipboard, chosen receive folder, notifications, simulated paste on macOS and Windows, the installed app (I10).
 
 ### S7 Local MCP server
 - paths: `backend/cmd/mcp-server/**`

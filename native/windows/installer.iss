@@ -5,7 +5,7 @@
 [Setup]
 AppId={{6F0C1B52-3C1B-4E1B-9C55-0E8E3B8F7A41}
 AppName=SendCopy
-AppVersion=2.0.0
+AppVersion=1.0.0
 AppPublisher=Hasan Harun Kilimci
 DefaultDirName={localappdata}\Programs\SendCopy
 DisableDirPage=yes

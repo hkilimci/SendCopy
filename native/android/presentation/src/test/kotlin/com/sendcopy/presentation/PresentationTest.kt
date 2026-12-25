@@ -1,12 +1,14 @@
 package com.sendcopy.presentation
 
+import com.sendcopy.domain.AppVersion
 import com.sendcopy.domain.ClipEntry
-import com.sendcopy.domain.DeviceRule
 import com.sendcopy.domain.ClipKind
 import com.sendcopy.domain.ClipPart
+import com.sendcopy.domain.DeviceRule
 import com.sendcopy.domain.SharedContent
 import com.sendcopy.domain.SharedFile
 import com.sendcopy.domain.TransferJob
+import com.sendcopy.session.AppRelease
 import com.sendcopy.session.Appearance
 import com.sendcopy.session.FakeCore
 import com.sendcopy.session.MemorySecrets
@@ -35,6 +37,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -81,9 +84,9 @@ class PresentationTest {
         }
     }
 
-    private suspend fun CoroutineScope.open(): AppModel {
+    private suspend fun CoroutineScope.open(updater: Updater? = null): AppModel {
         val session = RelaySession.open(SessionOptions(folder["data"], "Phone"), MemorySecrets(), files, this, core, clock) { ByteArray(32) }
-        return AppModel(session, clipboard, this, clock).also {
+        return AppModel(session, clipboard, this, clock, updater).also {
             models += it
             it.setVisible(true)
         }
@@ -672,5 +675,88 @@ class PresentationTest {
         until("percent") { model.transfers.state.value.rows.single().let { it.detail == "To Mac · 40%" && it.percent == 40 } }
         sending.complete(json("null"))
         until("sent") { model.transfers.state.value.rows.isEmpty() }
+    }
+
+    private class FakeUpdater : Updater {
+        override val version = AppVersion.read("1.0.0")!!
+        var published: String? = "1.0.0"
+        var checks = 0
+        var installed = mutableListOf<String>()
+        var answer = CompletableDeferred<Unit>()
+        override suspend fun newest(): AppRelease? {
+            checks++
+            return AppRelease(AppVersion.read(published ?: throw SessionException("No internet."))!!, "https://example.com/a.apk", 2 shl 20, "")
+        }
+        override suspend fun install(release: AppRelease, progress: (Float) -> Unit) {
+            installed += release.version.toString()
+            progress(0.4f)
+            answer.await()
+            progress(1f)
+            CompletableDeferred<Unit>().await()
+        }
+    }
+
+    @Test
+    fun `A new version is found once a day and problems stay quiet`() = test {
+        val updater = FakeUpdater()
+        val model = open(updater)
+        val updates = model.updates
+        suspend fun pass(time: Duration, checks: Int) {
+            clock.now += time
+            model.tick()
+            repeat(20) { yield() }
+            assertEquals(checks, updater.checks)
+        }
+        pass(Duration.ofSeconds(5), 0)
+        pass(Duration.ofSeconds(5), 1)
+        assertEquals(UpdatesUi(true, null, "", UpdateStatus.Idle), updates.state.value)
+        updater.published = null
+        pass(Duration.ofHours(23), 1)
+        pass(Duration.ofHours(1), 2)
+        assertEquals(UpdateStatus.Idle, updates.state.value?.status)
+        updater.published = "1.10.0"
+        pass(Duration.ofMinutes(59), 2)
+        pass(Duration.ofMinutes(1), 3)
+        until("update") { updates.state.value?.available == "1.10.0" }
+        assertEquals("2 MB", updates.state.value?.size)
+        updates.checkAutomatically(false)
+        until("setting") { updates.state.value?.isAutomatic == false }
+        pass(Duration.ofDays(3), 3)
+    }
+
+    @Test
+    fun `The user checks and installs a new version`() = test {
+        val updater = FakeUpdater()
+        val updates = open(updater).updates
+        updates.check()
+        until("current") { updates.state.value?.status == UpdateStatus.Current }
+        updater.published = null
+        updates.check()
+        until("problem") { updates.state.value?.status == UpdateStatus.Failed("No internet.") }
+        updates.install()
+        assertEquals(emptyList(), updater.installed)
+        updater.published = "1.0.1"
+        updates.check()
+        until("update") { updates.state.value == UpdatesUi(true, "1.0.1", "2 MB", UpdateStatus.Idle) }
+        updates.install()
+        updates.install()
+        until("download") { updates.state.value?.status == UpdateStatus.Downloading(40) }
+        updates.cancel()
+        until("cancelled") { updates.state.value?.status == UpdateStatus.Idle }
+        updates.install()
+        updater.answer.complete(Unit)
+        until("question") { updates.state.value?.status == UpdateStatus.Installing }
+        // The user left the question of Android and comes back.
+        updates.install()
+        until("next question") { updater.installed.size == 3 && updates.state.value?.status == UpdateStatus.Installing }
+    }
+
+    @Test
+    fun `A copy from Google Play has no updates`() = test {
+        val model = open()
+        model.updates.check()
+        model.updates.install()
+        model.tick()
+        assertNull(model.updates.state.value)
     }
 }

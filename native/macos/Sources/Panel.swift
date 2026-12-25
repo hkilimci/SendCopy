@@ -38,7 +38,7 @@ struct ClipboardPanel:View {
             Spacer()
             Button{model.togglePause()}label:{Image(systemName:model.paused ? "play.circle":"pause.circle").font(.title3)}.buttonStyle(.plain).help(model.paused ? "Resume recording":"Pause recording")
             Button{openMain(.history)}label:{Image(systemName:"macwindow").font(.title3)}.buttonStyle(.plain).help("Open SendCopy")
-            Button{openMain(.settings)}label:{Image(systemName:"gearshape").font(.title3)}.buttonStyle(.plain).help("Settings")
+            Button{openMain(.settings)}label:{Image(systemName:model.updateReady ? "gearshape.arrow.triangle.2.circlepath":"gearshape").font(.title3)}.buttonStyle(.plain).help(model.updateReady ? "Settings: a new version is available":"Settings")
             Button(action:quit){Image(systemName:"power").font(.title3)}.buttonStyle(.plain).help("Quit SendCopy").accessibilityLabel("Quit SendCopy")
         }.padding(14)
     }

@@ -19,6 +19,20 @@ final class AppDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate{
     func applicationDidFinishLaunching(_ notification:Notification){
         // Restrict plaintext staging files and other app-created files.
         umask(0o077)
+        #if !SENDCOPY_STORE
+        if let previous=Updates.previousCopy{
+            Task{
+                await Updates.waitForPreviousCopy(previous)
+                begin()
+                model?.tell("SendCopy is now version \(Updates.version?.description ?? "").")
+                showMain(.settings)
+            }
+            return
+        }
+        #endif
+        begin()
+    }
+    private func begin(){
         let model=AppModel();self.model=model
         #if DEBUG
         if let directory=ProcessInfo.processInfo.environment["SENDCOPY_SCREENSHOT_DIR"] {

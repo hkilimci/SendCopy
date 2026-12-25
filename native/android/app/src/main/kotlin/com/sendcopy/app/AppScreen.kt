@@ -226,7 +226,13 @@ private fun Sections(model: AppModel, phone: Phone) {
 private val Tabs = listOf(Section.History, Section.Devices, Section.Transfers)
 
 @Composable
-fun SettingsButton(model: AppModel) = IconAction(R.drawable.ic_settings, "Settings", "section.Settings", MaterialTheme.colorScheme.primary) { model.show(Section.Settings) }
+fun SettingsButton(model: AppModel) {
+    val updates by model.updates.state.collectAsStateWithLifecycle()
+    val isNew = updates?.available != null
+    BadgedBox({ if (isNew) Badge(Modifier.testTag("updateBadge")) }) {
+        IconAction(R.drawable.ic_settings, if (isNew) "Settings, a new version is available" else "Settings", "section.Settings", MaterialTheme.colorScheme.primary) { model.show(Section.Settings) }
+    }
+}
 
 @Composable
 private fun Tab(section: Section, isSelected: Boolean, waiting: Int, modifier: Modifier, show: () -> Unit) = Column(

@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.annotation.MainThread
 import com.sendcopy.presentation.AppModel
+import com.sendcopy.presentation.Updater
 import com.sendcopy.session.ConnectionState
 import com.sendcopy.session.RelaySession
 import com.sendcopy.session.SessionOptions
@@ -38,7 +39,7 @@ sealed interface Startup {
 }
 
 /** Holds the one [AppModel] of the process, and connects it to Android. The application calls [get] in its `onCreate`. */
-class Host private constructor(private val context: Application) {
+class Host private constructor(private val context: Application, private val updater: Updater?) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val progress = MutableStateFlow<Startup>(Startup.Running)
     private val isVisible = MutableStateFlow(false)
@@ -63,7 +64,7 @@ class Host private constructor(private val context: Application) {
                 val folder = context.noBackupFilesDir
                 val storage = SharedStorage(context)
                 val session = RelaySession.open(SessionOptions(File(folder, "data"), deviceName()), KeystoreSecrets(File(folder, "secrets")), storage, scope)
-                val model = AppModel(session, PhoneClipboard(context, storage), scope)
+                val model = AppModel(session, PhoneClipboard(context, storage), scope, updater = updater)
                 // The first tick finds out what there is to do, also when no screen is visible. A service that
                 // Android has restarted waits for this answer. If it stopped too early, it could not start again.
                 model.tick()
@@ -142,8 +143,9 @@ class Host private constructor(private val context: Application) {
         private const val TICK_PAUSE = 500L
         private var instance: Host? = null
 
+        /** Only the application can give an [updater], because it makes the first call. */
         @MainThread
-        fun get(context: Context): Host = instance ?: Host(context.applicationContext as Application).also { instance = it }
+        fun get(context: Context, updater: Updater? = null): Host = instance ?: Host(context.applicationContext as Application, updater).also { instance = it }
     }
 }
 
@@ -168,6 +170,8 @@ private const val START_TIME = 1_500L
 /** Continues "Stay reachable" and interrupted transfers after the phone was restarted or the app was updated. */
 class StartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // The update ended the app, maybe while the user looked at it.
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) GitHubUpdater.installed(context)?.let(Host.get(context).notifications::showUpdate)
         // Opening the session is enough. It then starts the service when there is something to do.
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) runWithModel(context) {}
     }

@@ -46,6 +46,12 @@ class PhoneNotifications(private val context: Context) {
         shown = next
     }
 
+    /** The app cannot open itself again after an update. */
+    @SuppressLint("MissingPermission")
+    fun showUpdate(version: String) = manager.notify(
+        UPDATE, builder(NEWS, "SendCopy was updated", "Version $version is ready.").setAutoCancel(true).setContentIntent(openApp(showsTransfers = false)).build(),
+    )
+
     fun build(status: ServiceStatus): Notification = builder(CONNECTION, status.title, status.text)
         .setOngoing(true)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -79,10 +85,11 @@ class PhoneNotifications(private val context: Context) {
         .setContentText(text)
         .setStyle(NotificationCompat.BigTextStyle().bigText(text))
         .setShowWhen(false)
-        .setContentIntent(openApp())
+        .setContentIntent(openApp(showsTransfers = true))
 
-    private fun openApp(): PendingIntent? = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
-        PendingIntent.getActivity(context, 0, it.putExtra(EXTRA_SHOW_TRANSFERS, true), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    // Android compares the numbers but not the extras, so each kind needs its own number.
+    private fun openApp(showsTransfers: Boolean): PendingIntent? = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+        PendingIntent.getActivity(context, if (showsTransfers) 0 else 1, it.putExtra(EXTRA_SHOW_TRANSFERS, showsTransfers), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun channel(id: String, importance: Int, name: String, description: String) =
@@ -95,6 +102,7 @@ class PhoneNotifications(private val context: Context) {
         private const val NEWS = "news"
         private const val CONNECTION = "connection"
         private const val ALERT = 1
+        private const val UPDATE = 3
 
         /** The ID of the notification that belongs to [ConnectionService]. */
         internal const val SERVICE = 2

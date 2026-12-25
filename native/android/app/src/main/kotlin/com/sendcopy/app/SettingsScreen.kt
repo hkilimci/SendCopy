@@ -27,6 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sendcopy.presentation.AppModel
 import com.sendcopy.presentation.SettingsModel
 import com.sendcopy.presentation.Texts
+import com.sendcopy.presentation.UpdateStatus
 import com.sendcopy.session.Appearance
 
 @Composable
@@ -69,6 +70,7 @@ fun SettingsScreen(model: AppModel, phone: Phone, close: () -> Unit) {
         }
         Group { ValueCell("Appearance", settings.appearance.name, "appearance") { isChoosingAppearance = true } }
         Group("History", "Up to 500 items or 32 MB. Pinned items stay.") { ValueCell("Keep for", Texts.keepDays(settings.keepDays), "keep") { isChoosingDays = true } }
+        Updates(model)
         Group { LinkCell("Privacy policy", "privacy", phone::openPrivacyPolicy) }
         Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
             Hint(SettingsModel.PRIVACY, style = MaterialTheme.typography.bodySmall)
@@ -120,6 +122,34 @@ private fun Traffic(model: AppModel) {
                 Hint(shown.group, style = MaterialTheme.typography.bodyLarge)
             }
             LinearProgressIndicator({ shown.share }, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** Nothing in a copy that Google Play updates. */
+@Composable
+private fun Updates(model: AppModel) {
+    val updates by model.updates.state.collectAsStateWithLifecycle()
+    val shown = updates ?: return
+    val status = shown.status
+    val help = when (status) {
+        UpdateStatus.Idle -> "SendCopy looks on GitHub when it starts, and then once a day."
+        UpdateStatus.Checking -> "Checking…"
+        UpdateStatus.Current -> "This is the newest version."
+        is UpdateStatus.Failed -> status.message
+        is UpdateStatus.Downloading -> "Downloading, ${status.percent}% of ${shown.size}."
+        UpdateStatus.Installing -> "Android installs the new version. SendCopy closes for it."
+    }
+    Group("Updates", help) {
+        SwitchCell("Check automatically", "checkUpdates", shown.isAutomatic, model.updates::checkAutomatically)
+        Line()
+        if (shown.available == null) LinkCell("Check now", "checkNow", model.updates::check)
+        else Inset {
+            Text("Version ${shown.available} is available", Modifier.testTag("update"))
+            if (status is UpdateStatus.Downloading) {
+                LinearProgressIndicator({ status.percent / 100f }, Modifier.fillMaxWidth())
+                QuietButton("Cancel", "cancelUpdate", action = model.updates::cancel)
+            } else MainButton("Install", "installUpdate", action = model.updates::install)
         }
     }
 }

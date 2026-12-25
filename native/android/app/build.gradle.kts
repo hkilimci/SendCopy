@@ -14,8 +14,9 @@ android {
         minSdk = 29
         // From 37 on Android asks the user before an app reaches the local network, and direct transfers need that.
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // The same version as on the other systems, and a number from it that grows with each one: 10203 for 1.2.3.
+        versionName = providers.gradleProperty("sendcopy.version").getOrElse("1.0.0")
+        versionCode = versionName!!.split('.').fold(0) { code, part -> code * 100 + part.toInt() }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     val keystore = providers.environmentVariable("SENDCOPY_KEYSTORE").orNull
@@ -33,6 +34,14 @@ android {
             // Without a key of its own the app is only for tests. A later version with another key cannot replace it.
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
+    }
+    // Only the copy on GitHub looks for updates there. Google Play updates its own copies and allows nothing else to do it.
+    val updates = providers.gradleProperty("sendcopy.updates").getOrElse("")
+    defaultConfig.buildConfigField("String", "UPDATES", "\"$updates\"")
+    if (updates.isNotEmpty()) {
+        sourceSets["release"].manifest.srcFile("src/updates/AndroidManifest.xml")
+        // Only update-test.sh has a server without encryption.
+        buildTypes["release"].manifestPlaceholders["updatesWithoutEncryption"] = updates.startsWith("http://")
     }
     buildFeatures {
         buildConfig = true

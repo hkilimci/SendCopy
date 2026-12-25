@@ -1,0 +1,6 @@
+<!-- Only in the copy on GitHub, which updates itself. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Android 12 and later then ask only the first time whether SendCopy may install its update. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <application android:usesCleartextTraffic="${updatesWithoutEncryption}" />
+</manifest>

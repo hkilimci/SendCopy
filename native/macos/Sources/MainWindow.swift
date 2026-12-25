@@ -14,7 +14,7 @@ struct MainView:View {
     var body:some View{
         NavigationSplitView{
             List(AppSection.allCases,selection:Binding(get:{model.section},set:{if let next=$0{model.section=next}})){section in
-                Label(section.rawValue,systemImage:section.symbol).badge(section == .transfers ? model.offers.count:section == .devices ? model.joinRequests.count:0)
+                Label(section.rawValue,systemImage:section.symbol).badge(section == .transfers ? model.offers.count:section == .devices ? model.joinRequests.count:section == .settings && model.updateReady ? 1:0)
             }.navigationSplitViewColumnWidth(min:150,ideal:170,max:220)
         }detail:{
             VStack(spacing:0){
@@ -414,6 +414,9 @@ struct SettingsView:View {
                 }
                 #endif
             }
+            #if !SENDCOPY_STORE
+            UpdateSection(updates:model.updates)
+            #endif
             Section("Privacy"){
                 Text("History stays on this Mac, encrypted with a Keychain-backed key. Copied text is sent on its own only when you turn that on above. Sensitive clipboard marks are respected, but not all apps mark secrets.").font(.caption).foregroundStyle(.secondary)
             }

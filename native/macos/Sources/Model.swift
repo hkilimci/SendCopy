@@ -51,6 +51,11 @@ final class AppModel:ObservableObject {
     /// An attempt to connect runs. The user can end it.
     @Published private(set) var connecting=false
     @Published private(set) var paused=false
+    /// A newer version is available. The settings show it.
+    @Published private(set) var updateReady=false
+    #if !SENDCOPY_STORE
+    let updates=Updates()
+    #endif
     /// Something that the user should know, above all a problem. It disappears by itself.
     @Published private(set) var notice:String?
     private var noticeEnd=Date.distantFuture
@@ -158,6 +163,9 @@ final class AppModel:ObservableObject {
         timers.append(Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in Task{@MainActor in self?.tick()}})
         reconnect=UserDefaults.standard.bool(forKey:"sendcopy.autoConnect") && !server.isEmpty
         if reconnect{connect()}
+        #if !SENDCOPY_STORE
+        updates.start{[weak self] in self?.updateReady=$0}
+        #endif
     }
     /// Transfers continue after the next launch, so quitting does not cancel them.
     func stop(){

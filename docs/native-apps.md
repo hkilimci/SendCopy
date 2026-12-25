@@ -79,9 +79,21 @@ If the received content is already saved on this device, an error never means th
 - One-time codes: `create_one_time_file`, `claim_one_time_transfer`, `confirm_one_time_text`, `one_time_status`. Text and images are sent by code as a clipboard bundle; only MCP stores text on the relay. Neither device needs a group. Three codes a minute can be entered per connection.
 - Local: `pack_clipboard_bundle`, `unpack_clipboard_bundle`, `lan_addresses`, `disconnect`.
 
+## Releases
+
+All apps have the same version number. It is in `native/macos/Info.plist`, `native/macos/store/project.yml` (then run `xcodegen` there), `native/ios/App/SendCopy.xcodeproj`, `native/android/app/build.gradle.kts` and `native/windows/installer.iss`.
+
+Copies from GitHub update themselves on macOS and Android. They ask GitHub for the newest release after the start and then once a day, and install it when the user agrees. Copies from an app store and copies that you build yourself do not. For a new release:
+
+1. Raise the version number, and build with `native/macos/release.sh` and `native/android/release.sh`. Use the same certificate and the same key as before. Installed copies accept nothing else.
+2. Create the release as a draft with the tag `v<version>`, such as `v1.2.0`. Add both files, and do not change their names.
+3. Publish it as the latest release. Drafts and pre-releases are not offered, and a system without a file in the newest release gets no update.
+
+The Mac app checks the SHA-256 that GitHub publishes, the signatures of the disk image and the app, and the version. Then it exchanges the two copies and starts the new one. If that fails, the old copy comes back. The Android app checks the SHA-256 and gives the APK to Android, which checks the key and the version. Android asks the user, but from Android 12 on usually only the first time.
+
 ## macOS client
 
-Build with `bash native/macos/build.sh` (macOS 13+, Xcode command-line tools, Rust) and test with `bash native/macos/test.sh`. `bash native/macos/build-dmg.sh` also puts the app into `native/macos/build/SendCopy.dmg`. To get it without building it, start the workflow "macOS native applications" by hand on GitHub and download `SendCopy-macos` from the finished run, which also has the Monitor. The apps are for Apple silicon then, and Apple has not checked them.
+Build with `bash native/macos/build.sh` (macOS 13+, Xcode command-line tools, Rust) and test with `bash native/macos/test.sh`. `bash native/macos/build-dmg.sh` also puts the app into `native/macos/build/SendCopy.dmg`. `bash native/macos/release.sh` signs and notarizes it for a release. To get it without building it, start the workflow "macOS native applications" by hand on GitHub and download `SendCopy-macos` from the finished run, which also has the Monitor. The apps are for Apple silicon then, and Apple has not checked them.
 
 - History is limited by age, count and size, and stored as one encrypted file per item under a Keychain-backed key. Pinned items are exempt from all limits and from clearing. Items that cannot be read stay on disk until the user clears the history.
 - Copied text goes to the group by itself only when the user turns that on. Images, files and content that is marked as private never do. Received clipboard content is put on the pasteboard, unless the user turns that off. Received text is never sent back.
@@ -168,8 +180,10 @@ The client is in `native/android/` (Kotlin, Jetpack Compose). It has the same la
 - `native/android/build-core.sh` builds the Rust core for phones and emulators. Run it before you build an app, because Gradle does not do it.
 - `native/android/platform-test.sh` tests `Platform` and `App` on a connected x86_64 emulator, with a live relay on the computer. CI runs it with Android 10 and 16.
 - `native/android/build.sh` builds the core and the release APK `native/android/build/SendCopy.apk`. It also runs in an emulator. With `-Psendcopy.phoneOnly` it is smaller and only for phones.
-- `native/android/build-bundle.sh` builds `native/android/build/SendCopy.aab` for Google Play. It needs the release key, because Play does not accept the debug key. Raise `versionCode` in `app/build.gradle.kts` before each upload.
-- `native/android/release-test.sh` checks on a connected emulator that this APK opens. The other tests use the debug app, which R8 does not change.
+- `native/android/build-bundle.sh` builds `native/android/build/SendCopy.aab` for Google Play. It needs the release key, because Play does not accept the debug key. Raise `versionName` in `app/build.gradle.kts` before each upload.
+- `native/android/release.sh` builds the APK for a release on GitHub, for phones and with the release key. Only this one updates itself.
+- `native/android/release-test.sh` checks on a connected emulator that the APK of `build.sh` opens. The other tests use the debug app, which R8 does not change.
+- `native/android/update-test.sh` checks on a connected emulator that the app installs a newer version of itself.
 
 To get the app without building it, start the workflow "Android native application" by hand on GitHub and download `SendCopy-android` from the finished run. It is kept for 7 days.
 

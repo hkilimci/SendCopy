@@ -200,7 +200,44 @@ struct Smoke{
         var dated=ClipHistory(entries:["old","kept"].map(clip));dated.pin(dated.entries[1].id);dated.insert(clip("x"))
         let unchanged=dated.removeOlder(than:Date().addingTimeInterval(-60)),changed=dated.removeOlder(than:Date().addingTimeInterval(60))
         try check(!unchanged && changed && dated.entries.map(\.title)==["kept"],"age limit keeps pinned items")
+        try checkUpdates(root)
         print("Default shortcut on this layout: \(Shortcut.standard.label), key \(Shortcut.standard.keyCode)")
         print("Native macOS model, encrypted history and bundle ABI smoke passed.")
+    }
+    static func checkUpdates(_ root:URL)throws{
+        let order=["1.0.0","1.0.1","1.2","1.10.0","2"].compactMap(AppVersion.init)
+        try check(order.count==5 && order==order.shuffled().sorted(),"versions compare by number")
+        try check(AppVersion("v1.2")==AppVersion("1.2.0") && AppVersion("1.0.0-beta")==nil && AppVersion("1..0")==nil && AppVersion("")==nil && AppVersion("1.-2")==nil,"version text")
+        let sum=String(repeating:"ab",count:32),name="SendCopy-1.1.0-macos-\(Release.architecture).dmg"
+        func answer(tag:String="v1.1.0",name:String=name,digest:String="sha256:"+String(repeating:"AB",count:32),link:String="https://example.com/a.dmg",prerelease:Bool=false)throws->Release?{
+            try Release.read(JSONSerialization.data(withJSONObject:["tag_name":tag,"draft":false,"prerelease":prerelease,"html_url":"https://example.com/r","assets":[
+                ["name":"SendCopy-1.1.0-android.apk","size":1,"digest":"sha256:"+sum,"browser_download_url":"https://example.com/a.apk"],
+                ["name":name,"size":7,"digest":digest,"browser_download_url":link]]]))
+        }
+        let release=try answer()
+        try check(release?.version==AppVersion("1.1.0") && release?.image.lastPathComponent=="a.dmg" && release?.size==7 && release?.checksum==sum,"release for this Mac")
+        let others=try [answer(tag:"nightly"),answer(name:"SendCopy-1.1.0-macos-other.dmg"),answer(digest:"sha256:12"),answer(link:"http://example.com/a.dmg"),answer(prerelease:true)]
+        try check(others.allSatisfy{$0==nil},"release that is not for this Mac")
+        var problem:UpdateProblem?;do{_=try Release.read(Data("{}".utf8))}catch{problem=error as? UpdateProblem}
+        try check(problem == .unreadable,"unreadable release")
+        let folder=root.appendingPathComponent("update"),old=folder.appendingPathComponent("Old.app"),new=folder.appendingPathComponent("New.app")
+        for (app,text) in [(old,"1.0.0"),(new,"1.1.0")]{
+            try FileManager.default.createDirectory(at:app.appendingPathComponent("Contents"),withIntermediateDirectories:true)
+            try (["CFBundleShortVersionString":text,"LSMinimumSystemVersion":"13.0"] as NSDictionary).write(to:app.appendingPathComponent("Contents/Info.plist"))
+        }
+        try UpdateInstaller.check(new,is:AppVersion("1.1")!)
+        problem=nil;do{try UpdateInstaller.check(old,is:AppVersion("1.1")!)}catch{problem=error as? UpdateProblem}
+        try check(problem == .untrusted,"app of another version")
+        let marked=[new,new.appendingPathComponent("Contents/Info.plist")],mark="0081;00000000;Test;"
+        for file in marked{try check(setxattr(file.path,"com.apple.quarantine",mark,mark.utf8.count,0,0)==0,"mark")}
+        UpdateInstaller.removeMark(from:new)
+        try check(marked.allSatisfy{getxattr($0.path,"com.apple.quarantine",nil,0,0,0)<0},"a checked copy has no mark")
+        let previous=try UpdateInstaller.swap(old,new,folder:folder)
+        try UpdateInstaller.check(old,is:AppVersion("1.1")!);try UpdateInstaller.check(previous,is:AppVersion("1.0")!)
+        try check(UpdateInstaller(app:old)==nil && UpdateInstaller()==nil,"only a published copy has updates")
+        try check(UpdateInstaller.requirement("a\" or anchor apple","TEAM")==nil,"requirement text")
+        try Data("abc".utf8).write(to:folder.appendingPathComponent("file"))
+        let checksum=try UpdateInstaller.checksum(of:folder.appendingPathComponent("file"))
+        try check(checksum=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","checksum")
     }
 }

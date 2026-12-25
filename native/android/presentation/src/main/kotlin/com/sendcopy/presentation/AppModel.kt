@@ -20,7 +20,9 @@ enum class Section { History, Devices, Transfers, Settings }
  * there is one for the process, and it belongs to the main thread. So it survives when the phone is
  * turned. Actions return at once, and their result appears in the state or in [activity].
  */
-class AppModel(private val session: RelaySession, clipboard: Clipboard, scope: CoroutineScope, private val clock: Clock = Clock.systemUTC()) {
+class AppModel(
+    private val session: RelaySession, clipboard: Clipboard, scope: CoroutineScope, private val clock: Clock = Clock.systemUTC(), updater: Updater? = null,
+) {
     private val scope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val isVisible = MutableStateFlow(false)
     private val currentSection = MutableStateFlow(if (session.relay.value == null && session.settings.value.server.isEmpty()) Section.Settings else Section.History)
@@ -35,6 +37,7 @@ class AppModel(private val session: RelaySession, clipboard: Clipboard, scope: C
     val transfers = TransfersModel(session, activity, clock, this.scope, second)
     val send = SendModel(session, activity, this.scope)
     val settings = SettingsModel(session, activity, this.scope)
+    val updates = UpdatesModel(updater, session, activity, clock, this.scope)
     val notifications = Notifications(session, transfers, devices, this.scope, isVisible)
     /** The first start shows the settings, because only the history works without a relay. */
     val section: StateFlow<Section> = currentSection.asStateFlow()
@@ -66,6 +69,7 @@ class AppModel(private val session: RelaySession, clipboard: Clipboard, scope: C
     /** The app calls this twice a second while it is visible or its service runs. */
     fun tick() {
         session.tick()
+        updates.tick()
         updateTime()
     }
 

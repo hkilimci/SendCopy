@@ -72,6 +72,8 @@ data class SessionSettings(
     val dismissedContacts: Set<String> = emptySet(),
     /** A known device can send to this phone. The relay has the list, but this must be known also without a connection. */
     val hasKnownSenders: Boolean = false,
+    /** Look for a newer version of the app once a day. */
+    val checksForUpdates: Boolean = true,
 )
 
 /** Text that another device wants to put into the history. */
