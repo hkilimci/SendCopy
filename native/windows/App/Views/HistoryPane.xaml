@@ -1,0 +1,95 @@
+<UserControl
+    x:Class="SendCopy.App.Views.HistoryPane"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:SendCopy.App"
+    xmlns:p="using:SendCopy.Presentation"
+    x:DefaultBindMode="OneWay">
+    <Grid RowSpacing="4">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <TextBox
+            x:Name="SearchBox"
+            AutomationProperties.Name="Search clipboard"
+            PlaceholderText="Search clipboard"
+            Text="{x:Bind List.Search, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <SelectorBar x:Name="Filters" Grid.Row="1" SelectionChanged="OnFilterChanged" />
+        <ListView
+            x:Name="Items"
+            Grid.Row="2"
+            AutomationProperties.Name="Clipboard history"
+            ContextRequested="OnContextRequested"
+            DoubleTapped="OnDoubleTapped"
+            KeyDown="OnListKey"
+            ItemsSource="{x:Bind List.Rows}"
+            SelectedItem="{x:Bind List.Selected, Mode=TwoWay}"
+            SelectionChanged="OnSelectionChanged"
+            SelectionMode="Single">
+            <ListView.ItemContainerStyle>
+                <Style BasedOn="{StaticResource DefaultListViewItemStyle}" TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="10,6,6,6" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="p:ClipRow">
+                    <Grid x:DefaultBindMode="OneWay" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="36" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border Height="36" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="6">
+                            <Grid>
+                                <FontIcon FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="{x:Bind local:Look.Glyph(Entry)}" />
+                                <Image Source="{x:Bind local:Look.Thumbnail(Entry)}" Stretch="UniformToFill" />
+                            </Grid>
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                            <TextBlock MaxLines="2" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    MaxLines="1"
+                                    Style="{StaticResource Hint}"
+                                    Text="{x:Bind Detail}"
+                                    TextTrimming="CharacterEllipsis"
+                                    TextWrapping="NoWrap" />
+                                <TextBlock Grid.Column="1" Style="{StaticResource Hint}" Text="{x:Bind Age}" />
+                            </Grid>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Width="44" VerticalAlignment="Center" Visibility="{x:Bind IsNumbered}">
+                            <TextBlock HorizontalAlignment="Center" Style="{StaticResource Hint}" Text="{x:Bind SlotText}" />
+                            <Button
+                                HorizontalAlignment="Center"
+                                AutomationProperties.Name="{x:Bind PinLabel}"
+                                Click="OnPin"
+                                IsTabStop="False"
+                                Padding="6,3"
+                                Style="{ThemeResource SubtleButtonStyle}"
+                                Tag="{x:Bind}"
+                                ToolTipService.ToolTip="{x:Bind PinLabel}">
+                                <FontIcon FontSize="12" Glyph="{x:Bind local:Look.PinGlyph(IsPinned)}" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+        <TextBlock
+            Grid.Row="2"
+            Margin="16"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Style="{StaticResource Hint}"
+            Text="{x:Bind List.EmptyText}"
+            TextAlignment="Center"
+            Visibility="{x:Bind List.IsEmpty}" />
+    </Grid>
+</UserControl>

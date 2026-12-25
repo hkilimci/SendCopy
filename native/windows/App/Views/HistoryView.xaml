@@ -1,0 +1,64 @@
+<UserControl
+    x:Class="SendCopy.App.Views.HistoryView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:SendCopy.App.Views"
+    x:DefaultBindMode="OneWay">
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="350" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid Padding="16,12,12,12" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <local:HistoryPane x:Name="Pane" />
+            <Grid Grid.Row="1" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock VerticalAlignment="Center" Style="{StaticResource Hint}" Text="{x:Bind Model.Library.CountText}" />
+                <Button Grid.Column="1" Click="OnPause" Content="{x:Bind Model.PauseLabel}" />
+                <Button Grid.Column="2" Click="OnClear" Content="Clear…" IsEnabled="{x:Bind Model.HasHistory}" />
+            </Grid>
+        </Grid>
+        <Grid Grid.Column="1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1,0,0,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <local:ClipPreview Row="{x:Bind Model.Library.Selected}" />
+            <Grid x:Name="Details" Grid.Row="1" Padding="16,12" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Model.Library.Selected.Detail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                    <TextBlock x:Name="CreatedText" Style="{StaticResource Hint}" />
+                </StackPanel>
+                <Button x:Name="ShowFileButton" Grid.Column="1" Click="OnShowFile" Content="Show in folder" />
+                <Button
+                    Grid.Column="2"
+                    AutomationProperties.Name="Delete"
+                    Click="OnDelete"
+                    ToolTipService.ToolTip="Delete">
+                    <FontIcon FontSize="16" Glyph="&#xE74D;" />
+                </Button>
+                <DropDownButton Grid.Column="3" Content="Send" IsEnabled="{x:Bind Model.Devices.IsOnline}">
+                    <DropDownButton.Flyout>
+                        <MenuFlyout Opening="OnSendMenu" />
+                    </DropDownButton.Flyout>
+                </DropDownButton>
+                <Button Grid.Column="4" Click="OnCopy" Content="Copy" Style="{ThemeResource AccentButtonStyle}" />
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

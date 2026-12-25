@@ -1,0 +1,7 @@
+// The names of the app. Change them here if Apple says that they are taken.
+SENDCOPY_ID = com.azrapps.sendcopy
+SENDCOPY_GROUP = group.$(SENDCOPY_ID)
+
+// Xcode writes your team into the project when you choose it under "Signing & Capabilities".
+// This optional file, which Git ignores, keeps it out of the project: DEVELOPMENT_TEAM = ABCDE12345
+#include? "Local.xcconfig"

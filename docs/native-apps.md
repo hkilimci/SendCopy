@@ -1,0 +1,296 @@
+# Native client development
+
+One Rust core talks to the relay for every platform, through C ABI 3 and a small native bridge. Clients contain no Socket.IO code and no protocol state machine.
+
+| Target | Native UI | Platform responsibilities |
+|---|---|---|
+| macOS | Swift + AppKit/SwiftUI | Menu bar, hotkey, NSPasteboard, file permissions |
+| iOS | SwiftUI | Paste button, share extension, background time, Files app |
+| Android | Kotlin + Compose | Clipboard by button, share menu, notifications, foreground service |
+| Windows | C# + WinUI 3 | Global hotkey, tray, clipboard formats, file picker |
+
+Bridges: `rust-core/native/swift`, `rust-core/native/android`, `rust-core/native/dotnet`. CI runs the library and bridge smoke tests, but only when someone starts it: open a workflow under Actions and select "Run workflow". The macOS client is in `native/macos/`, and the [Windows client](#windows-client) is in `native/windows/`. The [Android client](#android-client) is in `native/android/`, and the [iOS client](#ios-client) is in `native/ios/`. Background clipboard limits on mobile come from the OS, not from the core.
+
+## Host contract
+
+### Engine and threads
+
+- Create one engine and one Ed25519 seed. Keep the seed in Keychain, Android Keystore-backed storage or Windows DPAPI-protected storage, and never log it.
+- The core derives a key for each relay from the seed, so that no relay can sign in to another one as this device. The address of the relay is a part of it. All addresses of the device itself (`localhost`, `127.0.0.1`) count as one relay, and the relay of SendCopy uses the seed itself.
+- `sc_engine_connect` once per session. After that the core reconnects and rejoins the group by itself; the host must not open a second connection. If `reattach` fails for another reason than `membership_unavailable`, disconnect and try again later, so that the device never looks online without its group.
+- `disconnect` does not stop a `sc_engine_connect` that is still running. The core finishes it and is connected afterwards. A host that lets the user end an attempt must check after the attempt whether the connection is still wanted, and otherwise call `disconnect` again.
+- Commands block and may overlap on one engine. Use one thread for short commands, one for `next_event`, and one per running transfer. Never call from the UI thread.
+- Transfers run on the calling thread. Give it a large stack (the Mac client uses 8 MB); debug builds overflow 512 KB.
+- `sc_engine_progress` returns `{transferId: {direction, bytesProcessed, totalBytes, waitingFor?}}` for all running transfers. `waitingFor` is a sentence for the user: the relay does not carry the file, and the devices do not reach each other yet. Show it instead of the percentage. `sc_engine_cancel` stops one of them; its own command then returns the outcome.
+- `sc_engine_close` ends the connection, so blocked commands return.
+- Ignore `SIGPIPE` in a Unix process before you use the core. Another device can close a connection during a write. On Linux this ends a process that does not ignore the signal. Apple sockets of the core have a protection of their own, and the Apple clients ignore the signal in addition.
+
+### Events are hints
+
+`next_event` returns `{name, data}`. The error `timeout` means that nothing happened; call it again. Events can get lost, so state always comes from a command:
+
+| Event | Do |
+|---|---|
+| `core-offline` | Show offline. Running transfers continue on their own after a short outage |
+| `core-resync` | Connected again, or the event queue overflowed. Read everything again: `pending_offers`, `one_time_status`, and `reattach` if `cause` is `overflow`. If that `reattach` fails, disconnect and connect again. `membership: "lost"` means that this device is no longer in the group |
+| `transfer-v2-offers` | Replace the whole offer list with `pending_offers`. An offer that is gone was withdrawn or has expired |
+| `one-time-file-ready-to-send` | Someone entered the code: start `send_resumable_file` with route `one-time` |
+| `clipboard-incoming` | Show the text offer with its sender. The relay drops it after two minutes without an answer, and sends no event for that |
+| `devices-updated`, `device-removed`, `clipboard-update` | Update the UI |
+
+### Transfers
+
+- Save the transfer ID, path and target before `send_resumable_file`, and the offer and destination before `receive_resumable_file`. Repeating the same command with the same ID continues where it stopped, also after an app restart.
+- Let received content reach durable storage before deleting it. A clipboard bundle stays on disk until its content is in the saved history, and `confirm_one_time_text` is called only after the text is saved. Until then the same transfer or code returns the content again.
+- "Receive all" covers the files of one sender until two minutes after the last transfer under it. A file that the user accepts alone does not extend it.
+- One stopped transfer must not block others. Send files to one device one after another, and to different devices at the same time. Receiving never waits.
+- `pending_offers` lists offers; `reject_resumable` declines one. `discard_resumable` ends a transfer for both devices and deletes its partial file; the local part also works offline.
+
+### Errors
+
+A failed command returns `{code, message, reason?, retryAfterMs?, transferId?}`. Decide by `code` and `reason`, show `message`.
+
+| Result | Meaning for a transfer |
+|---|---|
+| `transport`, `disconnected`, `timeout`, `retry_later`, `busy` | Continue later with the same ID, without asking the user |
+| `delivery_unknown` | The other side may be finished. Keep the ID and repeat; never start a new transfer automatically |
+| `cancelled` | Cancelled on this device |
+| `declined`, `peer_cancelled`, `not_accepted`, `expired`, `unavailable` | The ID is closed for good. Sending again needs a new ID and the user's decision. A one-time code is valid for one ID, so such a transfer ends and needs a new code |
+| `conflict`, or `integrity` for a transfer that this device sends | The file has changed since the transfer started. Sending the new version needs a new ID |
+| `destination_exists` | Repeat with the same ID and another destination |
+| `too_large`, `quota_exceeded`, `relay_full` | The relay does not carry the file, and the devices did not reach each other for 10 minutes. Stop, show the message and offer to retry with the same ID |
+| `no_space` | The receiver needs more free space. Stop, show the message and offer to retry with the same ID |
+| Other `integrity`, `io`, `invalid_input`, other `rejected` | Show it and wait for the user |
+
+If the received content is already saved on this device, an error never means that the transfer failed. Continue later after connection trouble, repeat after `delivery_unknown`, and end the transfer as saved after every other error.
+
+`receive_resumable_file` returns `confirmation: "confirmed"`, or `"saved_unconfirmed"` if the file is saved but the sender does not know yet. Repeat the command later to confirm. `"saved_closed"` means that the file is saved and that the relay has closed the transfer, so there is nothing left to confirm: keep the content and end the transfer.
+
+### Commands
+
+- Pairing: `generate_pairing_code` (with `approval: true` each new device needs a member's yes), `pair`, `reattach` (existing membership only), `leave_group`, `remove_device`, `update_device_info` (also without a group; after `core-resync`, send it again if the user changed the name meanwhile, because the core signs in with the old one). `open_pairing` lets new devices join without approval for 10 minutes; no app uses it.
+- Joining: `pair` fails with the reason `approval_required` when a member must accept the device first. Then wait for the event `join-answered`, or ask with `join_state`, and send `pair` again after `approved`. `cancel_join` withdraws the request. Members read `join_requests` after `join-requests-changed` and answer with `answer_join`. Save the code of a pending request, because it must survive a restart. If `pair` fails for another reason after `approved`, the group is full, for example: end the request, because each new attempt gets the same answer.
+- A pairing code is four lowercase words joined by `-`. Do not show it on the page of the devices. A button opens a dialog with a QR code, whose content is the plain code, the four words, and the buttons Copy and Done. A copied code stays out of the history and out of the group. Give each word its own box: a space or hyphen goes to the next box, and a pasted code fills all four.
+- Known devices: `known_devices`, `contacts` (devices of the last codes that are not saved), `add_known_device`, `update_known_device` (action, tag), `delete_known_device`. Read both lists again after `known-devices-changed`.
+- Text: `send_text`, `send_text_to_group`, `clipboard_accept`, `clipboard_reject`.
+- Files: `send_resumable_file` (path, name, targetDeviceId, transferId, route `paired`/`known`/`one-time`, optional oneTimeCode, disableLan, lanBind), `receive_resumable_file` (offer, destination, optional spareBytes: free space that the app needs besides the file, for example for a copy), `pending_offers`, `resumable_status`, `reject_resumable`, `cancel_resumable`, `discard_resumable`.
+- Relay traffic: `relay_usage` returns `{groupBytes, groupLimit?, resetsAt}`. Without `groupLimit` the relay does not limit groups, and the settings show nothing. The traffic of all groups is only in the Monitor. The days of the relay are in UTC. The event `relay-usage-warning` has the same fields; tell the user once.
+- The apps have no size limit of their own. The core checks the free space of the receiver.
+- One-time codes: `create_one_time_file`, `claim_one_time_transfer`, `confirm_one_time_text`, `one_time_status`. Text and images are sent by code as a clipboard bundle; only MCP stores text on the relay. Neither device needs a group. Three codes a minute can be entered per connection.
+- Local: `pack_clipboard_bundle`, `unpack_clipboard_bundle`, `lan_addresses`, `disconnect`.
+
+## macOS client
+
+Build with `bash native/macos/build.sh` (macOS 13+, Xcode command-line tools, Rust) and test with `bash native/macos/test.sh`. `bash native/macos/build-dmg.sh` also puts the app into `native/macos/build/SendCopy.dmg`. To get it without building it, start the workflow "macOS native applications" by hand on GitHub and download `SendCopy-macos` from the finished run, which also has the Monitor. The apps are for Apple silicon then, and Apple has not checked them.
+
+- History is limited by age, count and size, and stored as one encrypted file per item under a Keychain-backed key. Pinned items are exempt from all limits and from clearing. Items that cannot be read stay on disk until the user clears the history.
+- Copied text goes to the group by itself only when the user turns that on. Images, files and content that is marked as private never do. Received clipboard content is put on the pasteboard, unless the user turns that off. Received text is never sent back.
+- The relay of SendCopy is the standard, and the user can enter another one. The name of the device and the appearance are settings too.
+- `native/apple/PictureText.swift`, which the iOS client shares, reads the text in pictures with Apple Vision, so that the search finds it. One picture after the other, in the background and only on the device. Vision misses normal text in large pictures, so it gets overlapping parts of 1280 pixels. The first call after a new build can take half a minute. The texts are in the encrypted index, because the file of an item is written only once.
+- The quick paste panel opens with a configurable global shortcut (default: Control and the key that types `"`) and does not activate SendCopy. With Accessibility permission it sends Command-V to the app that was frontmost when it opened; otherwise it only copies. ⌦ or ⌘⌫ deletes the selected item, unless the search field has text to delete. With the "Compact panel" setting, the shortcut opens it with only search, filters and items; the menu bar icon still opens the full panel.
+- "Open at login" uses `SMAppService.mainApp`, so macOS keeps the choice and lists SendCopy under Login Items. When the user switched it off there, only the user can allow it again, and the settings page says so. SendCopy starts in the menu bar; only its very first start opens the window.
+- Transfers are saved in one encrypted list. After a restart they wait for Retry or Discard.
+- A transfer that is over moves to the recent transfers: sent, received, cancelled or failed, with a note when there is something to explain. All clients keep the newest 50 in an encrypted list of their own (`recent-transfers`), and the user can clear it. A stopped transfer is not over until the user discards it. Declined offers and unused codes are not listed.
+- Received files carry the quarantine attribute (`LSFileQuarantineEnabled`), so Gatekeeper checks them.
+- Ad-hoc signed builds change identity on every rebuild, so macOS may ask for Accessibility and Keychain access again.
+- `Logo.swift` draws the logo for the menu bar and the panel, so it is sharp in every size. An orange dot means that something waits for an answer. The user can choose a monochrome template image, which takes the color of the menu bar.
+- macOS keeps a privacy record for each signature. The record of a copy with another signature blocks direct paste although the list shows SendCopy, so `DirectPaste` resets the records of its own bundle ID before it asks again.
+
+## Monitor
+
+"SendCopy Monitor" is a separate macOS app for the operator of a relay. It shows which groups and devices exist, and when, how and how much they send. It only reads.
+
+1. Set `ADMIN_TOKEN` on the relay and restart it, see [Statistics](../backend/README.md#statistics). The log starts at that moment, so earlier transfers are missing.
+2. Build the app with `bash native/monitor/build.sh` (macOS 14+, Xcode 16+, no Rust).
+3. Open it and enter the address of the relay and the token.
+
+| Part | Content |
+|---|---|
+| `MonitorKit` | Reads the admin API, calculates the numbers and keeps the state of the window. No macOS APIs, so `bash native/monitor/test.sh` tests it on Linux too, with a live relay |
+| `SendCopyMonitor` | SwiftUI views, Swift Charts and the Keychain |
+
+- The relay sends sums per hour. The app makes days, weeks and months of the user's time zone from them.
+- The app reads again every 15 seconds, or every 2 minutes for periods over 30 days, because the relay has only one database connection. It pauses while its window is not visible.
+- The token is in the Keychain. The app sends it only over HTTPS, or to a relay on the same Mac, and follows no redirect.
+- A group has a number and no name, because its pairing code is a secret that the admin API does not show.
+
+## Windows client
+
+The client is in `native/windows/` (C#, .NET 10, WinUI 3). A layer uses only the layers above it in this table:
+
+| Layer | Content |
+|---|---|
+| `Domain` | Clips, history, pins, transfers, one-time codes, pairing words, known devices, receive consent, file names and the QR code. No I/O, no clock and no Windows API |
+| `Session` | Runs the core, saves history and transfers, applies the domain rules to events and results. No Windows API except the Mark of the Web |
+| `Presentation` | What the windows show and what their buttons do: lists, texts, settings and the keys of the panel. No Windows API |
+| `Platform` | The calls to Windows: clipboard, text recognition, hotkey, tray icon, DPAPI, paste into the active app, one running app for each user |
+| `App` | WinUI 3 windows and views. They only show the state of `Presentation` |
+
+Build it on Windows with `pwsh native/windows/build.ps1`. The result is one folder that needs no installation: .NET, the Windows App SDK and the C runtime of the core are in it. It is not signed yet, so SmartScreen warns. To get the app without building it, start the workflow "Windows native application" by hand on GitHub and download `SendCopy-windows-x64` from the finished run. It is kept for 7 days. It has `SendCopy-Setup.exe`, which `native/windows/installer.iss` makes with Inno Setup 6. The installer works for one user, needs no administrator, and removes the Explorer menu and the start at sign-in with the app. The data is in `%LOCALAPPDATA%\SendCopy`. The variable `SENDCOPY_DATA` selects another folder, for example to run two copies on one PC.
+
+There are two test projects:
+
+- `dotnet run --project native/windows/Tests` tests all layers except `App`, on any OS. The live tests need `SENDCOPY_TEST_BACKEND` (the compiled Go relay) and the core library on `PATH`, `LD_LIBRARY_PATH` or, on a Mac, `DYLD_LIBRARY_PATH`. Tests of Windows itself are skipped on other systems.
+- `dotnet run --project native/windows/UiTests -- -parallel none` uses the real app as a user does, with Notepad as the other app. It needs a Windows desktop that nobody uses meanwhile, and `SENDCOPY_APP` (`SendCopy.exe`) in addition. CI runs it with the result of `build.ps1` and keeps pictures of each page. The app starts with the relay of SendCopy, so the tests choose "Own server" before they connect.
+
+How the app uses `RelaySession`:
+
+- Create it on the UI thread and make every call there. It has no locks: core commands run on their own threads, and all state changes and events come back to the UI thread.
+- Pass a `CoreClient` and an `ISecretStore`. The secret store holds the identity, the vault key and the pairing codes, so it must use DPAPI. With an `IPictureReader` the search also finds the text in pictures.
+- `Events.ClipReceived` reports clipboard content of another device, which the app puts on the clipboard unless the user turned that off.
+- Call `Tick` twice a second, and `DisposeAsync` before the app quits.
+- State objects are immutable. After `Events.Changed`, compare references to see what is new.
+- Commands throw `CoreFailure` or `SessionException`, and their message is for the user. `Events.Notice` reports what happens in the background.
+
+The rules are those of the macOS client, with these differences:
+
+- Names from other devices become safe Windows names: no reserved device names, no alternate data streams, no final dots or spaces, and no direction marks that hide the real extension.
+- Search treats İ, I, ı and i as equal.
+- Delete removes the selected item, in the panel only when there is no text behind the cursor of the search field.
+- Received files get the Mark of the Web, so that SmartScreen checks them. FAT and exFAT cannot store it.
+- Paste needs no permission. But Windows does not let a normal app type into an app that runs as administrator. SendCopy notices that, copies the item and asks for Ctrl+V.
+- A panel that was opened with the tray icon pastes into the app that was active before the click.
+- "Start at sign-in" writes `SendCopy` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, with `--at-sign-in`, which never opens a window. Task Manager can switch the entry off, and the settings show that. Each start corrects the path, because the user can move the folder.
+- Text has LF line ends on its way between devices and CR LF in the history of the receiving PC. Text that was copied on the PC itself is never changed there.
+- The preview shows the picture that Explorer has for a file, with size and date. It fits a picture into the window, and a double click zooms.
+- The history ignores content with `ExcludeClipboardContentFromMonitorProcessing`, or with `CanIncludeInClipboardHistory` set to 0. Text with `CanUploadToCloudClipboard` set to 0 stays out of the group.
+- Windows has no part that draws QR codes, so `QrCode` in `Domain` does it, only as large as a pairing code needs. The app does not scan codes.
+- `PictureReader` uses `Windows.Media.Ocr`. An engine knows only the letters of its own language, so Turkish, the language of the user and English each read the picture, as far as they are installed. Without Turkish the settings show how to add it (`ms-settings:regionlanguage`). After a new language all pictures are read again at the next start.
+
+## Android client
+
+The client is in `native/android/` (Kotlin, Jetpack Compose). It has the same layers as the Windows client. The lowest version is Android 10, because it is the first one that saves to `Downloads` without a storage permission.
+
+`Domain`, `Session` and `Presentation` are plain Kotlin without Android APIs, so their tests need no SDK and no device. Gradle includes `Platform` and `App` only when `ANDROID_HOME` or `local.properties` names an Android SDK.
+
+- `gradle -p native/android :presentation:test` (JDK 17+, Gradle 9.9) runs the tests of one layer, without the live ones.
+- `bash native/android/test.sh` also builds the Rust core, the JNI bridge and the Go relay, and runs all tests of these three layers. It needs Linux.
+- `native/android/build-core.sh` builds the Rust core for phones and emulators. Run it before you build an app, because Gradle does not do it.
+- `native/android/platform-test.sh` tests `Platform` and `App` on a connected x86_64 emulator, with a live relay on the computer. CI runs it with Android 10 and 16.
+- `native/android/build.sh` builds the core and the release APK `native/android/build/SendCopy.apk`. It also runs in an emulator. With `-Psendcopy.phoneOnly` it is smaller and only for phones.
+- `native/android/release-test.sh` checks on a connected emulator that this APK opens. The other tests use the debug app, which R8 does not change.
+
+To get the app without building it, start the workflow "Android native application" by hand on GitHub and download `SendCopy-android` from the finished run. It is kept for 7 days.
+
+The release APK is signed with the key that `SENDCOPY_KEYSTORE` (a file), `SENDCOPY_KEYSTORE_PASSWORD` and `SENDCOPY_KEY_ALIAS` name. Without them it gets the debug key of the computer, which is only good for tests: Android replaces an app only with one that has the same key. The workflow reads the same values from the repository secrets `SENDCOPY_KEYSTORE_BASE64` (the file in Base64), `SENDCOPY_KEYSTORE_PASSWORD` and `SENDCOPY_KEY_ALIAS`. The key password must be the same as the keystore password. Without the secrets each run has another debug key, so remove the app from the phone before you install the next APK.
+
+How the app uses `RelaySession`:
+
+- Create one session for the process with `RelaySession.open`, and not one for each screen. Its scope runs on the main thread, and every call is made there. State is in `StateFlow`s.
+- Suspending calls finish also when the screen that made them goes away.
+- Give it a `SecretStore` (Android Keystore) and a `PhoneFiles` (files of other apps, `Downloads/SendCopy`, images).
+- Call `setAppVisible` when the first screen appears and the last one disappears, and `tick` twice a second while the app is visible or its service runs. The foreground service runs while `need.isServiceNeeded` is true.
+- Without a need the session disconnects after 30 seconds. It returns to its group when the user or a transfer needs it.
+
+How the app uses `AppModel`, which wraps the session for the screens:
+
+- Create one for the process, on the main thread. Screens collect its `StateFlow`s and call its actions. Actions return at once, and problems appear in `activity.message`.
+- Bind text fields to their own flows (`serverInput`, `pairingInput`, `codeInput`, `search`, `nameInput`, `tagInput`), so that the cursor does not jump.
+- Call `setVisible` and `tick` of the model. It passes them on to the session.
+- Give content from the share menu and the file picker to `send.begin`. It waits there until the user chooses a device or a one-time code.
+- Call `history.noticeClipboard` when the window gets the focus. With the setting "Send copied text to my group" it sends new text of the clipboard.
+- Show `notifications.alerts` and `notifications.service` as they are. The alerts are empty while the app is visible, and `service` is null when the foreground service must stop.
+
+How the app uses `Platform`:
+
+- Call `Host.get` in `onCreate` of the application. It opens the session, follows the visible activities, ticks, and starts and stops the service. `startup` tells the screens when the `AppModel` is ready, or why it is not.
+- Give the intents of the share menu to `ShareMenu.read`, and the result to `send.begin`. Keep the activity open until the user has chosen a device, because Android then ends the permission to read the files.
+- Ask for `PhoneNotifications.missingPermission` before the first transfer. Without it everything works, but a hidden app cannot ask the user anything.
+- `allowBackup` is false. The data is in `noBackupFilesDir`, and its key cannot leave the phone.
+- Keep the target at API 36 for now. From target 37 on, Android asks the user before an app reaches the local network, and direct transfers need that.
+
+Rules of the screens in `App`:
+
+- The look is quiet: large titles, white areas on grey, few sizes of text and one blue. Blue means "you can act here". A page has one main action, and explanations stand below an area and not inside it.
+- History, Devices and Transfers are the sections. Settings has a small button on each page. The first start needs one tap, because the relay of SendCopy is the standard.
+- A screen only shows the state of `AppModel` and calls its actions. `Phone` is what it needs from Android, so tests can replace it.
+- Names and texts from people and other devices use `UserText`, which may end with dots. Every other text must fit completely.
+- Messages have their own place below the page, because one that covers the page also covers its buttons.
+- `ScreenTest` opens every page on seven displays, from a small phone with the largest text to a tablet. It fails when something is cut off, too small to touch, or covers something else. With the argument `pictures` it also saves pictures.
+- Find elements by test tag. The tags are also resource IDs for tools outside of the app, but each window needs `withIds` for that.
+
+What Android requires:
+
+- The service has the type `connectedDevice`. `dataSync` ends after six hours a day since Android 15, so "Stay reachable" would stop.
+- Android refuses to start a service from the background. So the service already starts while the app is visible, and again after a restart of the phone or an update of the app, when Android allows it.
+- When Android ends the process, it starts the service again and lets it run. But it does not allow a second start from the background. So the restarted service must not stop before `Host` knows whether there is work. If Android refuses anyway, a notification tells the user.
+- Another app can share an address that points into SendCopy itself. `SharedStorage` refuses such addresses, because SendCopy would send its own private files.
+- "Accept" in a notification needs an unlocked phone from Android 12 on.
+- `ScanDialog` finds QR codes in the pictures of CameraX with ZXing. Android asks for the camera at the first scan. After a refusal the app explains it and opens its page in the settings. The user can always enter the four words instead.
+- Google ML Kit reads the text in pictures for the search, on the phone itself. Google Play services hold the model and load it when it is missing. Until then, and on a phone without them, pictures are found only by their origin and kind. The app tries again each time that the user opens it. Pictures and texts stay on the phone, but ML Kit itself sends statistics about its use to Google.
+- Android ignores a request to open an APK silently when an app does not declare `REQUEST_INSTALL_PACKAGES`. With it, Android asks the user once to allow SendCopy as a source.
+- A call to Android can hold only about one megabyte. So long texts are copied as a file that the other app reads.
+
+The rules are those of the other clients, with these differences:
+
+- Android does not let an app read the clipboard in the background. So the user adds its content with a button, and copied text goes to the group only when the user opens SendCopy. Received content can reach the clipboard at any time. There is no global shortcut and no automatic paste.
+- The app is connected while it is visible, and in the background only while there is work: a transfer, an offer that waits for an answer, or a one-time code. The setting "Stay reachable" keeps a device of a group connected all the time. `ConnectionNeed` decides this, and the foreground service follows it.
+- Files from the share menu have a temporary address. They are copied to a private folder before they are sent. Shared text and images also enter the history; other files do not.
+- A received file is downloaded to a private folder of its transfer, and is copied to `Downloads/SendCopy` when it is complete. The core writes its hidden partial file next to the destination, and the shared storage is not made for that. The private copy stays until the sender knows that the file arrived.
+- Pinned items have no numbers. They stay on top in the order of pinning. Together they are limited to 9 items and 32 MiB, because the history is in memory.
+- Names from other devices are limited to 240 bytes and never start with a dot. Android would hide such a file, and a file named `.nomedia` would hide the whole folder from the gallery.
+- A transfer that was interrupted because Android ended the app continues by itself if it was started or retried within the last hour. An older one waits for Retry or Discard.
+
+## iOS client
+
+The client is in `native/ios/` (Swift 6, SwiftUI). It needs iOS 17, because the state of the screens uses `Observable`. It has the layers of the Android client, as targets of one Swift package:
+
+| Layer | Content |
+|---|---|
+| `Domain`, `Session`, `Presentation` | Like the other clients. They have no iOS APIs, so Linux can test them |
+| `Handover` | The inbox between the share extension and the app, and the folder that the user sees in the Files app. No iOS APIs |
+| `Sharing` | Reads what another app offers. The share extension uses only this and `Handover` |
+| `Platform` | The calls to iOS: Keychain, clipboard, images, notifications, background time, and `Host`, which connects them to the session |
+| `Screens` | SwiftUI views. They only show the state of `Presentation` and call its actions |
+
+`native/ios/App/SendCopy.xcodeproj` adds the app itself, the share extension and the tests that need iOS.
+
+- `bash native/ios/test.sh` tests the layers without iOS APIs, with the real core and a live relay. It needs Linux, Swift, Rust and Go. On a Mac the package uses the XCFramework, which has no macOS part, so the script does not work there.
+- `native/ios/build-core.sh` builds the Rust core as an XCFramework. Run it on the Mac before you open the project, and after each change of the core.
+- `native/ios/simulator-test.sh` builds the app, and tests it on a small and on a large iPhone and on an iPad mini in the simulator, with a live relay on the Mac. `PHONES=small`, `PHONES=large` or `PHONES=tablet` tests only one of them. Each takes about 20 minutes, because each page is checked on the whole. The simulator has no camera, so scanning needs a real iPhone.
+
+To run the app on an iPhone, choose your team for the targets `SendCopy` and `ShareExtension` under "Signing & Capabilities". Both need the same app group. If Apple says that a name is taken, change `SENDCOPY_ID` in `App/Config/Project.xcconfig`.
+
+How the parts work together:
+
+- `Host` is created once, at the start of the app. It opens the session, follows the visibility of the app, ticks, asks for background time and shows the notifications.
+- `AppModel` has the state and the actions of all screens. State is computed from the session, so a screen that reads it is drawn again when it changes.
+- Content of other apps, of the paste button and of the pickers is copied to a private folder first. That folder is deleted when the content is sent and its text and images are in the saved history, or when the user cancels.
+- The share extension transfers nothing. It writes to the inbox in the app group, and the app asks for the device when it becomes active. iOS does not let an extension open its app, so a notification leads there.
+
+What iOS requires:
+
+- **A hidden app is not reachable.** iOS stops it after about 30 seconds, and only push notifications could wake it. They need a server and an Apple developer account. So there is no setting "Stay reachable", and the settings say that SendCopy must be open to receive.
+- `Host` uses the short time for open work, and closes the connection before the time ends. The user then reads that the transfer is paused. It continues when the app opens again, if it was started or retried within the last hour.
+- From iOS 26 on, `BackgroundTime` asks for a `BGContinuedProcessingTask` while a transfer moves. iOS then lets the transfer finish and shows its progress. The simulator does not support this, so it is not tested yet.
+- While a transfer moves, the visible app keeps the screen on, because the lock would hide the app.
+- iOS moves the folder of the app with each update. So the history and the transfers save relative paths only.
+- The Keychain survives when the user deletes the app, but the data does not. When the folder of the data is missing, `Vault` deletes all secrets and the phone starts as a new device.
+- Secrets are `AfterFirstUnlockThisDeviceOnly`: they are not in backups. The encrypted data is excluded from backups too, because it is useless without its key.
+- An app sees only "iPhone" as the name of the phone. So the user can choose the name in the settings.
+- The app also runs natively on an iPad (`TARGETED_DEVICE_FAMILY = "1,2"`). There the content of a page is at most 704 points wide (`readable()` in `Components.swift`), and the texts say "this device" and not "this phone".
+- iOS asks the user before the app reaches the local network. This happens with the first large file. Without the permission, files use the relay.
+- The paste button reads the clipboard without a question of iOS. iOS turns it off when there is nothing to paste.
+- With "Send Copied Text to My Group" the app also reads new text when it becomes active, because iOS gives the clipboard to no hidden app. iOS asks each time, unless the user sets "Paste from Other Apps" to Allow. Without the setting the app never reads by itself.
+- What SendCopy copies has the type `com.sendcopy.copied`, so it is not sent again. A copied pairing code also has `org.nspasteboard.ConcealedType`, and the app refuses to paste such content.
+- Received content that arrives while the app is hidden goes to the clipboard when the app opens, unless the user copied something newer.
+- A request to join a group is stored, so it continues when the app starts again.
+- The camera needs `NSCameraUsageDescription`. After a refusal the scanner shows a button to the settings.
+- iOS stops a hidden app, so text in pictures is read while the app is visible.
+
+Rules of the screens:
+
+- Use the native parts: large titles, grouped lists, sheets and SF Symbols. The blue has two shades, `Accent` for text and `Fill` for buttons.
+- Settings, the scanner, the pairing code, a known device and the question for the device are sheets. Only one is open at a time, and shared content comes first.
+- Messages have their own place above the tabs, because one that lies on the page would cover its buttons.
+- Text of people and of other devices uses `UserText`, which may end with dots. Every other text must fit completely.
+- `ScreenHost` is an app for tests: the real screens with a fake core. `ScreenTests` opens every page of it with the usual and the largest text, in the light and in the dark, and turned. It fails when something is cut off with the largest text, too small to touch, or always covered. With the usual text iOS also reports complete texts, so look at the pictures there. CI keeps the pictures.
+- Find elements by accessibility identifier, not by text.
+- The app starts with the relay of SendCopy, so a test must choose its own relay first.
+- Tests inside the app have a second copy of `Session`, so compare errors by their text and not by their type.
+
+The rules are those of the Android client, with these differences:
+
+- Received files are in the Files app under "On My iPhone", in the folder `SendCopy`. A colon in a name becomes `_`, because the Files app shows it as a slash.
+- Notifications have no buttons. iOS may already have closed the connection, so the answer is given in the app. Open requests to join show as a badge on the tab.
+- The user can also send photos and videos from the photo library. SendCopy needs no permission for that, and gets the originals.

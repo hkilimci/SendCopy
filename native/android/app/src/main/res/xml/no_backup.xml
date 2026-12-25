@@ -1,0 +1,9 @@
+<!-- The key of the data cannot leave the phone, so a copy of the data is useless on another one. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+    </device-transfer>
+</data-extraction-rules>

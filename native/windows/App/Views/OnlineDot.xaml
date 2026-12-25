@@ -1,0 +1,9 @@
+<UserControl
+    x:Class="SendCopy.App.Views.OnlineDot"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Width="8" Height="8">
+        <Ellipse Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+        <Ellipse Fill="{ThemeResource SystemFillColorSuccessBrush}" Visibility="{x:Bind IsOnline, Mode=OneWay}" />
+    </Grid>
+</UserControl>

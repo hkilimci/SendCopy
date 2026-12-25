@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.22)
+project(sendcopy_jni C)
+# Host copies Rust's compiled libsendcopy_core.so for each NDK ABI here.
+set(SENDCOPY_CORE_LIB_DIR "" CACHE PATH "Directory containing libsendcopy_core.so")
+if(NOT EXISTS "${SENDCOPY_CORE_LIB_DIR}/libsendcopy_core.so")
+  message(FATAL_ERROR "Set SENDCOPY_CORE_LIB_DIR to the matching Rust Android library directory")
+endif()
+add_library(sendcopy_core SHARED IMPORTED)
+set_target_properties(sendcopy_core PROPERTIES IMPORTED_LOCATION "${SENDCOPY_CORE_LIB_DIR}/libsendcopy_core.so")
+add_library(sendcopy_jni SHARED sendcopy_jni.c)
+target_include_directories(sendcopy_jni PRIVATE ../include)
+target_link_libraries(sendcopy_jni PRIVATE sendcopy_core)

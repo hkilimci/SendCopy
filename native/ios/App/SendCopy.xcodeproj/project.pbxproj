@@ -1,0 +1,702 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		C473DFC77EB7857897E4E932 /* SendCopyKit in Frameworks */ = {isa = PBXBuildFile; productRef = C93FDB54A249A09EF69701A2 /* SendCopyKit */; };
+		A3B60F67DF16562D47843BFC /* ShareKit in Frameworks */ = {isa = PBXBuildFile; productRef = 60ED9DD95DFA855C27B92F35 /* ShareKit */; };
+		2812E5834F91140238452EBF /* SendCopyKit in Frameworks */ = {isa = PBXBuildFile; productRef = E1E3355FFD41C0A915CB230F /* SendCopyKit */; };
+		45D2893328A127BD32209973 /* SessionTesting in Frameworks */ = {isa = PBXBuildFile; productRef = 6A70B18BD764E2ECC40FAD96 /* SessionTesting */; };
+		112A964F755BC7D518D7608D /* SendCopyKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9A07E0C814F53A9A712050EA /* SendCopyKit */; };
+		7A10C11654B0FFAB0C2AEE23 /* SessionTesting in Frameworks */ = {isa = PBXBuildFile; productRef = 1A35947086BA7D54C8C459A0 /* SessionTesting */; };
+		0A3E8371264745D6E88CBD2C /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 718FC1B8E996A0E84D35B580 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C327F2CC2553345A63AEEB80 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5B3430EAA82420639ED7459B;
+			remoteInfo = ShareExtension;
+		};
+		0C49F451F1325ED6E753FED0 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3C437C934B130E17A522A24A;
+			remoteInfo = SendCopy;
+		};
+		15EE128DCFE26BCC5D9589EA /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3C437C934B130E17A522A24A;
+			remoteInfo = SendCopy;
+		};
+		DEF3360E3830DAD1352BE6B9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C9ED3DC47F44B4F5D93E6527;
+			remoteInfo = ScreenHost;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		269605D45C104F12CBCDC8FB /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				0A3E8371264745D6E88CBD2C /* ShareExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		06CF9B5775BCF621072FED01 /* Project.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Project.xcconfig; path = Config/Project.xcconfig; sourceTree = "<group>"; };
+		5F0AC9C8E58E8D03187556DC /* SendCopy.app */ = {isa = PBXFileReference; explicitFileType = "wrapper.application"; includeInIndex = 0; path = SendCopy.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		718FC1B8E996A0E84D35B580 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		6970494AE3BADFC4FB7A4022 /* ScreenHost.app */ = {isa = PBXFileReference; explicitFileType = "wrapper.application"; includeInIndex = 0; path = ScreenHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		3D494EEC48853F9B55123D96 /* PlatformTests.xctest */ = {isa = PBXFileReference; explicitFileType = "wrapper.cfbundle"; includeInIndex = 0; path = PlatformTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		79DCC963C4E4CEB9632ACB4C /* UITests.xctest */ = {isa = PBXFileReference; explicitFileType = "wrapper.cfbundle"; includeInIndex = 0; path = UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		32F464B30F7C020224097BEF /* SendCopy */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SendCopy;
+			sourceTree = "<group>";
+		};
+		C74D2ED1DEFFF83550379114 /* ShareExtension */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ShareExtension;
+			sourceTree = "<group>";
+		};
+		2757EF8E5D2D36DA8A2D4E9A /* ScreenHost */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ScreenHost;
+			sourceTree = "<group>";
+		};
+		1E969039351F3914B40FBF18 /* PlatformTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PlatformTests;
+			sourceTree = "<group>";
+		};
+		BBCB9E5326964D536D864C75 /* UITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		FD4D6E9496486D0EA3620D18 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C473DFC77EB7857897E4E932 /* SendCopyKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		358FA15C7181575775AA0E98 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A3B60F67DF16562D47843BFC /* ShareKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5FBEF052B77A74C196E1C01E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2812E5834F91140238452EBF /* SendCopyKit in Frameworks */,
+				45D2893328A127BD32209973 /* SessionTesting in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		168D355B46BB09C41FC131B4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				112A964F755BC7D518D7608D /* SendCopyKit in Frameworks */,
+				7A10C11654B0FFAB0C2AEE23 /* SessionTesting in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4C70664E65E5D42107EECBBB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		FAD58DE7366495DB4650CFEF = {
+			isa = PBXGroup;
+			children = (
+				32F464B30F7C020224097BEF /* SendCopy */,
+				C74D2ED1DEFFF83550379114 /* ShareExtension */,
+				2757EF8E5D2D36DA8A2D4E9A /* ScreenHost */,
+				1E969039351F3914B40FBF18 /* PlatformTests */,
+				BBCB9E5326964D536D864C75 /* UITests */,
+				06CF9B5775BCF621072FED01 /* Project.xcconfig */,
+				86024CAD1E83101D97359D73 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		86024CAD1E83101D97359D73 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5F0AC9C8E58E8D03187556DC /* SendCopy.app */,
+				718FC1B8E996A0E84D35B580 /* ShareExtension.appex */,
+				6970494AE3BADFC4FB7A4022 /* ScreenHost.app */,
+				3D494EEC48853F9B55123D96 /* PlatformTests.xctest */,
+				79DCC963C4E4CEB9632ACB4C /* UITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3C437C934B130E17A522A24A /* SendCopy */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 72E80A2702E30CDA772185B0 /* Build configuration list for PBXNativeTarget "SendCopy" */;
+			buildPhases = (
+				B74AC0A2F518409F30F1FFB3 /* Sources */,
+				FD4D6E9496486D0EA3620D18 /* Frameworks */,
+				C05A7DC4E6630F889F586480 /* Resources */,
+				269605D45C104F12CBCDC8FB /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C57D2D239494DA358E78C782 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				32F464B30F7C020224097BEF /* SendCopy */,
+			);
+			name = SendCopy;
+			packageProductDependencies = (
+				C93FDB54A249A09EF69701A2 /* SendCopyKit */,
+			);
+			productName = SendCopy;
+			productReference = 5F0AC9C8E58E8D03187556DC /* SendCopy.app */;
+			productType = "com.apple.product-type.application";
+		};
+		5B3430EAA82420639ED7459B /* ShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 98BD588020D02B0E7D9096D3 /* Build configuration list for PBXNativeTarget "ShareExtension" */;
+			buildPhases = (
+				D41A59A8D706547A1C57667F /* Sources */,
+				358FA15C7181575775AA0E98 /* Frameworks */,
+				38B3C9E6D30099CE62405F55 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C74D2ED1DEFFF83550379114 /* ShareExtension */,
+			);
+			name = ShareExtension;
+			packageProductDependencies = (
+				60ED9DD95DFA855C27B92F35 /* ShareKit */,
+			);
+			productName = ShareExtension;
+			productReference = 718FC1B8E996A0E84D35B580 /* ShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		C9ED3DC47F44B4F5D93E6527 /* ScreenHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6E896B6B685B29523D129B35 /* Build configuration list for PBXNativeTarget "ScreenHost" */;
+			buildPhases = (
+				8C983D5002892F6A6344CDA7 /* Sources */,
+				5FBEF052B77A74C196E1C01E /* Frameworks */,
+				8B15E29C3058B9EF908C1702 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				2757EF8E5D2D36DA8A2D4E9A /* ScreenHost */,
+			);
+			name = ScreenHost;
+			packageProductDependencies = (
+				E1E3355FFD41C0A915CB230F /* SendCopyKit */,
+				6A70B18BD764E2ECC40FAD96 /* SessionTesting */,
+			);
+			productName = ScreenHost;
+			productReference = 6970494AE3BADFC4FB7A4022 /* ScreenHost.app */;
+			productType = "com.apple.product-type.application";
+		};
+		E9A7EBD094F0DAFDCB7ABA32 /* PlatformTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D2DF5E1C6441230908788347 /* Build configuration list for PBXNativeTarget "PlatformTests" */;
+			buildPhases = (
+				1E05DE9BCAEDA5FE7A9449E1 /* Sources */,
+				168D355B46BB09C41FC131B4 /* Frameworks */,
+				9C35D94D8FF14E575A6A307D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F3069F626089CC246442890E /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				1E969039351F3914B40FBF18 /* PlatformTests */,
+			);
+			name = PlatformTests;
+			packageProductDependencies = (
+				9A07E0C814F53A9A712050EA /* SendCopyKit */,
+				1A35947086BA7D54C8C459A0 /* SessionTesting */,
+			);
+			productName = PlatformTests;
+			productReference = 3D494EEC48853F9B55123D96 /* PlatformTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		DA8E89FDB14D2672CA7902B1 /* UITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D7A945E3F8362396D514E9DC /* Build configuration list for PBXNativeTarget "UITests" */;
+			buildPhases = (
+				4290DD8AECF9B27E13477BC5 /* Sources */,
+				4C70664E65E5D42107EECBBB /* Frameworks */,
+				504C037982855EAAABD2F526 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				0C37D3C7B2DAC7D9190CB750 /* PBXTargetDependency */,
+				F797F32CDBDE734FA79A62FA /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				BBCB9E5326964D536D864C75 /* UITests */,
+			);
+			name = UITests;
+			packageProductDependencies = (
+			);
+			productName = UITests;
+			productReference = 79DCC963C4E4CEB9632ACB4C /* UITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		46F86FAA6BBF9AC94A7E4595 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					E9A7EBD094F0DAFDCB7ABA32 = {
+						TestTargetID = 3C437C934B130E17A522A24A;
+					};
+					DA8E89FDB14D2672CA7902B1 = {
+						TestTargetID = C9ED3DC47F44B4F5D93E6527;
+					};
+				};
+			};
+			buildConfigurationList = 2CA666E9AB7FD185F98B8152 /* Build configuration list for PBXProject "SendCopy" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = FAD58DE7366495DB4650CFEF;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A46A1BCE0B67C45BEC8F435B /* XCLocalSwiftPackageReference ".." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 86024CAD1E83101D97359D73 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				3C437C934B130E17A522A24A /* SendCopy */,
+				5B3430EAA82420639ED7459B /* ShareExtension */,
+				C9ED3DC47F44B4F5D93E6527 /* ScreenHost */,
+				E9A7EBD094F0DAFDCB7ABA32 /* PlatformTests */,
+				DA8E89FDB14D2672CA7902B1 /* UITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C05A7DC4E6630F889F586480 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		38B3C9E6D30099CE62405F55 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8B15E29C3058B9EF908C1702 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9C35D94D8FF14E575A6A307D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		504C037982855EAAABD2F526 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B74AC0A2F518409F30F1FFB3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D41A59A8D706547A1C57667F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8C983D5002892F6A6344CDA7 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1E05DE9BCAEDA5FE7A9449E1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4290DD8AECF9B27E13477BC5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C57D2D239494DA358E78C782 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5B3430EAA82420639ED7459B /* ShareExtension */;
+			targetProxy = C327F2CC2553345A63AEEB80 /* PBXContainerItemProxy */;
+		};
+		F3069F626089CC246442890E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3C437C934B130E17A522A24A /* SendCopy */;
+			targetProxy = 0C49F451F1325ED6E753FED0 /* PBXContainerItemProxy */;
+		};
+		0C37D3C7B2DAC7D9190CB750 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3C437C934B130E17A522A24A /* SendCopy */;
+			targetProxy = 15EE128DCFE26BCC5D9589EA /* PBXContainerItemProxy */;
+		};
+		F797F32CDBDE734FA79A62FA /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C9ED3DC47F44B4F5D93E6527 /* ScreenHost */;
+			targetProxy = DEF3360E3830DAD1352BE6B9 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		59233E4D684FB5A1A72525B8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 06CF9B5775BCF621072FED01 /* Project.xcconfig */;
+			buildSettings = {
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		8D5ED1041709BB7FC1DE2B10 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 06CF9B5775BCF621072FED01 /* Project.xcconfig */;
+			buildSettings = {
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		DC2D53F0EF4DA5B9885D4CF5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/AppGroup.entitlements;
+				INFOPLIST_FILE = "Config/SendCopy-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = SendCopy;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SENDCOPY_ID)";
+			};
+			name = Debug;
+		};
+		F12DD943A5963D3F6A7AA196 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/AppGroup.entitlements;
+				INFOPLIST_FILE = "Config/SendCopy-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = SendCopy;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SENDCOPY_ID)";
+			};
+			name = Release;
+		};
+		91748E0BAF905DA31355A385 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Config/AppGroup.entitlements;
+				INFOPLIST_FILE = "Config/ShareExtension-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = SendCopy;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SENDCOPY_ID).share";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		A63C3C6E61BD5B2AA4CE8C68 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Config/AppGroup.entitlements;
+				INFOPLIST_FILE = "Config/ShareExtension-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = SendCopy;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SENDCOPY_ID).share";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		6F16C0A563A31B209DDE39A0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SENDCOPY_ID).screens";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		52C3C189714477CD84CBCCA2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SENDCOPY_ID).screens";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		7A4CE724A867B00032966D10 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SENDCOPY_ID).platformtests";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SendCopy.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SendCopy";
+			};
+			name = Debug;
+		};
+		F2232ACE44A175468962BCE2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SENDCOPY_ID).platformtests";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SendCopy.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SendCopy";
+			};
+			name = Release;
+		};
+		65B3AC8EA2A2414E5BCCCF13 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SENDCOPY_ID).uitests";
+				TEST_TARGET_NAME = ScreenHost;
+			};
+			name = Debug;
+		};
+		B2A3943921BF63D9FE76753F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SENDCOPY_ID).uitests";
+				TEST_TARGET_NAME = ScreenHost;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2CA666E9AB7FD185F98B8152 /* Build configuration list for PBXProject "SendCopy" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				59233E4D684FB5A1A72525B8 /* Debug */,
+				8D5ED1041709BB7FC1DE2B10 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		72E80A2702E30CDA772185B0 /* Build configuration list for PBXNativeTarget "SendCopy" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DC2D53F0EF4DA5B9885D4CF5 /* Debug */,
+				F12DD943A5963D3F6A7AA196 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		98BD588020D02B0E7D9096D3 /* Build configuration list for PBXNativeTarget "ShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				91748E0BAF905DA31355A385 /* Debug */,
+				A63C3C6E61BD5B2AA4CE8C68 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		6E896B6B685B29523D129B35 /* Build configuration list for PBXNativeTarget "ScreenHost" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6F16C0A563A31B209DDE39A0 /* Debug */,
+				52C3C189714477CD84CBCCA2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D2DF5E1C6441230908788347 /* Build configuration list for PBXNativeTarget "PlatformTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7A4CE724A867B00032966D10 /* Debug */,
+				F2232ACE44A175468962BCE2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D7A945E3F8362396D514E9DC /* Build configuration list for PBXNativeTarget "UITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				65B3AC8EA2A2414E5BCCCF13 /* Debug */,
+				B2A3943921BF63D9FE76753F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A46A1BCE0B67C45BEC8F435B /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		C93FDB54A249A09EF69701A2 /* SendCopyKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SendCopyKit;
+		};
+		60ED9DD95DFA855C27B92F35 /* ShareKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ShareKit;
+		};
+		E1E3355FFD41C0A915CB230F /* SendCopyKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SendCopyKit;
+		};
+		6A70B18BD764E2ECC40FAD96 /* SessionTesting */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SessionTesting;
+		};
+		9A07E0C814F53A9A712050EA /* SendCopyKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SendCopyKit;
+		};
+		1A35947086BA7D54C8C459A0 /* SessionTesting */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SessionTesting;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+}

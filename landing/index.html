@@ -1,0 +1,1340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SendCopy — Sync clipboard across all your devices</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<meta name="description" content="SendCopy syncs your clipboard and transfers files across iOS, iPadOS, Android, macOS, and Windows in real time. Pair with QR codes, share with one-time codes, and keep a full clipboard history. MCP support for AI agents.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+/* ===== RESET & VARIABLES ===== */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+
+:root{
+  --purple-50:#f3eaff;--purple-100:#ddc6ff;--purple-200:#c49dff;
+  --purple-300:#ab73ff;--purple-400:#9353ff;--purple-500:#7c4dff;
+  --purple-600:#6a3de6;--purple-700:#5530bf;--purple-800:#3f2399;
+  --purple-900:#2a1773;
+  --bg:     #07060e;
+  --bg-2:   #0e0d18;
+  --bg-3:   #15131f;
+  --surface:#1c1a29;
+  --border: #2a2740;
+  --text:   #e4e1ed;
+  --text-2: #9d99b0;
+  --text-3: #6e6a82;
+  --glow:   rgba(124,77,255,.35);
+  --nav-bg: rgba(7,6,14,.7);
+  --shadow: rgba(0,0,0,.3);
+  --shadow-heavy:rgba(0,0,0,.4);
+  --grad-bg-1:rgba(124,77,255,.12);
+  --grad-bg-2:rgba(171,115,255,.08);
+  --noise-opacity:.035;
+  --radius: 16px;
+  --font-display:'Outfit',system-ui,sans-serif;
+  --font-body:'DM Sans',system-ui,sans-serif;
+}
+
+/* ===== LIGHT THEME ===== */
+:root[data-theme="light"],
+:root:not([data-theme="dark"]):has(body.prefer-light){
+  --bg:     #faf9fe;
+  --bg-2:   #f3f1fa;
+  --bg-3:   #ece9f5;
+  --surface:#e2dff0;
+  --border: #d0cce0;
+  --text:   #1a1626;
+  --text-2: #524d68;
+  --text-3: #7e7996;
+  --glow:   rgba(124,77,255,.18);
+  --nav-bg: rgba(250,249,254,.8);
+  --shadow: rgba(90,80,130,.08);
+  --shadow-heavy:rgba(90,80,130,.12);
+  --grad-bg-1:rgba(124,77,255,.06);
+  --grad-bg-2:rgba(171,115,255,.04);
+  --noise-opacity:.02;
+  --purple-200:#8b5cf6;
+  --purple-300:#7c4dff;
+  --str-color:#2e7d32;
+}
+@media(prefers-color-scheme:light){
+  :root:not([data-theme="dark"]){
+    --bg:     #faf9fe;
+    --bg-2:   #f3f1fa;
+    --bg-3:   #ece9f5;
+    --surface:#e2dff0;
+    --border: #d0cce0;
+    --text:   #1a1626;
+    --text-2: #524d68;
+    --text-3: #7e7996;
+    --glow:   rgba(124,77,255,.18);
+    --nav-bg: rgba(250,249,254,.8);
+    --shadow: rgba(90,80,130,.08);
+    --shadow-heavy:rgba(90,80,130,.12);
+    --grad-bg-1:rgba(124,77,255,.06);
+    --grad-bg-2:rgba(171,115,255,.04);
+    --noise-opacity:.02;
+    --purple-200:#8b5cf6;
+    --purple-300:#7c4dff;
+    --str-color:#2e7d32;
+  }
+}
+
+html{scroll-behavior:smooth;-webkit-font-smoothing:antialiased;color-scheme:dark}
+[data-theme="light"]{color-scheme:light}
+@media(prefers-color-scheme:light){:root:not([data-theme="dark"]){color-scheme:light}}
+body{
+  font-family:var(--font-body);color:var(--text);
+  background:var(--bg);line-height:1.6;overflow-x:hidden;
+}
+img{max-width:100%;display:block}
+a{color:inherit;text-decoration:none}
+
+/* ===== UTILITY ===== */
+.container{max-width:1200px;margin:0 auto;padding:0 24px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+
+/* ===== GLOBAL BACKGROUND ===== */
+body::before{
+  content:'';position:fixed;inset:0;z-index:-2;
+  background:
+    radial-gradient(ellipse 80% 60% at 20% 10%,var(--grad-bg-1),transparent 60%),
+    radial-gradient(ellipse 60% 50% at 80% 80%,var(--grad-bg-2),transparent 60%),
+    var(--bg);
+}
+
+/* Noise overlay */
+body::after{
+  content:'';position:fixed;inset:0;z-index:-1;
+  opacity:var(--noise-opacity);pointer-events:none;
+  background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size:128px 128px;
+}
+
+/* ===== NAVIGATION ===== */
+.nav{
+  position:fixed;top:0;left:0;right:0;z-index:100;
+  padding:16px 0;
+  background:var(--nav-bg);backdrop-filter:blur(20px);
+  border-bottom:1px solid transparent;
+  transition:border-color .3s;
+}
+.nav.scrolled{border-bottom-color:var(--border)}
+.nav .container{display:flex;align-items:center;justify-content:space-between}
+.nav-brand{display:flex;align-items:center;gap:10px;font-family:var(--font-display);font-weight:700;font-size:1.25rem}
+.nav-brand img{height:32px;width:32px;border-radius:8px}
+.nav-links{display:flex;align-items:center;gap:32px}
+.nav-links a{font-size:.9rem;color:var(--text-2);transition:color .2s}
+.nav-links a:hover{color:var(--text)}
+.nav-cta{
+  padding:8px 20px;border-radius:999px;font-weight:600;font-size:.85rem;
+  background:var(--purple-500);color:#fff;transition:all .25s;
+  border:none;cursor:pointer;
+}
+.nav-cta:hover{background:var(--purple-400);box-shadow:0 0 24px var(--glow)}
+.nav-menu-btn{display:none;background:none;border:none;color:var(--text);cursor:pointer}
+
+/* Theme toggle */
+.theme-toggle{
+  background:none;border:1px solid var(--border);border-radius:8px;
+  width:36px;height:36px;display:flex;align-items:center;justify-content:center;
+  cursor:pointer;color:var(--text-2);transition:all .25s;flex-shrink:0;
+}
+.theme-toggle:hover{color:var(--text);border-color:var(--purple-500);background:var(--bg-3)}
+.theme-toggle svg{width:18px;height:18px}
+.theme-toggle .icon-sun{display:none}
+.theme-toggle .icon-moon{display:block}
+[data-theme="light"] .theme-toggle .icon-sun{display:block}
+[data-theme="light"] .theme-toggle .icon-moon{display:none}
+@media(prefers-color-scheme:light){
+  :root:not([data-theme="dark"]) .theme-toggle .icon-sun{display:block}
+  :root:not([data-theme="dark"]) .theme-toggle .icon-moon{display:none}
+}
+
+/* ===== HERO ===== */
+.hero{
+  min-height:100vh;display:flex;align-items:center;
+  padding:140px 0 100px;position:relative;
+}
+.hero .container{display:grid;grid-template-columns:1fr 1fr;gap:64px;align-items:center}
+.hero-content{position:relative;z-index:2}
+.hero-badge{
+  display:inline-flex;align-items:center;gap:8px;
+  padding:6px 14px;border-radius:999px;
+  background:rgba(124,77,255,.12);border:1px solid rgba(124,77,255,.25);
+  font-size:.8rem;color:var(--purple-200);font-weight:500;
+  margin-bottom:24px;
+}
+.hero-badge svg{width:14px;height:14px}
+.hero h1{
+  font-family:var(--font-display);font-weight:800;
+  font-size:clamp(2.5rem,5vw,4rem);line-height:1.08;
+  letter-spacing:-.03em;
+  margin-bottom:20px;
+}
+.hero h1 .gradient{
+  background:linear-gradient(135deg,var(--purple-300),var(--purple-500),var(--purple-300));
+  background-size:200% 200%;
+  -webkit-background-clip:text;-webkit-text-fill-color:transparent;
+  animation:shimmer 4s ease-in-out infinite;
+}
+@keyframes shimmer{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
+.hero p{font-size:1.15rem;color:var(--text-2);max-width:460px;margin-bottom:36px;line-height:1.7}
+.hero-actions{display:flex;gap:14px;flex-wrap:wrap}
+.btn{
+  display:inline-flex;align-items:center;gap:8px;
+  padding:14px 28px;border-radius:14px;font-weight:600;
+  font-size:.95rem;transition:all .25s;border:none;cursor:pointer;
+  font-family:var(--font-body);
+}
+.btn-primary{
+  background:var(--purple-500);color:#fff;
+  box-shadow:0 4px 24px rgba(124,77,255,.3);
+}
+.btn-primary:hover{background:var(--purple-400);box-shadow:0 6px 32px rgba(124,77,255,.45);transform:translateY(-2px)}
+.btn-secondary{background:var(--surface);color:var(--text);border:1px solid var(--border)}
+.btn-secondary:hover{border-color:var(--purple-500);background:var(--bg-3);transform:translateY(-2px)}
+.btn svg{width:18px;height:18px}
+
+/* Hero visual — floating device constellation */
+.hero-visual{position:relative;display:flex;justify-content:center;align-items:center;min-height:420px}
+.device-orbit{position:relative;width:360px;height:360px}
+
+/* Glow ring */
+.orbit-ring{
+  position:absolute;inset:0;border-radius:50%;
+  border:1px solid rgba(124,77,255,.15);
+  animation:orbit-pulse 4s ease-in-out infinite;
+}
+.orbit-ring:nth-child(2){inset:30px;animation-delay:.5s;border-color:rgba(124,77,255,.1)}
+.orbit-ring:nth-child(3){inset:60px;animation-delay:1s;border-color:rgba(124,77,255,.06)}
+@keyframes orbit-pulse{0%,100%{opacity:.6;transform:scale(1)}50%{opacity:1;transform:scale(1.02)}}
+
+/* Central clipboard icon */
+.orbit-center{
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  width:80px;height:80px;border-radius:20px;
+  background:linear-gradient(135deg,var(--purple-500),var(--purple-700));
+  display:flex;align-items:center;justify-content:center;
+  box-shadow:0 0 60px rgba(124,77,255,.4);
+  z-index:3;
+}
+.orbit-center svg{width:40px;height:40px;color:#fff}
+
+/* Floating devices */
+.float-device{
+  position:absolute;
+  background:var(--surface);border:1px solid var(--border);
+  border-radius:12px;padding:10px 14px;
+  display:flex;align-items:center;gap:8px;
+  font-size:.78rem;font-weight:500;color:var(--text);
+  box-shadow:0 8px 32px var(--shadow);
+  z-index:4;
+}
+.float-device .dot{width:8px;height:8px;border-radius:50%;background:#4caf50;flex-shrink:0}
+.float-device svg{width:18px;height:18px;color:var(--purple-300);flex-shrink:0}
+
+.fd-phone{top:8%;left:5%;animation:float-y 5s ease-in-out infinite}
+.fd-laptop{top:12%;right:0;animation:float-y 6s ease-in-out infinite .5s}
+.fd-tablet{bottom:10%;left:10%;animation:float-y 5.5s ease-in-out infinite 1s}
+.fd-windows{bottom:8%;right:5%;animation:float-y 5.8s ease-in-out infinite 1.3s}
+
+/* Sync lines */
+.sync-line{
+  position:absolute;z-index:2;
+  background:linear-gradient(90deg,transparent,var(--purple-500),transparent);
+  height:1px;opacity:.4;
+}
+.sl-1{top:28%;left:22%;width:100px;transform:rotate(25deg);animation:line-pulse 3s ease-in-out infinite}
+.sl-2{top:35%;right:18%;width:80px;transform:rotate(-15deg);animation:line-pulse 3s ease-in-out infinite .8s}
+.sl-3{bottom:30%;left:28%;width:90px;transform:rotate(45deg);animation:line-pulse 3s ease-in-out infinite 1.5s}
+@keyframes line-pulse{0%,100%{opacity:.2}50%{opacity:.6}}
+@keyframes float-y{0%,100%{transform:translateY(0)}50%{transform:translateY(-12px)}}
+
+/* ===== FEATURES ===== */
+.features{padding:120px 0;position:relative}
+.section-label{
+  font-family:var(--font-display);font-weight:600;font-size:.8rem;
+  text-transform:uppercase;letter-spacing:.12em;color:var(--purple-400);
+  margin-bottom:12px;
+}
+.section-title{
+  font-family:var(--font-display);font-weight:700;
+  font-size:clamp(1.8rem,3.5vw,2.6rem);line-height:1.15;
+  letter-spacing:-.02em;margin-bottom:16px;
+}
+.section-desc{color:var(--text-2);max-width:520px;font-size:1.05rem;margin-bottom:56px}
+
+.features-grid{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px;
+}
+.feature-card{
+  padding:28px;border-radius:var(--radius);
+  background:var(--bg-2);border:1px solid var(--border);
+  transition:all .3s;position:relative;overflow:hidden;
+}
+.feature-card::before{
+  content:'';position:absolute;top:0;left:0;right:0;height:2px;
+  background:linear-gradient(90deg,transparent,var(--purple-500),transparent);
+  opacity:0;transition:opacity .3s;
+}
+.feature-card:hover{border-color:rgba(124,77,255,.3);transform:translateY(-4px)}
+.feature-card:hover::before{opacity:1}
+.feature-icon{
+  width:44px;height:44px;border-radius:12px;
+  background:rgba(124,77,255,.1);
+  display:flex;align-items:center;justify-content:center;
+  margin-bottom:18px;
+}
+.feature-icon svg{width:22px;height:22px;color:var(--purple-400)}
+.feature-card h3{font-family:var(--font-display);font-weight:600;font-size:1.05rem;margin-bottom:8px}
+.feature-card p{color:var(--text-2);font-size:.9rem;line-height:1.65}
+
+/* ===== HOW IT WORKS ===== */
+.how-it-works{padding:120px 0;position:relative}
+.how-it-works::before{
+  content:'';position:absolute;top:0;left:0;right:0;height:1px;
+  background:linear-gradient(90deg,transparent,var(--border),transparent);
+}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:32px;margin-top:64px;position:relative}
+.steps::before{
+  content:'';position:absolute;top:56px;left:16%;right:16%;height:2px;
+  background:linear-gradient(90deg,var(--purple-500),var(--purple-700),var(--purple-500));
+  opacity:.25;z-index:0;
+}
+.step{text-align:center;position:relative;z-index:1}
+.step-number{
+  width:64px;height:64px;border-radius:50%;margin:0 auto 24px;
+  display:flex;align-items:center;justify-content:center;
+  font-family:var(--font-display);font-weight:700;font-size:1.3rem;
+  background:linear-gradient(135deg,var(--purple-600),var(--purple-800));
+  color:#fff;
+  box-shadow:0 0 40px rgba(124,77,255,.25);
+  position:relative;
+}
+.step-number::after{
+  content:'';position:absolute;inset:-4px;border-radius:50%;
+  border:1px solid rgba(124,77,255,.2);
+}
+.step-icon{
+  width:80px;height:80px;border-radius:20px;margin:0 auto 20px;
+  background:var(--surface);border:1px solid var(--border);
+  display:flex;align-items:center;justify-content:center;
+}
+.step-icon svg{width:36px;height:36px;color:var(--purple-400)}
+.step h3{font-family:var(--font-display);font-weight:600;font-size:1.15rem;margin-bottom:8px}
+.step p{color:var(--text-2);font-size:.9rem;max-width:280px;margin:0 auto;line-height:1.65}
+
+/* ===== APP SCREENSHOTS ===== */
+.screenshots{padding:120px 0;position:relative}
+.screenshots::before{
+  content:'';position:absolute;top:0;left:0;right:0;height:1px;
+  background:linear-gradient(90deg,transparent,var(--border),transparent);
+}
+.screenshots-track{
+  display:grid;grid-template-columns:repeat(4,1fr);gap:24px;margin-top:64px;
+}
+.screenshots-track > div{display:flex;flex-direction:column}
+
+/* Phone frame */
+.phone-frame{
+  flex:1;display:flex;flex-direction:column;
+  background:var(--bg-3);border:2px solid var(--border);
+  border-radius:28px;overflow:hidden;
+  box-shadow:0 20px 60px var(--shadow-heavy);
+  transition:transform .4s,box-shadow .4s;
+  position:relative;
+}
+.phone-frame:hover{transform:translateY(-8px) scale(1.02);box-shadow:0 28px 70px var(--shadow-heavy),0 0 40px rgba(124,77,255,.1)}
+.phone-notch{
+  width:40%;height:22px;margin:0 auto;
+  background:var(--bg);border-radius:0 0 14px 14px;
+  position:relative;z-index:5;
+}
+.phone-screen{padding:0;background:var(--bg-2);flex:1;display:flex;flex-direction:column}
+
+/* Mock screen content */
+.mock-bar{
+  display:flex;align-items:center;gap:8px;
+  padding:12px 16px;background:var(--surface);
+  border-bottom:1px solid var(--border);
+}
+.mock-bar-title{font-family:var(--font-display);font-weight:600;font-size:.75rem}
+.mock-bar-icon{width:18px;height:18px;border-radius:4px;background:rgba(124,77,255,.15)}
+.mock-bar-logo{width:20px;height:20px;border-radius:5px;overflow:hidden}
+.mock-bar-logo img{width:100%;height:100%}
+.mock-body{padding:14px;flex:1}
+.mock-search{
+  height:32px;border-radius:8px;background:var(--bg);border:1px solid var(--border);
+  display:flex;align-items:center;padding:0 10px;gap:6px;margin-bottom:12px;
+}
+.mock-search-dot{width:12px;height:12px;border-radius:3px;background:var(--text-3);opacity:.4}
+.mock-search-line{height:6px;border-radius:3px;background:var(--text-3);opacity:.2;flex:1}
+.mock-item{
+  display:flex;align-items:flex-start;gap:10px;
+  padding:10px;border-radius:10px;
+  background:var(--surface);border:1px solid var(--border);
+  margin-bottom:8px;
+}
+.mock-item-icon{
+  width:28px;height:28px;border-radius:7px;flex-shrink:0;
+  display:flex;align-items:center;justify-content:center;
+  font-size:.65rem;font-weight:600;
+}
+.mock-item-body{flex:1;min-width:0}
+.mock-item-line{height:5px;border-radius:3px;background:var(--text-3);margin-bottom:5px}
+.mock-item-line.w-80{width:80%}.mock-item-line.w-60{width:60%}.mock-item-line.w-40{width:40%}
+.mock-item-line.w-70{width:70%}.mock-item-line.w-50{width:50%}
+.mock-item-line.dim{opacity:.4}
+.mock-item-meta{font-size:.55rem;color:var(--text-3);margin-top:4px}
+.mock-nav{
+  display:flex;justify-content:space-around;
+  padding:10px 0;border-top:1px solid var(--border);
+  background:var(--surface);
+}
+.mock-nav-item{
+  display:flex;flex-direction:column;align-items:center;gap:3px;
+  font-size:.55rem;color:var(--text-3);
+}
+.mock-nav-item.active{color:var(--purple-400)}
+.mock-nav-dot{width:16px;height:16px;border-radius:4px;background:currentColor;opacity:.3}
+.mock-nav-item.active .mock-nav-dot{opacity:.6}
+
+/* QR mock */
+.mock-qr-wrap{text-align:center;padding:20px 16px;flex:1}
+.mock-qr{
+  width:100px;height:100px;margin:0 auto 12px;
+  background:var(--surface);border:1px solid var(--border);border-radius:10px;
+  display:grid;grid-template-columns:repeat(7,1fr);gap:2px;padding:8px;
+}
+.qr-cell{border-radius:1px}
+.qr-cell.on{background:var(--purple-400)}
+.qr-cell.off{background:transparent}
+.mock-qr-label{font-size:.65rem;color:var(--text-2);font-weight:500}
+.mock-qr-code{
+  font-family:var(--font-display);font-weight:700;font-size:.75rem;
+  color:var(--purple-300);margin-top:6px;letter-spacing:.05em;
+}
+.mock-qr-subtitle{font-size:.55rem;color:var(--text-3);margin-top:10px}
+
+/* Device list mock */
+.mock-device{
+  display:flex;align-items:center;gap:10px;
+  padding:10px;border-radius:10px;
+  background:var(--surface);border:1px solid var(--border);
+  margin-bottom:8px;
+}
+.mock-device-avatar{
+  width:32px;height:32px;border-radius:8px;
+  display:flex;align-items:center;justify-content:center;
+  font-size:.7rem;
+}
+.mock-device-info{flex:1}
+.mock-device-name{font-size:.7rem;font-weight:600;margin-bottom:2px}
+.mock-device-status{font-size:.55rem;display:flex;align-items:center;gap:4px}
+.mock-status-dot{width:5px;height:5px;border-radius:50%}
+.mock-status-dot.online{background:#4caf50}
+.mock-status-dot.offline{background:var(--text-3)}
+
+/* File transfer mock */
+.mock-transfer{
+  padding:10px;border-radius:10px;
+  background:var(--surface);border:1px solid var(--border);
+  margin-bottom:8px;
+}
+.mock-transfer-header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.mock-file-icon{
+  width:28px;height:28px;border-radius:7px;
+  background:rgba(124,77,255,.12);
+  display:flex;align-items:center;justify-content:center;
+}
+.mock-file-icon svg{width:14px;height:14px;color:var(--purple-400)}
+.mock-transfer-name{font-size:.7rem;font-weight:600}
+.mock-transfer-size{font-size:.55rem;color:var(--text-3)}
+.mock-progress{height:4px;border-radius:2px;background:var(--bg);overflow:hidden;margin-bottom:4px}
+.mock-progress-fill{height:100%;border-radius:2px;background:linear-gradient(90deg,var(--purple-600),var(--purple-400))}
+.mock-progress-label{font-size:.55rem;color:var(--text-2);text-align:right}
+
+.screenshot-label{
+  text-align:center;margin-top:16px;
+  font-family:var(--font-display);font-weight:500;font-size:.85rem;color:var(--text-2);
+}
+
+/* ===== PLATFORMS ===== */
+.platforms{padding:120px 0;text-align:center;position:relative}
+.platforms::before{
+  content:'';position:absolute;top:0;left:0;right:0;height:1px;
+  background:linear-gradient(90deg,transparent,var(--border),transparent);
+}
+.platform-cards{
+  display:flex;justify-content:center;gap:24px;margin-top:48px;flex-wrap:wrap;
+}
+.platform-card{
+  width:180px;padding:32px 24px;border-radius:var(--radius);
+  background:var(--bg-2);border:1px solid var(--border);
+  text-align:center;transition:all .3s;
+}
+.platform-card:hover{border-color:rgba(124,77,255,.3);transform:translateY(-4px)}
+.platform-card svg{width:40px;height:40px;color:var(--purple-400);margin:0 auto 14px}
+.platform-card h4{font-family:var(--font-display);font-weight:600;font-size:1rem;margin-bottom:4px}
+.platform-card p{font-size:.8rem;color:var(--text-3)}
+
+/* ===== USAGE GUIDE ===== */
+.guide{padding:120px 0;position:relative}
+.guide::before{
+  content:'';position:absolute;top:0;left:0;right:0;height:1px;
+  background:linear-gradient(90deg,transparent,var(--border),transparent);
+}
+.guide-grid{display:grid;grid-template-columns:1fr 1fr;gap:48px;margin-top:56px}
+.guide-block{
+  padding:28px;border-radius:var(--radius);
+  background:var(--bg-2);border:1px solid var(--border);
+}
+.guide-block h3{
+  font-family:var(--font-display);font-weight:600;font-size:1.1rem;
+  margin-bottom:16px;display:flex;align-items:center;gap:10px;
+}
+.guide-block h3 svg{width:20px;height:20px;color:var(--purple-400)}
+.guide-block ol,.guide-block ul{padding-left:20px}
+.guide-block li{
+  font-size:.9rem;color:var(--text-2);margin-bottom:10px;line-height:1.6;
+}
+.guide-block li strong{color:var(--text);font-weight:500}
+.guide-block code{
+  background:rgba(124,77,255,.1);padding:2px 6px;border-radius:4px;
+  font-size:.82rem;color:var(--purple-300);
+}
+.guide-tip{
+  margin-top:16px;padding:12px 16px;border-radius:10px;
+  background:rgba(124,77,255,.06);border:1px solid rgba(124,77,255,.12);
+  font-size:.82rem;color:var(--purple-200);line-height:1.6;
+}
+
+/* ===== CTA ===== */
+.cta-section{padding:120px 0;text-align:center;position:relative}
+.cta-section::before{
+  content:'';position:absolute;top:0;left:0;right:0;height:1px;
+  background:linear-gradient(90deg,transparent,var(--border),transparent);
+}
+.cta-glow{
+  width:400px;height:400px;border-radius:50%;
+  background:radial-gradient(circle,rgba(124,77,255,.15),transparent 70%);
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  pointer-events:none;
+}
+.cta-section h2{
+  font-family:var(--font-display);font-weight:700;
+  font-size:clamp(1.8rem,3.5vw,2.8rem);margin-bottom:16px;
+  position:relative;
+}
+.cta-section p{color:var(--text-2);font-size:1.1rem;margin-bottom:36px;position:relative}
+.cta-section .hero-actions{justify-content:center;position:relative}
+
+/* ===== FOOTER ===== */
+.footer{
+  padding:40px 0;border-top:1px solid var(--border);
+  text-align:center;font-size:.82rem;color:var(--text-3);
+}
+.footer a{color:var(--purple-400);transition:color .2s}
+.footer a:hover{color:var(--purple-300)}
+
+/* ===== MCP SECTION ===== */
+.mcp{padding:120px 0;position:relative}
+.mcp::before{
+  content:'';position:absolute;top:0;left:0;right:0;height:1px;
+  background:linear-gradient(90deg,transparent,var(--border),transparent);
+}
+.mcp-intro{max-width:640px;margin-bottom:48px}
+.mcp-intro p{color:var(--text-2);font-size:1.05rem;line-height:1.7}
+.mcp-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+.mcp-tool{
+  padding:20px 24px;border-radius:var(--radius);
+  background:var(--bg-2);border:1px solid var(--border);
+  transition:all .3s;
+}
+.mcp-tool:hover{border-color:rgba(124,77,255,.3);transform:translateY(-2px)}
+.mcp-tool-header{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.mcp-tool-name{
+  font-family:var(--font-display);font-weight:600;font-size:.95rem;
+  color:var(--purple-300);
+}
+.mcp-tool-badge{
+  font-size:.6rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em;
+  padding:2px 8px;border-radius:4px;
+  background:rgba(124,77,255,.12);color:var(--purple-400);
+}
+.mcp-tool p{color:var(--text-2);font-size:.85rem;line-height:1.6}
+.mcp-tool code{
+  background:rgba(124,77,255,.1);padding:1px 5px;border-radius:3px;
+  font-size:.78rem;color:var(--purple-300);
+}
+.mcp-config{
+  margin-top:40px;padding:24px;border-radius:var(--radius);
+  background:var(--bg-2);border:1px solid var(--border);
+}
+.mcp-config h3{
+  font-family:var(--font-display);font-weight:600;font-size:1rem;
+  margin-bottom:12px;display:flex;align-items:center;gap:8px;
+}
+.mcp-config h3 svg{width:18px;height:18px;color:var(--purple-400)}
+.mcp-config pre{
+  background:var(--bg);border:1px solid var(--border);border-radius:10px;
+  padding:16px 20px;overflow-x:auto;font-size:.8rem;line-height:1.7;
+  color:var(--text-2);
+}
+.mcp-config pre .key{color:var(--purple-300)}
+.mcp-config pre .str{color:var(--str-color,#81c784)}
+.mcp-config pre .comment{color:var(--text-3);font-style:italic}
+
+/* ===== SCROLL ANIMATIONS ===== */
+.reveal{opacity:0;transform:translateY(32px);transition:opacity .7s,transform .7s}
+.reveal.visible{opacity:1;transform:translateY(0)}
+.reveal-delay-1{transition-delay:.1s}
+.reveal-delay-2{transition-delay:.2s}
+.reveal-delay-3{transition-delay:.3s}
+.reveal-delay-4{transition-delay:.4s}
+
+/* ===== RESPONSIVE ===== */
+@media(max-width:1024px){
+  .hero .container{grid-template-columns:1fr;text-align:center}
+  .hero p{margin-left:auto;margin-right:auto}
+  .hero-actions{justify-content:center}
+  .hero-visual{min-height:320px}
+  .device-orbit{width:280px;height:280px}
+  .screenshots-track{grid-template-columns:repeat(2,1fr)}
+  .guide-grid{grid-template-columns:1fr}
+}
+@media(max-width:768px){
+  .steps{grid-template-columns:1fr;max-width:360px;margin-left:auto;margin-right:auto}
+  .steps::before{display:none}
+  .nav-links{display:none}
+  .nav-menu-btn{display:block}
+  .nav-links.open{
+    display:flex;flex-direction:column;
+    position:absolute;top:100%;left:0;right:0;
+    background:var(--bg-2);border-bottom:1px solid var(--border);
+    padding:16px 24px;gap:16px;
+  }
+}
+@media(max-width:600px){
+  .screenshots-track{grid-template-columns:1fr;max-width:300px;margin-left:auto;margin-right:auto}
+  .platform-cards{flex-direction:column;align-items:center}
+  .hero-visual{min-height:260px}
+  .device-orbit{width:240px;height:240px}
+  .fd-laptop{right:-10px}
+  .fd-windows{right:-5px}
+}
+</style>
+<script>
+// Prevent flash of wrong theme
+(function(){
+  var t = localStorage.getItem('sendcopy-theme');
+  if (t) document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
+</head>
+<body>
+
+<!-- ===== NAV ===== -->
+<nav class="nav" id="nav">
+  <div class="container">
+    <a href="#" class="nav-brand">
+      <img src="logo.svg" alt="">
+      SendCopy
+    </a>
+    <div class="nav-links" id="navLinks">
+      <a href="#features">Features</a>
+      <a href="#how-it-works">How It Works</a>
+      <a href="#screenshots">Screenshots</a>
+      <a href="#guide">Usage Guide</a>
+      <a href="#platforms">Platforms</a>
+      <a href="#mcp">MCP</a>
+      <a href="#download" class="nav-cta">Development</a>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px">
+      <button class="theme-toggle" id="themeToggle" aria-label="Toggle theme">
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
+      </button>
+      <button class="nav-menu-btn" id="menuBtn" aria-label="Toggle menu">
+        <svg width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+    </div>
+  </div>
+</nav>
+
+<!-- ===== HERO ===== -->
+<section class="hero" id="home">
+  <div class="container">
+    <div class="hero-content">
+      <div class="hero-badge">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+        Real-time sync across all platforms
+      </div>
+      <h1>Copy here,<br><span class="gradient">paste anywhere.</span></h1>
+      <p>SendCopy syncs your clipboard and transfers files across all your devices instantly. Pair once, sync forever.</p>
+      <div class="hero-actions">
+        <a href="#download" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+          Native apps in development
+        </a>
+        <a href="#how-it-works" class="btn btn-secondary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+          Learn More
+        </a>
+      </div>
+    </div>
+
+    <div class="hero-visual">
+      <div class="device-orbit">
+        <div class="orbit-ring"></div>
+        <div class="orbit-ring"></div>
+        <div class="orbit-ring"></div>
+
+        <div class="orbit-center">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/><path d="M9 14l2 2 4-4"/></svg>
+        </div>
+
+        <div class="float-device fd-phone">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>
+          <span>iOS</span>
+          <span class="dot"></span>
+        </div>
+        <div class="float-device fd-laptop">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M2 17h20"/></svg>
+          <span>macOS</span>
+          <span class="dot"></span>
+        </div>
+        <div class="float-device fd-tablet">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M12 18h.01"/></svg>
+          <span>Android</span>
+          <span class="dot"></span>
+        </div>
+        <div class="float-device fd-windows">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M2 17h20"/><path d="M8 21h8"/></svg>
+          <span>Windows</span>
+          <span class="dot"></span>
+        </div>
+
+        <div class="sync-line sl-1"></div>
+        <div class="sync-line sl-2"></div>
+        <div class="sync-line sl-3"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== FEATURES ===== -->
+<section class="features" id="features">
+  <div class="container">
+    <div class="reveal">
+      <p class="section-label">Features</p>
+      <h2 class="section-title">Everything you need to stay<br>in sync.</h2>
+      <p class="section-desc">From real-time clipboard sync to secure file transfers, SendCopy has every tool for seamless cross-device workflows.</p>
+    </div>
+    <div class="features-grid">
+      <div class="feature-card reveal reveal-delay-1">
+        <div class="feature-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/></svg>
+        </div>
+        <h3>Clipboard Sync</h3>
+        <p>Copy on one device, paste on another. Real-time synchronization with background sync and auto-copy options.</p>
+      </div>
+      <div class="feature-card reveal reveal-delay-2">
+        <div class="feature-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+        </div>
+        <h3>File Transfer</h3>
+        <p>Send files between paired devices with chunked transfer and real-time progress tracking. Fast and reliable.</p>
+      </div>
+      <div class="feature-card reveal reveal-delay-1">
+        <div class="feature-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="8" height="8" rx="1"/><rect x="14" y="2" width="8" height="8" rx="1"/><rect x="2" y="14" width="8" height="8" rx="1"/><rect x="14" y="14" width="8" height="8" rx="1"/></svg>
+        </div>
+        <h3>QR Code Pairing</h3>
+        <p>Pair devices instantly by scanning a QR code or entering a simple 4-word pairing code. No accounts needed.</p>
+      </div>
+      <div class="feature-card reveal reveal-delay-2">
+        <div class="feature-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12,6 12,12 16,14"/></svg>
+        </div>
+        <h3>One-Time Codes</h3>
+        <p>Share clipboard content or files with anyone using a temporary 6-digit code. Expires in 60 seconds for security.</p>
+      </div>
+      <div class="feature-card reveal reveal-delay-3">
+        <div class="feature-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>
+        </div>
+        <h3>Known Devices</h3>
+        <p>Save frequently used devices with custom permissions. Choose what they can send and set auto-approval rules.</p>
+      </div>
+      <div class="feature-card reveal reveal-delay-4">
+        <div class="feature-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        </div>
+        <h3>Secure</h3>
+        <p>All transfers use encryption to keep your data safe. One-time codes expire quickly and cannot be reused.</p>
+      </div>
+      <div class="feature-card reveal reveal-delay-3">
+        <div class="feature-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+        </div>
+        <h3>Clipboard History</h3>
+        <p>Full searchable history of every clipboard item, with timestamps, source device info, and swipe actions.</p>
+      </div>
+      <div class="feature-card reveal reveal-delay-4">
+        <div class="feature-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        </div>
+        <h3>Cross-Platform</h3>
+        <p>Works seamlessly across iOS, iPadOS, Android, macOS, and Windows. Every device in your workflow, connected.</p>
+      </div>
+      <div class="feature-card reveal reveal-delay-1">
+        <div class="feature-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a4 4 0 014 4v2h2a2 2 0 012 2v10a2 2 0 01-2 2H6a2 2 0 01-2-2V10a2 2 0 012-2h2V6a4 4 0 014-4zm0 2a2 2 0 00-2 2v2h4V6a2 2 0 00-2-2z"/><circle cx="12" cy="15" r="1.5"/></svg>
+        </div>
+        <h3>MCP for AI Agents</h3>
+        <p>Expose clipboard sync, file transfers, and device pairing to AI agents via the Model Context Protocol.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== HOW IT WORKS ===== -->
+<section class="how-it-works" id="how-it-works">
+  <div class="container">
+    <div class="reveal" style="text-align:center">
+      <p class="section-label">How It Works</p>
+      <h2 class="section-title">Three steps to seamless sync.</h2>
+      <p class="section-desc" style="margin-left:auto;margin-right:auto">Get started in under a minute. No account creation, no complicated setup.</p>
+    </div>
+    <div class="steps">
+      <div class="step reveal reveal-delay-1">
+        <div class="step-number">1</div>
+        <div class="step-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="8" height="8" rx="1"/><rect x="14" y="2" width="8" height="8" rx="1"/><rect x="2" y="14" width="8" height="8" rx="1"/><rect x="14" y="14" width="8" height="8" rx="1"/></svg>
+        </div>
+        <h3>Pair</h3>
+        <p>Generate a QR code on one device and scan it from another, or enter the 4-word code manually.</p>
+      </div>
+      <div class="step reveal reveal-delay-2">
+        <div class="step-number">2</div>
+        <div class="step-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/></svg>
+        </div>
+        <h3>Copy</h3>
+        <p>Copy text or pick a file on any paired device. SendCopy detects clipboard changes automatically.</p>
+      </div>
+      <div class="step reveal reveal-delay-3">
+        <div class="step-number">3</div>
+        <div class="step-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12v8a2 2 0 002 2h12a2 2 0 002-2v-8"/><polyline points="16,6 12,2 8,6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+        </div>
+        <h3>Sync</h3>
+        <p>Your clipboard and files appear on every connected device instantly. Paste or open anywhere.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== SCREENSHOTS ===== -->
+<section class="screenshots" id="screenshots">
+  <div class="container">
+    <div class="reveal" style="text-align:center">
+      <p class="section-label">App Preview</p>
+      <h2 class="section-title">See SendCopy in action.</h2>
+      <p class="section-desc" style="margin-left:auto;margin-right:auto">A clean, intuitive interface designed to stay out of your way.</p>
+    </div>
+
+    <div class="screenshots-track">
+
+      <!-- Screenshot 1: Onboarding / QR Pairing -->
+      <div class="reveal reveal-delay-1">
+        <div class="phone-frame">
+          <div class="phone-notch"></div>
+          <div class="phone-screen">
+            <div class="mock-bar">
+              <div class="mock-bar-logo"><img src="logo.svg" alt=""></div>
+              <span class="mock-bar-title">SendCopy</span>
+            </div>
+            <div class="mock-qr-wrap">
+              <div style="font-size:.8rem;font-weight:600;margin-bottom:4px;font-family:var(--font-display)">SendCopy</div>
+              <div style="font-size:.6rem;color:var(--text-3);margin-bottom:14px">Sync clipboard across all your devices</div>
+              <div class="mock-qr" aria-hidden="true">
+                <div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell off"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell on"></div>
+                <div class="qr-cell on"></div><div class="qr-cell off"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell off"></div><div class="qr-cell on"></div>
+                <div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell off"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell on"></div>
+                <div class="qr-cell off"></div><div class="qr-cell on"></div><div class="qr-cell off"></div><div class="qr-cell on"></div><div class="qr-cell off"></div><div class="qr-cell on"></div><div class="qr-cell off"></div>
+                <div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell off"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell on"></div>
+                <div class="qr-cell on"></div><div class="qr-cell off"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell off"></div><div class="qr-cell off"></div><div class="qr-cell on"></div>
+                <div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell off"></div><div class="qr-cell on"></div><div class="qr-cell on"></div><div class="qr-cell on"></div>
+              </div>
+              <div class="mock-qr-label">Scan to pair</div>
+              <div class="mock-qr-code">apple-river-cloud-spark</div>
+              <div class="mock-qr-subtitle">Or enter this code on the other device</div>
+              <div style="margin-top:16px;padding:8px 20px;border-radius:8px;background:var(--purple-500);display:inline-block;font-size:.65rem;font-weight:600;color:#fff">Generate Pairing Code</div>
+              <div style="margin-top:8px;padding:8px 20px;border-radius:8px;border:1px solid var(--border);display:inline-block;font-size:.65rem;font-weight:500;color:var(--text-2)">Enter Pairing Code</div>
+            </div>
+          </div>
+        </div>
+        <p class="screenshot-label">Device Pairing</p>
+      </div>
+
+      <!-- Screenshot 2: Clipboard History -->
+      <div class="reveal reveal-delay-2">
+        <div class="phone-frame">
+          <div class="phone-notch"></div>
+          <div class="phone-screen">
+            <div class="mock-bar">
+              <div class="mock-bar-logo"><img src="logo.svg" alt=""></div>
+              <span class="mock-bar-title">SendCopy</span>
+              <div style="margin-left:auto"><div class="mock-bar-icon"></div></div>
+            </div>
+            <div class="mock-body">
+              <div class="mock-search">
+                <div class="mock-search-dot"></div>
+                <div class="mock-search-line"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+                <span style="font-size:.65rem;font-weight:600;font-family:var(--font-display)">History</span>
+                <span style="font-size:.55rem;color:var(--text-3)">3 items</span>
+              </div>
+              <div class="mock-item">
+                <div class="mock-item-icon" style="background:rgba(76,175,80,.12);color:#4caf50">A</div>
+                <div class="mock-item-body">
+                  <div class="mock-item-line w-80" style="background:var(--text-2)"></div>
+                  <div class="mock-item-line w-60 dim"></div>
+                  <div class="mock-item-meta">MacBook Pro &middot; 2m ago</div>
+                </div>
+              </div>
+              <div class="mock-item">
+                <div class="mock-item-icon" style="background:rgba(124,77,255,.12);color:var(--purple-400)">B</div>
+                <div class="mock-item-body">
+                  <div class="mock-item-line w-70" style="background:var(--text-2)"></div>
+                  <div class="mock-item-line w-50 dim"></div>
+                  <div class="mock-item-meta">iPhone 15 &middot; 8m ago</div>
+                </div>
+              </div>
+              <div class="mock-item">
+                <div class="mock-item-icon" style="background:rgba(255,152,0,.12);color:#ff9800">C</div>
+                <div class="mock-item-body">
+                  <div class="mock-item-line w-60" style="background:var(--text-2)"></div>
+                  <div class="mock-item-line w-40 dim"></div>
+                  <div class="mock-item-meta">Pixel 8 &middot; 1h ago</div>
+                </div>
+              </div>
+            </div>
+            <div class="mock-nav">
+              <div class="mock-nav-item"><div class="mock-nav-dot"></div>Devices</div>
+              <div class="mock-nav-item active"><div class="mock-nav-dot"></div>Clipboard</div>
+              <div class="mock-nav-item"><div class="mock-nav-dot"></div>Files</div>
+            </div>
+          </div>
+        </div>
+        <p class="screenshot-label">Clipboard History</p>
+      </div>
+
+      <!-- Screenshot 3: Devices Tab -->
+      <div class="reveal reveal-delay-3">
+        <div class="phone-frame">
+          <div class="phone-notch"></div>
+          <div class="phone-screen">
+            <div class="mock-bar">
+              <div class="mock-bar-logo"><img src="logo.svg" alt=""></div>
+              <span class="mock-bar-title">SendCopy</span>
+              <div style="margin-left:auto"><div class="mock-bar-icon"></div></div>
+            </div>
+            <div class="mock-body">
+              <div style="display:flex;align-items:center;gap:6px;margin-bottom:14px">
+                <div style="width:8px;height:8px;border-radius:50%;background:#4caf50"></div>
+                <span style="font-size:.65rem;font-weight:600;color:#4caf50">Connected</span>
+                <span style="font-size:.55rem;color:var(--text-3);margin-left:auto">3 devices online</span>
+              </div>
+              <div class="mock-device">
+                <div class="mock-device-avatar" style="background:rgba(124,77,255,.12);color:var(--purple-400)">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+                </div>
+                <div class="mock-device-info">
+                  <div class="mock-device-name">MacBook Pro</div>
+                  <div class="mock-device-status"><div class="mock-status-dot online"></div><span style="color:#4caf50">Online</span> &middot; macOS</div>
+                </div>
+              </div>
+              <div class="mock-device">
+                <div class="mock-device-avatar" style="background:rgba(76,175,80,.12);color:#4caf50">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>
+                </div>
+                <div class="mock-device-info">
+                  <div class="mock-device-name">iPhone 15</div>
+                  <div class="mock-device-status"><div class="mock-status-dot online"></div><span style="color:#4caf50">Online</span> &middot; iOS</div>
+                </div>
+              </div>
+              <div class="mock-device">
+                <div class="mock-device-avatar" style="background:rgba(255,152,0,.12);color:#ff9800">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>
+                </div>
+                <div class="mock-device-info">
+                  <div class="mock-device-name">Pixel 8</div>
+                  <div class="mock-device-status"><div class="mock-status-dot offline"></div><span>Offline</span> &middot; Android</div>
+                </div>
+              </div>
+              <div style="font-size:.6rem;font-weight:600;font-family:var(--font-display);margin:14px 0 8px;color:var(--text-3)">Known Devices</div>
+              <div class="mock-device" style="opacity:.7">
+                <div class="mock-device-avatar" style="background:rgba(124,77,255,.08);color:var(--text-3)">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+                </div>
+                <div class="mock-device-info">
+                  <div class="mock-device-name">Work PC</div>
+                  <div class="mock-device-status">Clipboard &middot; Always allow</div>
+                </div>
+              </div>
+            </div>
+            <div class="mock-nav">
+              <div class="mock-nav-item active"><div class="mock-nav-dot"></div>Devices</div>
+              <div class="mock-nav-item"><div class="mock-nav-dot"></div>Clipboard</div>
+              <div class="mock-nav-item"><div class="mock-nav-dot"></div>Files</div>
+            </div>
+          </div>
+        </div>
+        <p class="screenshot-label">Connected Devices</p>
+      </div>
+
+      <!-- Screenshot 4: File Transfer -->
+      <div class="reveal reveal-delay-4">
+        <div class="phone-frame">
+          <div class="phone-notch"></div>
+          <div class="phone-screen">
+            <div class="mock-bar">
+              <div class="mock-bar-logo"><img src="logo.svg" alt=""></div>
+              <span class="mock-bar-title">SendCopy</span>
+              <div style="margin-left:auto"><div class="mock-bar-icon"></div></div>
+            </div>
+            <div class="mock-body">
+              <div style="font-size:.6rem;font-weight:600;font-family:var(--font-display);margin-bottom:10px;color:var(--purple-400)">Active Transfer</div>
+              <div class="mock-transfer" style="border-color:rgba(124,77,255,.25)">
+                <div class="mock-transfer-header">
+                  <div class="mock-file-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14,2 14,8 20,8"/></svg>
+                  </div>
+                  <div>
+                    <div class="mock-transfer-name">presentation.pdf</div>
+                    <div class="mock-transfer-size">4.2 MB &middot; Sending to MacBook</div>
+                  </div>
+                </div>
+                <div class="mock-progress"><div class="mock-progress-fill" style="width:72%"></div></div>
+                <div class="mock-progress-label">72% &middot; 2s remaining</div>
+              </div>
+
+              <div class="mock-search" style="margin-top:12px">
+                <div class="mock-search-dot"></div>
+                <div class="mock-search-line"></div>
+              </div>
+              <div style="font-size:.6rem;font-weight:600;font-family:var(--font-display);margin-bottom:8px">Transfer History</div>
+              <div class="mock-transfer">
+                <div class="mock-transfer-header">
+                  <div class="mock-file-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21,15 16,10 5,21"/></svg>
+                  </div>
+                  <div>
+                    <div class="mock-transfer-name">photo_001.jpg</div>
+                    <div class="mock-transfer-size">1.8 MB &middot; From iPhone 15</div>
+                  </div>
+                  <div style="font-size:.5rem;color:#4caf50;margin-left:auto">Done</div>
+                </div>
+              </div>
+              <div class="mock-transfer">
+                <div class="mock-transfer-header">
+                  <div class="mock-file-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14,2 14,8 20,8"/></svg>
+                  </div>
+                  <div>
+                    <div class="mock-transfer-name">notes.txt</div>
+                    <div class="mock-transfer-size">12 KB &middot; To Pixel 8</div>
+                  </div>
+                  <div style="font-size:.5rem;color:#4caf50;margin-left:auto">Done</div>
+                </div>
+              </div>
+            </div>
+            <div class="mock-nav">
+              <div class="mock-nav-item"><div class="mock-nav-dot"></div>Devices</div>
+              <div class="mock-nav-item"><div class="mock-nav-dot"></div>Clipboard</div>
+              <div class="mock-nav-item active"><div class="mock-nav-dot"></div>Files</div>
+            </div>
+          </div>
+        </div>
+        <p class="screenshot-label">File Transfer</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== USAGE GUIDE ===== -->
+<section class="guide" id="guide">
+  <div class="container">
+    <div class="reveal" style="text-align:center">
+      <p class="section-label">Usage Guide</p>
+      <h2 class="section-title">Get the most out of SendCopy.</h2>
+      <p class="section-desc" style="margin-left:auto;margin-right:auto">Everything you need to know, from first launch to advanced workflows.</p>
+    </div>
+
+    <div class="guide-grid">
+      <div class="guide-block reveal reveal-delay-1">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="8" height="8" rx="1"/><rect x="14" y="2" width="8" height="8" rx="1"/><rect x="2" y="14" width="8" height="8" rx="1"/><rect x="14" y="14" width="8" height="8" rx="1"/></svg>
+          Pairing Your Devices
+        </h3>
+        <ol>
+          <li>Open SendCopy and tap <strong>Generate Pairing Code</strong>. A QR code and a 4-word code will appear.</li>
+          <li>On your second device, tap <strong>Enter Pairing Code</strong> and scan the QR code or type the words (e.g. <code>apple-river-cloud-spark</code>).</li>
+          <li>Both devices will join the same sync group automatically. You can add more devices at any time.</li>
+        </ol>
+        <div class="guide-tip">Tip: You can show your pairing code again later from the Settings screen.</div>
+      </div>
+
+      <div class="guide-block reveal reveal-delay-2">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/></svg>
+          Syncing Your Clipboard
+        </h3>
+        <ol>
+          <li><strong>Copy text</strong> on any paired device. If <strong>Background Sync</strong> is on, it syncs automatically.</li>
+          <li>On the receiving device, the text appears in the <strong>Clipboard</strong> tab. If <strong>Auto-Copy</strong> is enabled, it's already on your clipboard.</li>
+          <li>Swipe right on any history item to copy it. Swipe left to delete. Use the search bar to filter.</li>
+        </ol>
+        <div class="guide-tip">Tip: Toggle Background Sync and Auto-Copy in Settings to control automatic behavior.</div>
+      </div>
+
+      <div class="guide-block reveal reveal-delay-1">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14,2 14,8 20,8"/></svg>
+          Transferring Files
+        </h3>
+        <ol>
+          <li>Go to the <strong>Files</strong> tab and tap the <strong>+</strong> button.</li>
+          <li>Choose a <strong>paired device</strong> from the list or select <strong>Share via One-Time Code</strong> for non-paired recipients.</li>
+          <li>Pick a file. The transfer starts immediately with a live progress bar. The recipient can open the file directly from their transfer history.</li>
+        </ol>
+        <div class="guide-tip">Tip: Received files are saved to your configured download path (changeable in Settings).</div>
+      </div>
+
+      <div class="guide-block reveal reveal-delay-2">
+        <h3>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12,6 12,12 16,14"/></svg>
+          Using One-Time Codes
+        </h3>
+        <ol>
+          <li>To <strong>send</strong>: in the Clipboard or Files tab, choose <strong>Share via One-Time Code</strong>. A 6-digit code appears with a 60-second timer.</li>
+          <li>Share the code with the recipient out-of-band (message, call, etc.).</li>
+          <li>To <strong>receive</strong>: tap the download icon and enter the 6-digit code. Content transfers immediately.</li>
+        </ol>
+        <div class="guide-tip">Tip: After a one-time transfer, you can save the other device as a "Known Device" for easier future sharing.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== PLATFORMS ===== -->
+<section class="platforms" id="platforms">
+  <div class="container">
+    <div class="reveal">
+      <p class="section-label">Platforms</p>
+      <h2 class="section-title">Available where you are.</h2>
+      <p class="section-desc" style="margin-left:auto;margin-right:auto">SendCopy runs natively on the platforms you use every day.</p>
+    </div>
+    <div class="platform-cards">
+      <div class="platform-card reveal reveal-delay-1">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83"/><path d="M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"/></svg>
+        <h4>iOS / iPadOS</h4>
+        <p>iPhone &amp; iPad</p>
+      </div>
+      <div class="platform-card reveal reveal-delay-2">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 16V8a7 7 0 0114 0v8"/><path d="M3 16a2 2 0 012-2h1v4H5a2 2 0 01-2-2zM19 14h1a2 2 0 012 2v0a2 2 0 01-2 2h-1v-4z"/><path d="M7 20a4 4 0 004 0"/></svg>
+        <h4>Android</h4>
+        <p>Phones &amp; tablets</p>
+      </div>
+      <div class="platform-card reveal reveal-delay-3">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        <h4>macOS</h4>
+        <p>Mac desktop app</p>
+      </div>
+      <div class="platform-card reveal reveal-delay-4">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M2 17h20"/><path d="M8 21h8"/></svg>
+        <h4>Windows</h4>
+        <p>Windows desktop app</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== MCP FOR AI AGENTS ===== -->
+<section class="mcp" id="mcp">
+  <div class="container">
+    <div class="reveal">
+      <p class="section-label">AI Integration</p>
+      <h2 class="section-title">MCP for AI agents.</h2>
+      <div class="mcp-intro">
+        <p>SendCopy exposes its core features via the <strong style="color:var(--text)">Model Context Protocol (MCP)</strong>, letting AI agents sync clipboards, transfer files, and manage devices programmatically.</p>
+      </div>
+    </div>
+
+    <div class="mcp-tools">
+      <div class="mcp-tool reveal reveal-delay-1">
+        <div class="mcp-tool-header">
+          <span class="mcp-tool-name">sync-clipboard</span>
+          <span class="mcp-tool-badge">Tool</span>
+        </div>
+        <p>Send clipboard text to all paired devices in real time. Provide <code>text</code> and it broadcasts to every connected device in the group.</p>
+      </div>
+      <div class="mcp-tool reveal reveal-delay-2">
+        <div class="mcp-tool-header">
+          <span class="mcp-tool-name">create-one-time-clipboard</span>
+          <span class="mcp-tool-badge">Tool</span>
+        </div>
+        <p>Generate a one-time 6-digit code to share clipboard content with any device &mdash; even unpaired ones. Code expires in 60 seconds.</p>
+      </div>
+      <div class="mcp-tool reveal reveal-delay-1">
+        <div class="mcp-tool-header">
+          <span class="mcp-tool-name">claim-one-time-transfer</span>
+          <span class="mcp-tool-badge">Tool</span>
+        </div>
+        <p>Claim a pending one-time transfer using its 6-digit <code>code</code>. Works for both clipboard and file transfers.</p>
+      </div>
+      <div class="mcp-tool reveal reveal-delay-2">
+        <div class="mcp-tool-header">
+          <span class="mcp-tool-name">create-one-time-file</span>
+          <span class="mcp-tool-badge">Tool</span>
+        </div>
+        <p>Create a one-time file share with <code>fileName</code>, <code>fileSize</code>, and <code>mimeType</code>. Returns a 6-digit code for the recipient.</p>
+      </div>
+      <div class="mcp-tool reveal reveal-delay-3">
+        <div class="mcp-tool-header">
+          <span class="mcp-tool-name">generate-pairing-code</span>
+          <span class="mcp-tool-badge">Tool</span>
+        </div>
+        <p>Generate a new 4-word pairing code to create a device group. Other devices can join using this code.</p>
+      </div>
+      <div class="mcp-tool reveal reveal-delay-4">
+        <div class="mcp-tool-header">
+          <span class="mcp-tool-name">pair-device</span>
+          <span class="mcp-tool-badge">Tool</span>
+        </div>
+        <p>Join an existing device group using a <code>pairingCode</code>. Once paired, the agent can sync clipboard and transfer files with group members.</p>
+      </div>
+    </div>
+
+    <div class="mcp-config reveal">
+      <h3>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+        Quick Setup
+      </h3>
+      <pre><span class="comment">// Add to your MCP client configuration</span>
+{
+  <span class="key">"mcpServers"</span>: {
+    <span class="key">"sendcopy"</span>: {
+      <span class="key">"url"</span>: <span class="str">"https://your-sendcopy-server.example/mcp"</span>
+    }
+  }
+}</pre>
+    </div>
+  </div>
+</section>
+
+<!-- ===== CTA ===== -->
+<section class="cta-section" id="download">
+  <div class="container">
+    <div class="cta-glow"></div>
+    <div class="reveal">
+      <h2>Start syncing <span class="gradient" style="background:linear-gradient(135deg,var(--purple-300),var(--purple-500),var(--purple-300));background-size:200% 200%;-webkit-background-clip:text;-webkit-text-fill-color:transparent;animation:shimmer 4s ease-in-out infinite">today.</span></h2>
+      <p>SendCopy is moving to a shared Rust core and native apps. New builds are not available for download yet.</p>
+      <div class="hero-actions" style="justify-content:center">
+        <a href="https://github.com/hkilimci/SendCopy" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+          View source
+        </a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== FOOTER ===== -->
+<footer class="footer">
+  <div class="container">
+    <p>Built with care. SendCopy &mdash; copy here, paste anywhere.</p>
+  </div>
+</footer>
+
+<script>
+// Nav scroll effect
+const nav = document.getElementById('nav');
+window.addEventListener('scroll', () => {
+  nav.classList.toggle('scrolled', window.scrollY > 20);
+}, {passive: true});
+
+// Mobile menu
+const menuBtn = document.getElementById('menuBtn');
+const navLinks = document.getElementById('navLinks');
+menuBtn.addEventListener('click', () => navLinks.classList.toggle('open'));
+navLinks.querySelectorAll('a').forEach(a => a.addEventListener('click', () => navLinks.classList.remove('open')));
+
+// Scroll reveal
+const reveals = document.querySelectorAll('.reveal');
+const observer = new IntersectionObserver((entries) => {
+  entries.forEach(entry => {
+    if (entry.isIntersecting) {
+      entry.target.classList.add('visible');
+      observer.unobserve(entry.target);
+    }
+  });
+}, {threshold: 0.12, rootMargin: '0px 0px -40px 0px'});
+reveals.forEach(el => observer.observe(el));
+
+// Smooth anchor links
+document.querySelectorAll('a[href^="#"]').forEach(a => {
+  a.addEventListener('click', e => {
+    const id = a.getAttribute('href');
+    if (id === '#') return;
+    const target = document.querySelector(id);
+    if (target) {
+      e.preventDefault();
+      target.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
+  });
+});
+
+// Theme toggle
+const themeToggle = document.getElementById('themeToggle');
+const root = document.documentElement;
+
+function getEffectiveTheme() {
+  const stored = localStorage.getItem('sendcopy-theme');
+  if (stored) return stored;
+  return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+function applyTheme(theme) {
+  root.setAttribute('data-theme', theme);
+  localStorage.setItem('sendcopy-theme', theme);
+}
+
+// Apply stored theme on load
+const stored = localStorage.getItem('sendcopy-theme');
+if (stored) {
+  root.setAttribute('data-theme', stored);
+}
+
+themeToggle.addEventListener('click', () => {
+  const current = getEffectiveTheme();
+  applyTheme(current === 'dark' ? 'light' : 'dark');
+});
+
+// Listen for system theme changes when no explicit preference
+window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+  if (!localStorage.getItem('sendcopy-theme')) {
+    root.removeAttribute('data-theme');
+  }
+});
+</script>
+</body>
+</html>

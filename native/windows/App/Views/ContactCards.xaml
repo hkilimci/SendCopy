@@ -1,0 +1,28 @@
+<UserControl
+    x:Class="SendCopy.App.Views.ContactCards"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:p="using:SendCopy.Presentation"
+    x:DefaultBindMode="OneWay">
+    <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Model.Known.Contacts}">
+        <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="p:ContactRow">
+                <Border x:DefaultBindMode="OneTime" Margin="0,0,0,8" Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Style="{StaticResource Hint}" Text="Then you can send to each other without a code." />
+                        </StackPanel>
+                        <Button Grid.Column="1" Click="OnSave" Content="Save" Style="{ThemeResource AccentButtonStyle}" Tag="{x:Bind}" />
+                        <Button Grid.Column="2" Click="OnDismiss" Content="Not now" Tag="{x:Bind}" />
+                    </Grid>
+                </Border>
+            </DataTemplate>
+        </ItemsControl.ItemTemplate>
+    </ItemsControl>
+</UserControl>

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Domain/SendCopy.Domain.csproj" />
+    <ProjectReference Include="../../../rust-core/native/dotnet/SendCopy.Core.csproj" />
+    <InternalsVisibleTo Include="SendCopy.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,120 @@
+name: Android native application
+
+# Runs only when someone starts it: Actions > this workflow > Run workflow, or `gh workflow run`.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.4'
+      - name: Test the layers without Android APIs, with the live relay
+        run: bash native/android/test.sh
+
+  platform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported version, and the one that most phones have.
+        include:
+          - api-level: 29
+            target: default
+          - api-level: 36
+            target: aosp_atd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.4'
+      - name: Let the emulator use the virtual machine support of the runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test the calls to Android and the screens in an emulator, with a live relay
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          # The screen tests need a screen that is large enough.
+          profile: pixel_2
+          disable-animations: true
+          script: bash native/android/platform-test.sh
+
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.4'
+      - name: Build the app as users get it
+        env:
+          KEYSTORE: ${{ secrets.SENDCOPY_KEYSTORE_BASE64 }}
+          SENDCOPY_KEYSTORE_PASSWORD: ${{ secrets.SENDCOPY_KEYSTORE_PASSWORD }}
+          SENDCOPY_KEY_ALIAS: ${{ secrets.SENDCOPY_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            export SENDCOPY_KEYSTORE="$RUNNER_TEMP/release.keystore"
+            trap 'rm -f "$SENDCOPY_KEYSTORE"' EXIT
+            base64 -d <<< "$KEYSTORE" > "$SENDCOPY_KEYSTORE"
+          else
+            echo "::warning title=Debug key::The secret SENDCOPY_KEYSTORE_BASE64 is missing. This APK is only good for tests, and the next one cannot replace it on a phone."
+          fi
+          bash native/android/build.sh
+      - name: Let the emulator use the virtual machine support of the runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Open the app in an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: aosp_atd
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          script: bash native/android/release-test.sh
+      - name: Keep the tested app
+        uses: actions/upload-artifact@v4
+        with:
+          name: SendCopy-android
+          path: native/android/build/SendCopy.apk
+          if-no-files-found: error
+          retention-days: 7

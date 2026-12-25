@@ -1,0 +1,60 @@
+<UserControl
+    x:Class="SendCopy.App.Views.StatusBar"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:app="using:SendCopy.App"
+    xmlns:local="using:SendCopy.App.Views"
+    x:DefaultBindMode="OneWay">
+    <Border
+        Padding="12,8"
+        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+        BorderThickness="0,1,0,0"
+        Visibility="{x:Bind app:Look.VisibleWhen(Model.Transfers.HasCurrent, Model.Activity.HasStatus)}">
+        <StackPanel Spacing="6">
+            <Grid ColumnSpacing="8" Visibility="{x:Bind Model.Transfers.HasCurrent}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Spacing="4">
+                    <TextBlock Style="{ThemeResource BodyStrongTextBlockStyle}" Text="{x:Bind Model.Transfers.Current.Title}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                    <ProgressBar Visibility="{x:Bind Model.Transfers.Current.HasProgress}" Value="{x:Bind Model.Transfers.Current.Percent}" />
+                </StackPanel>
+                <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Hint}" Text="{x:Bind Model.Transfers.MoreText}" />
+                <local:TransferButtons Grid.Column="2" Row="{x:Bind Model.Transfers.Current}" />
+            </Grid>
+            <Grid ColumnSpacing="8" Visibility="{x:Bind Model.Activity.HasStatus}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                    VerticalAlignment="Center"
+                    AutomationProperties.AutomationId="Status"
+                    AutomationProperties.LiveSetting="Polite"
+                    MaxLines="2"
+                    Style="{StaticResource Hint}"
+                    Text="{x:Bind Model.Activity.Status}"
+                    TextTrimming="CharacterEllipsis" />
+                <ProgressRing
+                    Grid.Column="1"
+                    Width="16"
+                    Height="16"
+                    IsActive="{x:Bind Model.Activity.IsBusy}"
+                    Visibility="{x:Bind Model.Activity.IsBusy}" />
+                <Button
+                    Grid.Column="2"
+                    Padding="6"
+                    AutomationProperties.Name="Close message"
+                    Click="OnCloseNotice"
+                    Style="{ThemeResource SubtleButtonStyle}"
+                    ToolTipService.ToolTip="Close message"
+                    Visibility="{x:Bind Model.Activity.HasNotice}">
+                    <FontIcon FontSize="12" Glyph="&#xE711;" />
+                </Button>
+            </Grid>
+        </StackPanel>
+    </Border>
+</UserControl>

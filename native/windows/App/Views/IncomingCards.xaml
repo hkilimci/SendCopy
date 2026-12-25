@@ -1,0 +1,45 @@
+<UserControl
+    x:Class="SendCopy.App.Views.IncomingCards"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:p="using:SendCopy.Presentation"
+    x:DefaultBindMode="OneWay">
+    <StackPanel Spacing="8">
+        <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Model.Transfers.Offers}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="p:OfferRow">
+                    <Border x:DefaultBindMode="OneTime" Margin="0,0,0,8" Style="{StaticResource Card}">
+                        <StackPanel Spacing="8">
+                            <StackPanel>
+                                <TextBlock Style="{ThemeResource BodyStrongTextBlockStyle}" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Detail}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Click="OnReceive" Content="Receive" Style="{ThemeResource AccentButtonStyle}" Tag="{x:Bind}" />
+                                <Button
+                                    Click="OnReceiveAll"
+                                    Content="Receive all"
+                                    Tag="{x:Bind}"
+                                    ToolTipService.ToolTip="{x:Bind ReceiveAllHint}"
+                                    Visibility="{x:Bind CanReceiveAll}" />
+                                <Button Click="OnDecline" Content="Decline" Tag="{x:Bind}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Border Style="{StaticResource Card}" Visibility="{x:Bind Model.Transfers.HasTextOffer}">
+            <StackPanel Spacing="8">
+                <StackPanel>
+                    <TextBlock Style="{ThemeResource BodyStrongTextBlockStyle}" Text="{x:Bind Model.Transfers.TextOfferTitle}" />
+                    <TextBlock MaxLines="3" Style="{StaticResource Hint}" Text="{x:Bind Model.Transfers.TextOfferText}" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Click="OnAcceptText" Content="Accept" IsEnabled="{x:Bind Model.Activity.IsIdle}" Style="{ThemeResource AccentButtonStyle}" />
+                    <Button Click="OnDeclineText" Content="Decline" IsEnabled="{x:Bind Model.Activity.IsIdle}" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

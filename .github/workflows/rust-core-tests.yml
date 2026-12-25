@@ -1,0 +1,78 @@
+name: Shared Rust core integration
+
+# Runs only when someone starts it: Actions > this workflow > Run workflow, or `gh workflow run`.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile current Go relay
+        working-directory: backend
+        run: go build -o ../rust-core/sendcopy-test-backend.exe .
+      - name: Rust unit and live relay tests
+        working-directory: rust-core
+        env:
+          SENDCOPY_TEST_BACKEND: ${{ github.workspace }}/rust-core/sendcopy-test-backend.exe
+        run: cargo test --locked --all-targets -- --nocapture
+      - name: Build native libraries and manual test harness
+        working-directory: rust-core
+        run: cargo build --locked --lib --bin sendcopy-peer
+      - name: C ABI library smoke test
+        if: runner.os == 'Linux'
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -I rust-core/native/include rust-core/native/tests/abi_smoke.c -L rust-core/target/debug -lsendcopy_core -Wl,-rpath,"$PWD/rust-core/target/debug" -o /tmp/sendcopy-abi-smoke
+          /tmp/sendcopy-abi-smoke
+      - name: Swift wrapper executable smoke test
+        if: runner.os == 'macOS'
+        run: |
+          swiftc -import-objc-header rust-core/native/include/sendcopy_core.h rust-core/native/swift/SendCopyCore.swift rust-core/native/tests/SwiftSmoke.swift -L rust-core/target/debug -lsendcopy_core -Xlinker -rpath -Xlinker "$PWD/rust-core/target/debug" -o /tmp/sendcopy-swift-smoke
+          /tmp/sendcopy-swift-smoke
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '8.0.x'
+      - name: .NET P/Invoke smoke test
+        if: runner.os == 'Windows'
+        run: |
+          $env:PATH = "$(Resolve-Path rust-core/target/debug);$env:PATH"
+          dotnet run --project rust-core/native/tests/dotnet/Smoke.csproj
+      - uses: actions/setup-java@v4
+        if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Kotlin/JNI executable smoke test
+        if: runner.os == 'Linux'
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -shared -fPIC -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I rust-core/native/include rust-core/native/android/sendcopy_jni.c -L rust-core/target/debug -lsendcopy_core -Wl,-rpath,"$PWD/rust-core/target/debug" -o rust-core/target/debug/libsendcopy_jni.so
+          kotlinc rust-core/native/android/NativeCore.kt rust-core/native/tests/NativeSmoke.kt -include-runtime -d /tmp/sendcopy-kotlin.jar
+          java -Djava.library.path="$PWD/rust-core/target/debug" -jar /tmp/sendcopy-kotlin.jar
+      - name: Upload platform test executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: sendcopy-peer-${{ matrix.os }}
+          path: |
+            rust-core/target/debug/sendcopy-peer
+            rust-core/target/debug/sendcopy-peer.exe
+            rust-core/target/debug/libsendcopy_core.so
+            rust-core/target/debug/libsendcopy_core.dylib
+            rust-core/target/debug/sendcopy_core.dll
+            rust-core/native/include/sendcopy_core.h
+          if-no-files-found: error
+          retention-days: 7

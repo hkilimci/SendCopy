@@ -1,0 +1,71 @@
+# SendCopy
+
+SendCopy shares the clipboard and files between macOS, Windows, Android and iOS. Files go directly over the local network when both devices reach each other, and otherwise through a relay that you can run yourself.
+
+There are no ready-made packages yet, so build the apps yourself. The relay can read what passes through it: SendCopy has no end-to-end encryption.
+
+## Architecture
+
+- `backend/`: Go Socket.IO relay, SQLite, MCP API, authenticated device identity and pairing.
+- `rust-core/`: shared Rust client for connection, identity, pairing, clipboard messages, known devices and file transfers. A transfer continues after an interruption, directly or over the relay.
+- `rust-core/native/`: C ABI 3, Swift, Kotlin/JNI and .NET bindings for native apps.
+- `native/macos/`: menu bar app and clipboard manager (Swift, AppKit and SwiftUI).
+- `native/windows/`: Windows app (C#, WinUI 3). It is not signed yet.
+- `native/android/`: Android app (Kotlin, Jetpack Compose).
+- `native/ios/`: app for iPhone and iPad (Swift, SwiftUI).
+- `native/monitor/`: macOS app for the operator of a relay. It shows groups, devices and transfers. See [Monitor](docs/native-apps.md#monitor).
+- `landing/`: static website.
+- [`docs/transfer-protocol.md`](docs/transfer-protocol.md): the file protocol.
+- [`docs/native-apps.md`](docs/native-apps.md): how the apps use the core, and how to build and test each of them.
+- [`THREAT-MODEL.md`](THREAT-MODEL.md): what SendCopy protects, and against whom.
+
+## Build an app
+
+| App | Command | Needs |
+|---|---|---|
+| macOS | `bash native/macos/build.sh` | macOS 13, Xcode command-line tools, Rust |
+| Windows | `pwsh native/windows/build.ps1` | Windows, .NET 10, Rust |
+| Android | `native/android/build.sh` | JDK 17, Gradle, Android SDK with NDK, Rust |
+| iOS | `native/ios/build-core.sh`, then open `native/ios/App/SendCopy.xcodeproj` | Mac with Xcode, Rust |
+
+[Native apps](docs/native-apps.md) has the details.
+
+## Send files from the desktop
+
+Open SendCopy once, then right-click the files and select **SendCopy**. On macOS, look under **Services** in Finder. On Windows 11, look under **Show more options** in File Explorer. Choose a device in SendCopy to start the transfer. Before deleting the portable Windows app, run `SendCopy.exe --remove-explorer-menu` to remove its menu entry, and turn off **Start at sign-in** in its settings.
+
+## Development
+
+Run the relay with Go (see [backend README](backend/README.md)), then build the core:
+
+```sh
+cd rust-core
+cargo test --locked --all-targets
+cargo build --locked --lib --bin sendcopy-peer
+```
+
+Set `SENDCOPY_TEST_BACKEND` to an absolute path to the compiled Go relay for live integration tests. CI is started by hand (Actions > Run workflow). It builds and tests the Rust core and native bridge on macOS, Windows and Linux; Android JNI and Swift bridge smoke tests are not full platform application builds.
+
+The `sendcopy-peer` CLI is a development harness. Native hosts must manage platform clipboard formats, secure identity storage, persistent transfer jobs, file access, background lifecycle and UI; all backend protocol logic belongs in Rust.
+
+## Protocol
+
+V2 is the only file protocol. A transfer keeps its ID, moves in chunks of 256 KiB, needs the yes of the receiver, and ends only after the SHA-256 of the whole file is correct. Groups, known devices and one-time codes each have their own authorization. See the [protocol specification](docs/transfer-protocol.md).
+
+## License
+
+Copyright (C) 2025-2026 Hasan Harun Kilimci
+
+SendCopy is free software. You can use, change and share it under the terms of version 3 of the [GNU Affero General Public License](LICENSE). It comes without any warranty. If you change SendCopy and share it, or let others use your changed relay over a network, you must offer them the source code of your version under the same license.
+
+### Additional permission under section 7 of the GNU AGPL version 3
+
+The apps for Android and Windows need libraries of Google and Microsoft that are not open source. This permission lets everybody build and share these apps:
+
+> If you link or combine this Program, or any covered work, with Google ML Kit, Google Play services, the Windows App SDK, the Windows SDK or the Microsoft Visual C++ runtime, containing parts covered by the terms of those libraries, the copyright holder of this Program grants you additional permission to convey the resulting work. The Corresponding Source for the resulting work does not need to include the source code of those libraries.
+
+The license stays the same for everything else.
+
+### Other projects
+
+Parts of other projects keep their own licenses, see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

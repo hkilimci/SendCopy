@@ -1,0 +1,33 @@
+name: macOS native applications
+
+# Runs only when someone starts it: Actions > this workflow > Run workflow, or `gh workflow run`.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the app as users get it
+        run: bash native/macos/build-dmg.sh
+      - name: Test the parts of the app
+        run: bash native/macos/test.sh
+      - name: Build the Monitor
+        run: |
+          bash native/monitor/build.sh
+          ditto -c -k --keepParent "native/monitor/build/SendCopy Monitor.app" native/monitor/build/SendCopy-Monitor.zip
+      - name: Keep the apps
+        uses: actions/upload-artifact@v4
+        with:
+          name: SendCopy-macos
+          path: |
+            native/macos/build/SendCopy.dmg
+            native/monitor/build/SendCopy-Monitor.zip
+          if-no-files-found: error
+          retention-days: 7

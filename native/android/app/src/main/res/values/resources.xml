@@ -1,0 +1,8 @@
+<resources>
+    <color name="launcher_background">#EEF4FF</color>
+    <color name="window">#F2F2F7</color>
+    <!-- Shown until the first screen is drawn. -->
+    <style name="Theme.SendCopy" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+</resources>

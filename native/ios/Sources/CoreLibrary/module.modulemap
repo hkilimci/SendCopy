@@ -1,0 +1,5 @@
+module CSendCopyCore {
+    header "../../../../rust-core/native/include/sendcopy_core.h"
+    link "sendcopy_core"
+    export *
+}

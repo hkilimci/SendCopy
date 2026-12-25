@@ -1,0 +1,24 @@
+name: Transfer protocol V2 tests
+
+# Runs only when someone starts it: Actions > this workflow > Run workflow, or `gh workflow run`.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: go test ./...
+      - run: go test ./internal/server -run '^TestV2' -race -count=10

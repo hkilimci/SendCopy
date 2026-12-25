@@ -1,0 +1,252 @@
+<UserControl
+    x:Class="SendCopy.App.Views.SettingsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    x:DefaultBindMode="OneWay"
+    PreviewKeyDown="OnKey">
+    <ScrollViewer>
+        <!-- Directly in a ScrollViewer, a panel with a maximum width is not centered. -->
+        <Grid>
+            <StackPanel MaxWidth="760" Padding="24,8,24,24" Spacing="8">
+                <TextBlock Style="{StaticResource SectionTitle}" Text="This PC" />
+                <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="12" RowSpacing="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBox
+                            x:Name="NameBox"
+                            Header="Device name"
+                            IsSpellCheckEnabled="False"
+                            KeyDown="OnNameKey"
+                            MaxLength="60"
+                            Text="{x:Bind Model.Devices.NameInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                        <Button Grid.Column="1" VerticalAlignment="Bottom" Click="OnRename" Content="Save" IsEnabled="{x:Bind Model.Devices.CanRename}" />
+                        <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource Hint}" Text="Other devices see this name." />
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" Text="Appearance" />
+                        <ComboBox
+                            x:Name="AppearanceBox"
+                            Grid.Column="1"
+                            MinWidth="140"
+                            AutomationProperties.Name="Appearance"
+                            SelectionChanged="OnAppearanceChanged">
+                            <!-- The order of Appearance. -->
+                            <ComboBoxItem Content="System" />
+                            <ComboBoxItem Content="Light" />
+                            <ComboBoxItem Content="Dark" />
+                        </ComboBox>
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Start at sign-in" />
+                            <TextBlock Style="{StaticResource Hint}" Text="SendCopy starts as an icon in the taskbar, without a window." />
+                        </StackPanel>
+                        <ToggleSwitch
+                            x:Name="StartSwitch"
+                            Grid.Column="1"
+                            MinWidth="0"
+                            AutomationProperties.Name="Start at sign-in"
+                            Toggled="OnStartAtSignIn" />
+                    </Grid>
+                </Border>
+
+                <TextBlock Style="{StaticResource SectionTitle}" Text="Connection" />
+                <Border Style="{StaticResource Card}">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="Relay" />
+                                <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Model.Devices.ConnectionText}" />
+                            </StackPanel>
+                            <ComboBox
+                                x:Name="RelayBox"
+                                Grid.Column="1"
+                                MinWidth="160"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="Relay"
+                                IsEnabled="{x:Bind Model.Devices.CanEditServer}"
+                                SelectionChanged="OnRelayChanged">
+                                <ComboBoxItem Content="SendCopy relay" />
+                                <ComboBoxItem Content="Own server" />
+                            </ComboBox>
+                            <Button
+                                Grid.Column="2"
+                                VerticalAlignment="Center"
+                                Click="OnConnect"
+                                Content="{x:Bind Model.Devices.ConnectLabel}"
+                                IsEnabled="{x:Bind Model.Activity.IsIdle}" />
+                        </Grid>
+                        <TextBox
+                            Header="Address"
+                            IsEnabled="{x:Bind Model.Devices.CanEditServer}"
+                            IsSpellCheckEnabled="False"
+                            PlaceholderText="https://your-relay.example"
+                            Text="{x:Bind Model.Devices.ServerInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                            Visibility="{x:Bind Model.Devices.UsesOwnRelay}" />
+                    </StackPanel>
+                </Border>
+
+                <StackPanel Spacing="8" Visibility="{x:Bind Model.HasTraffic}">
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="Relay traffic this month" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel Spacing="12">
+                            <StackPanel Spacing="6">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Your group" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Model.GroupTraffic}" />
+                                </Grid>
+                                <ProgressBar AutomationProperties.AccessibilityView="Raw" Value="{x:Bind Model.GroupTrafficPercent}" />
+                            </StackPanel>
+                            <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Model.TrafficHelp}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <TextBlock Style="{StaticResource SectionTitle}" Text="Quick paste panel" />
+                <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Shortcut" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Shortcut.Help}" />
+                        </StackPanel>
+                        <Button
+                            x:Name="RecordButton"
+                            Grid.Column="1"
+                            MinWidth="120"
+                            Click="OnRecord"
+                            Content="{x:Bind Shortcut.ButtonText}"
+                            LostFocus="OnRecordLostFocus" />
+                        <Button Grid.Column="2" Click="OnReset" Content="Reset" IsEnabled="{x:Bind Shortcut.CanReset}" />
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Compact panel" />
+                            <TextBlock Style="{StaticResource Hint}" Text="The shortcut opens a panel with only search, filters and items. The taskbar icon opens the full panel." />
+                        </StackPanel>
+                        <ToggleSwitch
+                            x:Name="CompactSwitch"
+                            Grid.Column="1"
+                            MinWidth="0"
+                            AutomationProperties.Name="Compact panel"
+                            Toggled="OnCompact" />
+                    </Grid>
+                </Border>
+                <TextBlock Style="{StaticResource Hint}" Text="In the panel: ↑↓ select · Tab preview · Enter paste · Shift+Enter plain text · Ctrl+Enter copy only · Ctrl+1 to 9 paste item. Windows does not let SendCopy paste into apps that run as administrator. Press Ctrl+V there." />
+
+                <TextBlock Style="{StaticResource SectionTitle}" Text="History" />
+                <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Keep items for" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Model.HistoryLimitText}" />
+                        </StackPanel>
+                        <ComboBox
+                            x:Name="KeepBox"
+                            Grid.Column="1"
+                            MinWidth="140"
+                            VerticalAlignment="Center"
+                            AutomationProperties.Name="Keep items for"
+                            SelectionChanged="OnKeepChanged" />
+                    </Grid>
+                </Border>
+                <Border x:Name="TurkishHint" Style="{StaticResource Card}" Visibility="Collapsed">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Turkish text in pictures" />
+                            <TextBlock Style="{StaticResource Hint}" Text="The search also finds text in pictures. For Turkish, Windows needs its own text recognition: under Settings &gt; Time &amp; language &gt; Language &amp; region, add Turkish with the optional feature for text recognition. Then start SendCopy again." />
+                        </StackPanel>
+                        <Button Grid.Column="1" VerticalAlignment="Center" Click="OnOpenLanguages" Content="Open Windows settings" />
+                    </Grid>
+                </Border>
+
+                <TextBlock Style="{StaticResource SectionTitle}" Text="Clipboard sync" />
+                <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Send copied text to my group" />
+                            <TextBlock Style="{StaticResource Hint}" Text="Each text that you copy goes to the devices of your group that are online. Images and files are not sent." />
+                        </StackPanel>
+                        <ToggleSwitch
+                            x:Name="ShareSwitch"
+                            Grid.Column="1"
+                            MinWidth="0"
+                            AutomationProperties.Name="Send copied text to my group"
+                            Toggled="OnShareCopies" />
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Copy received items" />
+                            <TextBlock Style="{StaticResource Hint}" Text="Clipboard content from other devices is ready to paste at once." />
+                        </StackPanel>
+                        <ToggleSwitch
+                            x:Name="CopySwitch"
+                            Grid.Column="1"
+                            MinWidth="0"
+                            AutomationProperties.Name="Copy received items"
+                            Toggled="OnCopyReceived" />
+                    </Grid>
+                </Border>
+
+                <TextBlock Style="{StaticResource SectionTitle}" Text="Privacy" />
+                <TextBlock Style="{StaticResource Hint}" Text="The history stays on this PC. It is encrypted with a key that only your Windows account can open. Text in pictures is read on this PC too. SendCopy sends copied text by itself only when you turn that on under Clipboard sync. It ignores content that an app marks as private, but not all apps do this." />
+            </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</UserControl>

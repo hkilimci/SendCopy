@@ -1,0 +1,25 @@
+<UserControl
+    x:Class="SendCopy.App.Views.JoinCards"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:p="using:SendCopy.Presentation"
+    x:DefaultBindMode="OneWay">
+    <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Model.Devices.Requests}">
+        <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="p:JoinRow">
+                <Border x:DefaultBindMode="OneTime" Margin="0,0,0,8" Style="{StaticResource Card}">
+                    <StackPanel Spacing="8">
+                        <StackPanel>
+                            <TextBlock Style="{ThemeResource BodyStrongTextBlockStyle}" Text="{x:Bind Title}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Detail}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Click="OnAccept" Content="Accept" Style="{ThemeResource AccentButtonStyle}" Tag="{x:Bind}" />
+                            <Button Click="OnDecline" Content="Decline" Tag="{x:Bind}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </DataTemplate>
+        </ItemsControl.ItemTemplate>
+    </ItemsControl>
+</UserControl>

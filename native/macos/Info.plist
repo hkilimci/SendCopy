@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.azrapps.sendcopy.native</string>
+<key>CFBundleName</key><string>SendCopy</string>
+<key>CFBundleDisplayName</key><string>SendCopy</string>
+<key>CFBundleExecutable</key><string>SendCopy</string>
+<key>CFBundleIconFile</key><string>SendCopy.icns</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>2.0.0</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
+<key>LSFileQuarantineEnabled</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>SendCopy can transfer files directly between paired devices on your local network.</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSServices</key>
+<array>
+    <dict>
+        <key>NSMenuItem</key><dict><key>default</key><string>SendCopy</string></dict>
+        <key>NSMessage</key><string>sendFinderFiles</string>
+        <key>NSPortName</key><string>SendCopy</string>
+        <key>NSSendFileTypes</key><array><string>public.data</string></array>
+        <key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+    </dict>
+</array>
+</dict></plist>

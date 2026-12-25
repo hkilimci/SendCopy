@@ -1,0 +1,38 @@
+# Backend
+backend/.env
+backend/bin/
+backend/sendcopy-server
+backend/sendcopy-mcp
+backend/*.db-wal
+backend/*.db-shm
+
+# Native builds
+rust-core/target/
+native/*/build/
+native/android/*/build/
+native/android/platform/jniLibs/
+.gradle/
+.kotlin/
+local.properties
+DerivedData/
+obj/
+bin/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs
+*.log
+
+# OS
+Thumbs.db

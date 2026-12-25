@@ -1,0 +1,157 @@
+<UserControl
+    x:Class="SendCopy.App.Views.TransfersView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:app="using:SendCopy.App"
+    xmlns:local="using:SendCopy.App.Views"
+    xmlns:p="using:SendCopy.Presentation"
+    x:DefaultBindMode="OneWay">
+    <ScrollViewer>
+        <!-- Directly in a ScrollViewer, a panel with a maximum width is not centered. -->
+        <Grid>
+            <StackPanel MaxWidth="760" Padding="24,8,24,24" Spacing="8">
+                <StackPanel Spacing="8" Visibility="{x:Bind Model.Transfers.HasIncoming}">
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="Incoming" />
+                    <local:IncomingCards />
+                </StackPanel>
+                <local:ContactCards Margin="0,8,0,0" Visibility="{x:Bind Model.Known.HasContacts}" />
+
+                <TextBlock Style="{StaticResource SectionTitle}" Text="One-time code" />
+                <Border Style="{StaticResource Card}" Visibility="{x:Bind Model.Transfers.HasShare}">
+                    <StackPanel HorizontalAlignment="Center" Spacing="4">
+                        <TextBlock
+                            HorizontalAlignment="Center"
+                            AutomationProperties.AutomationId="OneTimeCode"
+                            FontFamily="Consolas"
+                            IsTextSelectionEnabled="True"
+                            Style="{ThemeResource TitleLargeTextBlockStyle}"
+                            Text="{x:Bind Model.Transfers.ShareCode}" />
+                        <TextBlock
+                            HorizontalAlignment="Center"
+                            MaxLines="1"
+                            Style="{StaticResource Hint}"
+                            Text="{x:Bind Model.Transfers.ShareTitle}"
+                            TextTrimming="CharacterEllipsis" />
+                        <TextBlock HorizontalAlignment="Center" Style="{StaticResource Hint}" Text="{x:Bind Model.Transfers.ShareCountdown}" />
+                        <Button Margin="0,8,0,0" HorizontalAlignment="Center" Click="OnCancelShare" Content="Cancel" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Visibility="{x:Bind Model.Transfers.HasNoShare}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" Text="Send" />
+                        <Button Grid.Column="1" Click="OnShareLatest" Content="Latest clipboard item" IsEnabled="{x:Bind Model.Transfers.CanShare}" />
+                        <Button Grid.Column="2" Click="OnShareFile" Content="File…" IsEnabled="{x:Bind Model.Transfers.CanShare}" />
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox
+                            Header="Receive"
+                            KeyDown="OnCodeKey"
+                            PlaceholderText="Six-digit code"
+                            Text="{x:Bind Model.Transfers.CodeInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                        <Button Grid.Column="1" VerticalAlignment="Bottom" Click="OnClaim" Content="Receive" IsEnabled="{x:Bind Model.Transfers.CanClaim}" />
+                    </Grid>
+                </Border>
+                <TextBlock Style="{StaticResource Hint}" Text="For a device outside your group, on the same relay. No pairing needed." />
+
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="Transfers" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Bottom" Orientation="Horizontal" Spacing="8" Visibility="{x:Bind Model.Transfers.HasManyStopped}">
+                        <Button Click="OnRetryAll" Content="Retry all" />
+                        <Button Click="OnDiscardAll" Content="Discard all" />
+                    </StackPanel>
+                </Grid>
+                <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Model.Transfers.EmptyText}" Visibility="{x:Bind Model.Transfers.IsEmpty}" />
+                <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Model.Transfers.Rows}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="p:TransferRow">
+                            <Border Margin="0,0,0,8" Style="{StaticResource Card}">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon FontSize="16" Glyph="{x:Bind app:Look.DirectionGlyph(IsSending)}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                                        <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock MaxLines="4" Style="{StaticResource Hint}" Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" />
+                                        <ProgressBar Visibility="{x:Bind HasProgress}" Value="{x:Bind Percent}" />
+                                    </StackPanel>
+                                    <local:TransferButtons Grid.Column="2" VerticalAlignment="Center" Row="{x:Bind}" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <TextBlock Style="{StaticResource SectionTitle}" Text="Received files" />
+                <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Save to" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Model.ReceiveFolder}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Click="OnChooseFolder" Content="Change…" />
+                        <Button Grid.Column="2" Click="OnOpenFolder" Content="Open" />
+                    </Grid>
+                </Border>
+
+                <StackPanel Spacing="8" Visibility="{x:Bind Model.Transfers.HasRecent}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="Recent transfers" />
+                        <Button Grid.Column="1" VerticalAlignment="Bottom" Click="OnClearRecent" Content="Clear" />
+                    </Grid>
+                    <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Model.Transfers.Recent}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="p:RecentRow">
+                                <Border Margin="0,0,0,8" Style="{StaticResource Card}">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon FontSize="16" Glyph="{x:Bind app:Look.DirectionGlyph(IsSending)}" />
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                                            <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Detail}" />
+                                            <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Note}" Visibility="{x:Bind HasNote}" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
+                                            <FontIcon FontSize="14" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Glyph="&#xE7BA;" Visibility="{x:Bind HasFailed}" />
+                                            <TextBlock Text="{x:Bind Result}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</UserControl>

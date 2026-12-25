@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+build/
+xcuserdata/
+Package.resolved
+App/Config/Local.xcconfig

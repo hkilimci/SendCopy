@@ -1,0 +1,98 @@
+<Window
+    x:Class="SendCopy.App.PanelWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:SendCopy.App"
+    xmlns:views="using:SendCopy.App.Views"
+    Title="SendCopy panel">
+    <Window.SystemBackdrop>
+        <DesktopAcrylicBackdrop />
+    </Window.SystemBackdrop>
+    <Grid x:Name="Root" x:DefaultBindMode="OneWay" PreviewKeyDown="OnKey">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="ListColumn" Width="410" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid x:Name="Top" Padding="16,12,8,4" ColumnSpacing="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Style="{ThemeResource BodyStrongTextBlockStyle}" Text="SendCopy" />
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <views:OnlineDot VerticalAlignment="Center" IsOnline="{x:Bind Model.Devices.IsOnline}" />
+                    <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Model.Devices.Summary}" />
+                </StackPanel>
+            </StackPanel>
+            <Button
+                Grid.Column="1"
+                AutomationProperties.Name="{x:Bind Model.PauseLabel}"
+                Click="OnPause"
+                Style="{ThemeResource SubtleButtonStyle}"
+                ToolTipService.ToolTip="{x:Bind Model.PauseLabel}">
+                <FontIcon FontSize="16" Glyph="{x:Bind local:Look.PauseGlyph(Model.IsPaused)}" />
+            </Button>
+            <Button
+                Grid.Column="2"
+                AutomationProperties.Name="Open SendCopy"
+                Click="OnOpenMain"
+                Style="{ThemeResource SubtleButtonStyle}"
+                ToolTipService.ToolTip="Open SendCopy">
+                <FontIcon FontSize="16" Glyph="&#xE8A7;" />
+            </Button>
+            <Button
+                Grid.Column="3"
+                AutomationProperties.Name="Settings"
+                Click="OnOpenSettings"
+                Style="{ThemeResource SubtleButtonStyle}"
+                ToolTipService.ToolTip="Settings">
+                <FontIcon FontSize="16" Glyph="&#xE713;" />
+            </Button>
+        </Grid>
+
+        <StackPanel x:Name="Incoming" Grid.Row="1" Margin="12,8,12,0">
+            <views:JoinCards />
+            <views:IncomingCards />
+        </StackPanel>
+
+        <views:HistoryPane x:Name="Pane" Grid.Row="2" Margin="12,8,12,8" />
+
+        <Grid x:Name="Actions" Grid.Row="3" Padding="12,0,12,12" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock VerticalAlignment="Center" Style="{StaticResource Hint}" Text="Tab shows a preview" />
+            <DropDownButton Grid.Column="1" Content="Send" IsEnabled="{x:Bind Model.Devices.IsOnline}">
+                <DropDownButton.Flyout>
+                    <MenuFlyout Opening="OnSendMenu" />
+                </DropDownButton.Flyout>
+            </DropDownButton>
+            <Button x:Name="PasteButton" Grid.Column="2" Click="OnPaste" Style="{ThemeResource AccentButtonStyle}" />
+        </Grid>
+
+        <views:StatusBar x:Name="Bottom" Grid.Row="4" />
+
+        <Border
+            x:Name="Preview"
+            Grid.RowSpan="5"
+            Grid.Column="1"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+            BorderThickness="1,0,0,0"
+            Visibility="Collapsed">
+            <views:ClipPreview Row="{x:Bind Model.Panel.Selected}" />
+        </Border>
+    </Grid>
+</Window>
