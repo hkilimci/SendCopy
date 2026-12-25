@@ -168,6 +168,7 @@ The client is in `native/android/` (Kotlin, Jetpack Compose). It has the same la
 - `native/android/build-core.sh` builds the Rust core for phones and emulators. Run it before you build an app, because Gradle does not do it.
 - `native/android/platform-test.sh` tests `Platform` and `App` on a connected x86_64 emulator, with a live relay on the computer. CI runs it with Android 10 and 16.
 - `native/android/build.sh` builds the core and the release APK `native/android/build/SendCopy.apk`. It also runs in an emulator. With `-Psendcopy.phoneOnly` it is smaller and only for phones.
+- `native/android/build-bundle.sh` builds `native/android/build/SendCopy.aab` for Google Play. It needs the release key, because Play does not accept the debug key. Raise `versionCode` in `app/build.gradle.kts` before each upload.
 - `native/android/release-test.sh` checks on a connected emulator that this APK opens. The other tests use the debug app, which R8 does not change.
 
 To get the app without building it, start the workflow "Android native application" by hand on GitHub and download `SendCopy-android` from the finished run. It is kept for 7 days.
