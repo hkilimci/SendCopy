@@ -54,7 +54,7 @@ jobs:
           $test = "$env:RUNNER_TEMP\SendCopy-test.msix"
           Copy-Item (Get-Item native\windows\build\store\*.msix).FullName $test
           $certificate = New-SelfSignedCertificate -Type Custom -Subject $env:STORE_PUBLISHER -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}'
-          Export-Certificate $certificate -FilePath "$env:RUNNER_TEMP\test.cer" | Out-Null
+          Export-Certificate -Cert $certificate -FilePath "$env:RUNNER_TEMP\test.cer" | Out-Null
           Import-Certificate "$env:RUNNER_TEMP\test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
           $signtool = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Select-Object -Last 1
           & $signtool.FullName sign /fd SHA256 /sha1 $certificate.Thumbprint $test
