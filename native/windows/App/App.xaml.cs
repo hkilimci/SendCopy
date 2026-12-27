@@ -46,7 +46,9 @@ public partial class App : Application
     public static AppModel Model { get; private set; } = null!;
     public static ShortcutModel Shortcut { get; private set; } = null!;
     internal static PictureReader Pictures { get; } = new();
-    internal static SignInStart SignInStart { get; } = new(Registry.CurrentUser, Environment.ProcessPath ?? throw new InvalidOperationException("SendCopy executable path is unavailable."));
+    internal static ISignInStart SignInStart { get; } = StorePackage.IsCurrent
+        ? new StoreSignInStart()
+        : new SignInStart(Registry.CurrentUser, Environment.ProcessPath ?? throw new InvalidOperationException("SendCopy executable path is unavailable."));
 
     /// Shows the main window. Without a section it stays on the current one.
     public static void ShowMain(Section? section = null)
@@ -113,14 +115,15 @@ public partial class App : Application
         _timer.Tick += (_, _) => Model.Tick();
         _timer.Start();
 
-        if (Program.UsesDefaultData)
+        // Windows would not see what the package from the Store writes to the registry.
+        if (Program.UsesDefaultData && !StorePackage.IsCurrent)
         {
             try { ExplorerMenu.Register(); }
             catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
             {
                 Model.Activity.Note($"Could not add SendCopy to File Explorer: {error.Message}");
             }
-            try { SignInStart.Refresh(); }
+            try { (SignInStart as SignInStart)?.Refresh(); }
             catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
             {
                 Model.Activity.Note($"Could not update the start at sign-in: {error.Message}");

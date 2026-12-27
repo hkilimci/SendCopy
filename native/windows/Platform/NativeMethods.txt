@@ -20,6 +20,7 @@ GetAsyncKeyState
 GetClassName
 GetClipboardData
 GetClipboardSequenceNumber
+GetCurrentPackageFullName
 GetCursorPos
 GetDpiForWindow
 GetForegroundWindow

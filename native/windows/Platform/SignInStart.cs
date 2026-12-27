@@ -2,8 +2,15 @@ using Microsoft.Win32;
 
 namespace SendCopy.Platform;
 
+/// Whether Windows starts the app when the user signs in.
+public interface ISignInStart
+{
+    Task<bool> IsOnAsync();
+    Task SetAsync(bool on);
+}
+
 /// Starts the app when the user signs in to Windows. Windows keeps this choice: Task Manager lists the same entry.
-public sealed class SignInStart(RegistryKey user, string executable)
+public sealed class SignInStart(RegistryKey user, string executable) : ISignInStart
 {
     /// Windows starts the app with this. Then no window opens.
     public const string Argument = "--at-sign-in";
@@ -41,6 +48,14 @@ public sealed class SignInStart(RegistryKey user, string executable)
         // An old mark of Task Manager would keep a new entry off.
         using var approved = user.OpenSubKey(ApprovedKey, writable: true);
         approved?.DeleteValue(Name, throwOnMissingValue: false);
+    }
+
+    Task<bool> ISignInStart.IsOnAsync() => Task.FromResult(IsOn);
+
+    Task ISignInStart.SetAsync(bool on)
+    {
+        Set(on);
+        return Task.CompletedTask;
     }
 
     /// The user can move the folder of the app. The entry then needs the new path.

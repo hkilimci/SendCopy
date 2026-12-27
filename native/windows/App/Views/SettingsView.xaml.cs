@@ -23,13 +23,13 @@ public sealed partial class SettingsView : UserControl
         KeepBox.SelectedIndex = AppModel.KeepChoices.ToList().IndexOf(Model.KeepDays);
         // The entry in Windows always starts the app with its usual data folder.
         StartSwitch.IsEnabled = Program.UsesDefaultData;
-        Loaded += (_, _) =>
+        Loaded += async (_, _) =>
         {
             // The user can add the language meanwhile.
             TurkishHint.Visibility = PictureReader.IsTurkishMissing ? Visibility.Visible : Visibility.Collapsed;
-            // Task Manager can change this too.
-            StartSwitch.IsOn = App.SignInStart.IsOn;
             if (Model.Devices.IsOnline) Model.RefreshTraffic();
+            // Task Manager can change this too.
+            StartSwitch.IsOn = await App.SignInStart.IsOnAsync();
         };
     }
 
@@ -51,15 +51,16 @@ public sealed partial class SettingsView : UserControl
         if (appearance != Model.Settings.Appearance) Model.ChangeSettings(s => s with { Appearance = appearance });
     }
 
-    private void OnStartAtSignIn(object sender, RoutedEventArgs e)
+    private async void OnStartAtSignIn(object sender, RoutedEventArgs e)
     {
-        if (StartSwitch.IsOn == App.SignInStart.IsOn) return;
-        try { App.SignInStart.Set(StartSwitch.IsOn); }
-        catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        var on = StartSwitch.IsOn;
+        if (on == await App.SignInStart.IsOnAsync()) return;
+        try { await App.SignInStart.SetAsync(on); }
+        catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException or InvalidOperationException)
         {
             Model.Activity.Note($"Could not change the start at sign-in: {error.Message}");
         }
-        StartSwitch.IsOn = App.SignInStart.IsOn;
+        StartSwitch.IsOn = await App.SignInStart.IsOnAsync();
     }
 
     private void OnShareCopies(object sender, RoutedEventArgs e) => Model.SharesCopies = ShareSwitch.IsOn;

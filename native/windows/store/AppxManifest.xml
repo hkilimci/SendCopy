@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-         IgnorableNamespaces="uap rescap">
+         IgnorableNamespaces="uap desktop rescap">
   <Identity Name="SendCopy.Dev" Publisher="CN=SendCopy" Version="1.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>SendCopy</DisplayName>
@@ -18,6 +19,12 @@
       <uap:VisualElements DisplayName="SendCopy" Description="Send clipboard content and files between devices."
                           BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
                           Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <!-- The switch "Start at sign-in". Off until the user wants it. -->
+        <desktop:Extension Category="windows.startupTask" Executable="SendCopy.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="SendCopyAtSignIn" Enabled="false" DisplayName="SendCopy" />
+        </desktop:Extension>
+      </Extensions>
     </Application>
   </Applications>
   <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>

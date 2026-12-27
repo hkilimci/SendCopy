@@ -23,7 +23,7 @@ public static class Program
             return;
         }
         var file = args is [ExplorerMenu.FileArgument, var path] && Path.IsPathFullyQualified(path) ? path : null;
-        var isAtSignIn = args is [SignInStart.Argument];
+        var isAtSignIn = args is [SignInStart.Argument] || StorePackage.StartedAtSignIn;
         // Two apps with the same data would destroy each other's files.
         var name = MessageWindow.NameFor(DataFolder);
         using var running = new Mutex(true, @"Local\" + name, out var isFirst);

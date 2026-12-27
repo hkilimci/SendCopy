@@ -44,6 +44,46 @@ jobs:
           STORE_VERSION: ${{ inputs.version || '1.0.0.0' }}
         run: |
           native/windows/build-store.ps1 -Identity $env:STORE_IDENTITY -Publisher $env:STORE_PUBLISHER -PublisherDisplayName $env:STORE_DISPLAY_NAME -Version $env:STORE_VERSION
+      # The Store signs the package later. This signs a copy with a certificate that only this machine trusts.
+      - name: Install a signed copy
+        shell: powershell
+        env:
+          STORE_PUBLISHER: ${{ inputs.publisher || 'CN=06A39621-AB54-43A8-85FA-DAF0AE324636' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $test = "$env:RUNNER_TEMP\SendCopy-test.msix"
+          Copy-Item (Get-Item native\windows\build\store\*.msix).FullName $test
+          $certificate = New-SelfSignedCertificate -Type Custom -Subject $env:STORE_PUBLISHER -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}'
+          Export-Certificate $certificate -FilePath "$env:RUNNER_TEMP\test.cer" | Out-Null
+          Import-Certificate "$env:RUNNER_TEMP\test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          $signtool = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Select-Object -Last 1
+          & $signtool.FullName sign /fd SHA256 /sha1 $certificate.Thumbprint $test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Add-AppxPackage $test
+          $family = (Get-AppxPackage *SendCopy*).PackageFamilyName
+          "SENDCOPY_STORE_FAMILY=$family" | Add-Content $env:GITHUB_ENV
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Use the installed package
+        env:
+          SENDCOPY_SCREENSHOTS: ${{ github.workspace }}\screenshots
+        run: dotnet run --project native/windows/UiTests -- -parallel none
+      - name: Show why it failed
+        if: failure()
+        shell: powershell
+        run: |
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2 } -MaxEvents 8 -ErrorAction SilentlyContinue | Format-List TimeCreated, ProviderName, Message
+          Get-ChildItem "$env:LOCALAPPDATA\Packages\$env:SENDCOPY_STORE_FAMILY\LocalCache" -Recurse -Filter crash.log -ErrorAction SilentlyContinue | Get-Content
+      - name: Remove the package
+        shell: powershell
+        run: |
+          Get-AppxPackage *SendCopy* | Remove-AppxPackage
+          if (Get-AppxPackage *SendCopy*) { throw 'The package is still there.' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-screenshots
+          path: screenshots
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
           name: SendCopy-Store-x64
