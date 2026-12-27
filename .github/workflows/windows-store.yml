@@ -66,7 +66,7 @@ jobs:
       - name: Use the installed package
         env:
           SENDCOPY_SCREENSHOTS: ${{ github.workspace }}\screenshots
-        run: dotnet run --project native/windows/UiTests -- -parallel none
+        run: dotnet run --project native/windows/UiTests -- -class SendCopy.UiTests.StoreTests
       - name: Show why it failed
         if: failure()
         shell: powershell
@@ -89,4 +89,42 @@ jobs:
           name: SendCopy-Store-x64
           path: native/windows/build/store/*.msix
           if-no-files-found: error
+          retention-days: 14
+
+  # The pictures for the page in the Store, without the texts around them. See app-store-screenshots.
+  pictures:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compile current Go relay
+        working-directory: backend
+        run: go build -o ../rust-core/sendcopy-test-backend.exe .
+      - name: Build the app
+        run: native/windows/build.ps1
+      - name: Prepare a quiet desktop
+        shell: powershell
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+      - name: Take the pictures
+        env:
+          SENDCOPY_APP: ${{ github.workspace }}\native\windows\build\x64\SendCopy.exe
+          SENDCOPY_TEST_BACKEND: ${{ github.workspace }}\rust-core\sendcopy-test-backend.exe
+          SENDCOPY_LISTING: ${{ github.workspace }}\listing
+          SENDCOPY_SCREENSHOTS: ${{ github.workspace }}\listing\failed
+        run: dotnet run --project native/windows/UiTests -- -class SendCopy.UiTests.ListingTests
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-listing
+          path: listing
           retention-days: 14

@@ -204,6 +204,13 @@ public sealed class Notepad : IDisposable
         Thread.Sleep(200);
     }
 
+    public void Place(System.Drawing.Rectangle place)
+    {
+        Activate();
+        Window.Patterns.Transform.Pattern.Move(place.X, place.Y);
+        Window.Patterns.Transform.Pattern.Resize(place.Width, place.Height);
+    }
+
     /// Replaces the text and copies it, as a user does.
     public void Copy(string text)
     {

@@ -16,8 +16,16 @@ native/windows/build-store.ps1 -Identity 'PARTNER_CENTER_IDENTITY' -Publisher 'C
 
 The output is `native/windows/build/store/SendCopy_1.0.0.0_x64.msix`. The unsigned package cannot be installed directly on an ordinary Windows machine. Use a trusted test signature with a matching publisher for local installation, or install through a Store flight.
 
-## Before submission
+## What the package does differently
 
-Install a signed test package or Store flight on Windows. Check launch, clipboard sharing, file transfers, tray, startup at sign-in, Explorer integration, upgrade and uninstall. The portable app currently writes Explorer and startup registry entries. MSIX can virtualize registry writes, so those integrations need Windows verification and may require package-specific registration. Check removal of any external entries as well.
+Windows keeps the registry writes of a package to itself. So the package lists a startup task for the switch **Start at sign-in**, and it does not add SendCopy to the right-click menu of File Explorer. The portable app and the installer still do both with registry entries.
 
-Submit the MSIX through Partner Center after validation. Provide Store listing text, screenshots, privacy policy and any requested full-trust capability explanation. Uploading a build alone does not submit it for certification or publish it.
+## Tests
+
+The workflow signs a copy of the package with a certificate that only the test machine trusts. It installs this copy, opens it, switches the start at sign-in on and off, and removes the package. Not covered: a real sign-in to Windows with the switch on, and an upgrade from an earlier version. Check these on a PC, for example with a Store flight.
+
+The job `pictures` takes the pictures for the Store page. Download `store-listing` into `screenshots/windows/en-US/` and run `swift app-store-screenshots/render.swift` to add the texts around them.
+
+## Submission
+
+Submit the MSIX in Partner Center. The texts for the Store page, the reason for `runFullTrust` and the notes for certification are in [listing.md](listing.md). An upload alone does not submit the package or publish it.
