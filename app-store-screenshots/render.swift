@@ -11,7 +11,7 @@ func color(_ hex: UInt32) -> NSColor {
     NSColor(calibratedRed: CGFloat((hex >> 16) & 255)/255, green: CGFloat((hex >> 8) & 255)/255, blue: CGFloat(hex & 255)/255, alpha: 1)
 }
 
-func render(source: URL, destination: URL, width: Int, height: Int, title: String, subtitle: String, index: Int, desktop: Bool) throws {
+func render(source: URL, destination: URL, width: Int, height: Int, title: String, subtitle: String, index: Int, desktop: Bool, subtitleTop: CGFloat = 0.125) throws {
     guard let input = NSImage(contentsOf: source),
           let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -38,7 +38,7 @@ func render(source: URL, destination: URL, width: Int, height: Int, title: Strin
     let unit = min(w, h)
     label("SENDCOPY", y:h*0.025, size:unit*0.024, weight:.semibold, ink:color(0x245AA8), maxWidth:w*0.9)
     label(title, y:h*0.065, size:unit*0.063, weight:.bold, ink:color(0x142B50), maxWidth:w*0.9)
-    label(subtitle, y:h*0.125, size:unit*0.029, weight:.medium, ink:color(0x304A70), maxWidth:w*0.9)
+    label(subtitle, y:h*subtitleTop, size:unit*0.029, weight:.medium, ink:color(0x304A70), maxWidth:w*0.9)
     let aspect = input.size.width / input.size.height
     let maxW = w * (desktop ? 0.86 : 0.89)
     let maxH = h * (desktop ? 0.73 : 0.79)
@@ -72,7 +72,7 @@ func renderWindows() throws {
     for (index, name) in ["01_History", "02_Devices", "03_Transfers", "04_Pairing", "05_Panel"].enumerated() {
         let destination = root.appendingPathComponent("app-store-screenshots/export/windows/en-US/\(name).png")
         try render(source:root.appendingPathComponent("screenshots/windows/en-US/\(name).png"),destination:destination,width:1920,height:1080,
-                   title:lines[index][0],subtitle:lines[index][1],index:index,desktop:true)
+                   title:lines[index][0],subtitle:lines[index][1],index:index,desktop:true,subtitleTop:0.142)
         print(destination.path)
     }
 }
