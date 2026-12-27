@@ -115,6 +115,9 @@ jobs:
         run: |
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           (New-Object -ComObject Shell.Application).MinimizeAll()
+          # The pictures show this folder. The name of the test account does not belong there.
+          New-Item C:\Downloads -ItemType Directory -Force | Out-Null
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' '{374DE290-123F-4565-9164-39C4925E467B}' 'C:\Downloads'
       - name: Take the pictures
         env:
           SENDCOPY_APP: ${{ github.workspace }}\native\windows\build\x64\SendCopy.exe
