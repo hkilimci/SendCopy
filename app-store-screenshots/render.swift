@@ -66,6 +66,22 @@ func render(source: URL, destination: URL, width: Int, height: Int, title: Strin
     try png.write(to:destination,options:.atomic)
 }
 
+/// The Microsoft Store shows the same pictures for every language of the package, which is English.
+func renderWindows() throws {
+    let lines = try JSONDecoder().decode([[String]].self, from: Data(contentsOf: root.appendingPathComponent("app-store-screenshots/copy-windows.json")))
+    for (index, name) in ["01_History", "02_Devices", "03_Transfers", "04_Pairing", "05_Panel"].enumerated() {
+        let destination = root.appendingPathComponent("app-store-screenshots/export/windows/en-US/\(name).png")
+        try render(source:root.appendingPathComponent("screenshots/windows/en-US/\(name).png"),destination:destination,width:1920,height:1080,
+                   title:lines[index][0],subtitle:lines[index][1],index:index,desktop:true)
+        print(destination.path)
+    }
+}
+
+if CommandLine.arguments.dropFirst().first == "windows" {
+    try renderWindows()
+    exit(0)
+}
+
 for locale in ["en-US","tr-TR"] {
     guard let lines = copy[locale] else { continue }
     for device in ["phone","tablet","mac"] {

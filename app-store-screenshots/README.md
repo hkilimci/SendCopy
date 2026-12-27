@@ -8,6 +8,8 @@ For the local visual editor, run `python3 app-store-screenshots/server.py` from 
 swift app-store-screenshots/render.swift
 ```
 
+For the pictures of the Microsoft Store, put the captures of the workflow **Windows Store package** into `screenshots/windows/en-US/` and run `swift app-store-screenshots/render.swift windows`. The texts are in `copy-windows.json`, the result is in `export/windows/en-US/`.
+
 PNG files are written to `app-store-screenshots/export/{ios,macos}/{locale}/{display type}/`.
 The renderer uses the existing screenshots in `screenshots/apple` and requires macOS.
 Run `ascelerate screenshot run` to capture the iPhone and iPad screens again, and `app-store-screenshots/capture-mac.sh` to capture the Mac screens. The terminal needs the macOS permission for screen recording to capture the Mac screens.

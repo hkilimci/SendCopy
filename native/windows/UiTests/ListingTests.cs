@@ -81,6 +81,7 @@ public sealed class ListingTests : IDisposable
         devices.Find("Send files…");
         Save("02_Devices");
 
+        a.Open("History");
         var notepad = Use(new Notepad());
         var report = Path.Combine(_folder, "Quarterly report.pdf");
         File.WriteAllBytes(report, new byte[2_400_000]);

@@ -24,7 +24,7 @@ Windows keeps the registry writes of a package to itself. So the package lists a
 
 The workflow signs a copy of the package with a certificate that only the test machine trusts. It installs this copy, opens it, switches the start at sign-in on and off, and removes the package. Not covered: a real sign-in to Windows with the switch on, and an upgrade from an earlier version. Check these on a PC, for example with a Store flight.
 
-The job `pictures` takes the pictures for the Store page. Download `store-listing` into `screenshots/windows/en-US/` and run `swift app-store-screenshots/render.swift` to add the texts around them.
+The job `pictures` takes the pictures for the Store page. Download `store-listing` into `screenshots/windows/en-US/` and run `swift app-store-screenshots/render.swift windows` to add the texts around them.
 
 ## Submission
 
