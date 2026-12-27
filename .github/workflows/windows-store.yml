@@ -1,0 +1,52 @@
+name: Windows Store package
+
+on:
+  push:
+    branches: ['build/windows-store-x64']
+  workflow_dispatch:
+    inputs:
+      identity:
+        description: 'Package identity name from Microsoft Partner Center'
+        required: true
+        type: string
+      publisher:
+        description: 'Publisher ID (CN=...) from Partner Center'
+        required: true
+        type: string
+      publisher_display_name:
+        description: 'Publisher display name from Partner Center'
+        required: true
+        type: string
+      version:
+        description: 'Package version, e.g. 1.0.0.0'
+        required: true
+        default: '1.0.0.0'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build unsigned Store package
+        env:
+          STORE_IDENTITY: ${{ inputs.identity || 'Azrapps.SendCopy' }}
+          STORE_PUBLISHER: ${{ inputs.publisher || 'CN=06A39621-AB54-43A8-85FA-DAF0AE324636' }}
+          STORE_DISPLAY_NAME: ${{ inputs.publisher_display_name || 'Azrapps' }}
+          STORE_VERSION: ${{ inputs.version || '1.0.0.0' }}
+        run: |
+          native/windows/build-store.ps1 -Identity $env:STORE_IDENTITY -Publisher $env:STORE_PUBLISHER -PublisherDisplayName $env:STORE_DISPLAY_NAME -Version $env:STORE_VERSION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SendCopy-Store-x64
+          path: native/windows/build/store/*.msix
+          if-no-files-found: error
+          retention-days: 14

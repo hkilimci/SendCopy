@@ -1,0 +1,23 @@
+# Microsoft Store package
+
+The Store package is an unsigned, x64, full-trust MSIX. Microsoft signs it during Store processing. The existing portable build and Inno Setup installer remain available.
+
+## Build
+
+Reserve SendCopy in Microsoft Partner Center. Under the app's product identity, copy the package identity name, publisher ID (`CN=...`), and publisher display name. They must match the reserved app exactly.
+
+Run **Windows Store package** in GitHub Actions with those values and a four-part version such as `1.0.0.0`. Download `SendCopy-Store-x64` from the completed run. The version must increase for subsequent submissions; the fourth component must be zero.
+
+On Windows, with PowerShell 7.4+, .NET 10 SDK, Rust MSVC tools and Windows SDK installed, the equivalent command is
+
+```powershell
+native/windows/build-store.ps1 -Identity 'PARTNER_CENTER_IDENTITY' -Publisher 'CN=PARTNER_CENTER_PUBLISHER' -PublisherDisplayName 'PARTNER_CENTER_DISPLAY_NAME' -Version '1.0.0.0'
+```
+
+The output is `native/windows/build/store/SendCopy_1.0.0.0_x64.msix`. The unsigned package cannot be installed directly on an ordinary Windows machine. Use a trusted test signature with a matching publisher for local installation, or install through a Store flight.
+
+## Before submission
+
+Install a signed test package or Store flight on Windows. Check launch, clipboard sharing, file transfers, tray, startup at sign-in, Explorer integration, upgrade and uninstall. The portable app currently writes Explorer and startup registry entries. MSIX can virtualize registry writes, so those integrations need Windows verification and may require package-specific registration. Check removal of any external entries as well.
+
+Submit the MSIX through Partner Center after validation. Provide Store listing text, screenshots, privacy policy and any requested full-trust capability explanation. Uploading a build alone does not submit it for certification or publish it.
