@@ -1,6 +1,6 @@
 name: Website
 
-# Publishes `landing/` on GitHub Pages, with the privacy policy that the apps link to.
+# Publishes `landing/` on GitHub Pages: the privacy policy that the apps link to, and a redirect to the website.
 # Needs Settings > Pages > Source: GitHub Actions.
 on:
   workflow_dispatch:

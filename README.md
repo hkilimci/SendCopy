@@ -31,7 +31,7 @@ Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Andr
 - `native/android/`: Android app (Kotlin, Jetpack Compose).
 - `native/ios/`: app for iPhone and iPad (Swift, SwiftUI).
 - `native/monitor/`: macOS app for the operator of a relay. It shows groups, devices and transfers. See [Monitor](docs/native-apps.md#monitor).
-- `landing/`: static website.
+- `landing/`: the privacy policy, and a redirect to the website at [azrapps.com/SendCopy](https://azrapps.com/SendCopy/).
 - [`docs/transfer-protocol.md`](docs/transfer-protocol.md): the file protocol.
 - [`docs/native-apps.md`](docs/native-apps.md): how the apps use the core, and how to build and test each of them.
 - [`THREAT-MODEL.md`](THREAT-MODEL.md): what SendCopy protects, and against whom.

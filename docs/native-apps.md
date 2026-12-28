@@ -88,7 +88,6 @@ Copies from GitHub update themselves on macOS and Android. They ask GitHub for t
 1. Raise the version number, and build with `native/macos/release.sh` and `native/android/release.sh`. Use the same certificate and the same key as before. Installed copies accept nothing else.
 2. Create the release as a draft with the tag `v<version>`, such as `v1.2.0`. Add both files, and do not change their names.
 3. Publish it as the latest release. Drafts and pre-releases are not offered, and a system without a file in the newest release gets no update.
-4. Change the version in the Mac and Android links under `#download` in `landing/index.html`, and start the workflow "Website".
 
 The Mac app checks the SHA-256 that GitHub publishes, the signatures of the disk image and the app, and the version. Then it exchanges the two copies and starts the new one. If that fails, the old copy comes back. The Android app checks the SHA-256 and gives the APK to Android, which checks the key and the version. Android asks the user, but from Android 12 on usually only the first time.
 
