@@ -134,6 +134,7 @@ body::after{
   background:var(--purple-500);color:#fff;transition:all .25s;
   border:none;cursor:pointer;
 }
+.nav-links .nav-cta{color:#fff}
 .nav-cta:hover{background:var(--purple-400);box-shadow:0 0 24px var(--glow)}
 .nav-menu-btn{display:none;background:none;border:none;color:var(--text);cursor:pointer}
 
@@ -532,6 +533,22 @@ body::after{
 }
 .cta-section p{color:var(--text-2);font-size:1.1rem;margin-bottom:36px;position:relative}
 .cta-section .hero-actions{justify-content:center;position:relative}
+.downloads{
+  display:grid;grid-template-columns:repeat(4,1fr);gap:16px;
+  max-width:960px;margin:0 auto 24px;position:relative;
+}
+.download{
+  display:flex;flex-direction:column;gap:6px;padding:24px 16px;
+  border-radius:var(--radius);background:var(--bg-2);
+  border:1px solid var(--border);color:var(--text);transition:all .25s;
+}
+a.download:hover,a.download:focus-visible{border-color:var(--purple-500);transform:translateY(-3px)}
+.download h3{font-family:var(--font-display);font-weight:600;font-size:1.1rem}
+.download span{font-size:.85rem;color:var(--text-2)}
+.download .download-action{font-size:.95rem;font-weight:600;color:var(--purple-400)}
+.download-soon{border-style:dashed}
+.download-soon .download-action{color:var(--text-2)}
+.cta-section .download-note{font-size:.9rem;max-width:620px;margin:0 auto 28px}
 
 /* ===== FOOTER ===== */
 .footer{
@@ -619,7 +636,11 @@ body::after{
     padding:16px 24px;gap:16px;
   }
 }
+@media(max-width:900px){
+  .downloads{grid-template-columns:repeat(2,1fr);max-width:520px}
+}
 @media(max-width:600px){
+  .downloads{grid-template-columns:1fr;max-width:320px}
   .screenshots-track{grid-template-columns:1fr;max-width:300px;margin-left:auto;margin-right:auto}
   .platform-cards{flex-direction:column;align-items:center}
   .hero-visual{min-height:260px}
@@ -652,7 +673,7 @@ body::after{
       <a href="#guide">Usage Guide</a>
       <a href="#platforms">Platforms</a>
       <a href="#mcp">MCP</a>
-      <a href="#download" class="nav-cta">Development</a>
+      <a href="#download" class="nav-cta">Download</a>
     </div>
     <div style="display:flex;align-items:center;gap:12px">
       <button class="theme-toggle" id="themeToggle" aria-label="Toggle theme">
@@ -679,7 +700,7 @@ body::after{
       <div class="hero-actions">
         <a href="#download" class="btn btn-primary">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-          Native apps in development
+          Download
         </a>
         <a href="#how-it-works" class="btn btn-secondary">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
@@ -1147,7 +1168,7 @@ body::after{
       <div class="platform-card reveal reveal-delay-1">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83"/><path d="M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"/></svg>
         <h4>iOS / iPadOS</h4>
-        <p>iPhone &amp; iPad</p>
+        <p>Coming soon</p>
       </div>
       <div class="platform-card reveal reveal-delay-2">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 16V8a7 7 0 0114 0v8"/><path d="M3 16a2 2 0 012-2h1v4H5a2 2 0 01-2-2zM19 14h1a2 2 0 012 2v0a2 2 0 01-2 2h-1v-4z"/><path d="M7 20a4 4 0 004 0"/></svg>
@@ -1247,10 +1268,32 @@ body::after{
     <div class="cta-glow"></div>
     <div class="reveal">
       <h2>Start syncing <span class="gradient" style="background:linear-gradient(135deg,var(--purple-300),var(--purple-500),var(--purple-300));background-size:200% 200%;-webkit-background-clip:text;-webkit-text-fill-color:transparent;animation:shimmer 4s ease-in-out infinite">today.</span></h2>
-      <p>SendCopy is moving to a shared Rust core and native apps. New builds are not available for download yet.</p>
+      <p>Free for Windows, Mac and Android.</p>
+      <div class="downloads">
+        <a class="download" href="https://apps.microsoft.com/detail/9NVVDQKZT8ZD">
+          <h3>Windows</h3>
+          <span class="download-action">Microsoft Store</span>
+          <span>Windows 10+, x64</span>
+        </a>
+        <a class="download" href="https://github.com/hkilimci/SendCopy/releases/download/v1.0.0/SendCopy-1.0.0-macos-arm64.dmg">
+          <h3>Mac</h3>
+          <span class="download-action">Download the DMG</span>
+          <span>macOS 13+, Apple silicon</span>
+        </a>
+        <a class="download" href="https://github.com/hkilimci/SendCopy/releases/download/v1.0.0/SendCopy-1.0.0-android.apk">
+          <h3>Android</h3>
+          <span class="download-action">Download the APK</span>
+          <span>Android 10+</span>
+        </a>
+        <div class="download download-soon">
+          <h3>iPad</h3>
+          <span class="download-action">Coming soon</span>
+          <span>On the App Store</span>
+        </div>
+      </div>
+      <p class="download-note">The Android app is not on Google Play yet. When you open the APK, Android asks you to allow installs from your browser or file manager. You need to do this only once.</p>
       <div class="hero-actions" style="justify-content:center">
-        <a href="https://github.com/hkilimci/SendCopy" class="btn btn-primary">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+        <a href="https://github.com/hkilimci/SendCopy" class="btn btn-secondary">
           View source
         </a>
       </div>
