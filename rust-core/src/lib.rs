@@ -27,7 +27,7 @@ use events::EventQueue;
 use transport::Session;
 
 pub const CHUNK_SIZE: usize = 256 * 1024;
-/// Only rejects nonsense. The relay itself carries files up to 1 GB, and the
+/// Only rejects nonsense. The relay itself carries files up to 50 GB, and the
 /// limit of a direct transfer is the free space of the receiver.
 pub const MAX_FILE_SIZE: u64 = 1 << 40;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);

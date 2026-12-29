@@ -23,7 +23,7 @@ The relay stores metadata and `nextChunk`, never file contents. Chunks in flight
 | Phase | Ends after |
 |---|---|
 | offered | 2 minutes without an answer |
-| accepted | 10 minutes without progress, at most 24 hours. After the last chunk there is extra time to verify a large file |
+| accepted | 10 minutes without progress, at most 12 hours. After the last chunk there is extra time to verify a large file |
 | accepted, but the relay does not carry the file | 24 hours without progress, at most 7 days |
 | completed, cancelled, rejected, expired | the receipt is kept for 1 hour |
 
@@ -71,7 +71,7 @@ A refused command returns `{success: false, code, error, retryAfterMs?}`. `error
 
 ### Limits
 
-16 open transfers per sender, 16 waiting offers per receiver, 64 open transfers per IP address and 4096 in total. The relay carries files up to 1 GiB. Larger files only go directly, and there the free space of the receiver is the limit. A receiver can pull each chunk about twice, so that repeated pulls do not cost without end. All buffered chunks share 64 MiB; under pressure the relay drops chunks, and their sender sends them again. It also drops the chunks of a transfer that made no progress for 1 minute.
+16 open transfers per sender, 16 waiting offers per receiver, 64 open transfers per IP address and 4096 in total. The relay carries files up to 50 GiB. Larger files only go directly, and there the free space of the receiver is the limit. A receiver can pull each chunk about twice, so that repeated pulls do not cost without end. All buffered chunks share 64 MiB; under pressure the relay drops chunks, and their sender sends them again. It also drops the chunks of a transfer that made no progress for 1 minute.
 
 ### Quota
 
@@ -80,7 +80,7 @@ A relay can limit the file traffic of a month. `backend/README.md` has the setti
 - Each chunk that goes out to a receiver counts for the device that sent it. The usage of a group is the sum of its present devices, so a new group does not start from zero. A device without a group has its own quota. The sender pays on every route.
 - Text and direct transfers do not count.
 - Before the first chunk the relay checks that the whole rest of the file fits, and reserves it. So the quota never stops a file halfway.
-- `blocked` is `too_large` for files over 1 GiB, `quota_exceeded` when the group has used its quota, and `relay_full` when all devices together have used the quota of the relay. Such a transfer stays open and waits for a direct connection.
+- `blocked` is `too_large` for files over 50 GiB, `quota_exceeded` when the group has used its quota, and `relay_full` when all devices together have used the quota of the relay. Such a transfer stays open and waits for a direct connection.
 
 ## LAN
 

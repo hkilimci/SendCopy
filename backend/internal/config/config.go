@@ -12,7 +12,7 @@ const (
 	// TransferTimeout is the idle deadline of an accepted transfer. Receiver
 	// progress renews it, up to TransferMaxLifetime after the offer.
 	TransferTimeout     = 10 * time.Minute
-	TransferMaxLifetime = 24 * time.Hour
+	TransferMaxLifetime = 12 * time.Hour
 	// DirectTransferTimeout and DirectMaxLifetime replace them while the relay
 	// may not carry the file, so that both devices have time to come back to
 	// the same network.
@@ -29,8 +29,8 @@ const (
 	// the free space of the receiver.
 	MaxFileSize = int64(1) << 40 // 1 TB
 	// MaxRelayFileSize is the largest file that may use the relay.
-	MaxRelayFileSize = int64(1) << 30 // 1 GB
-	ChunkSize        = 256 * 1024     // 256KB
+	MaxRelayFileSize = int64(50) << 30 // 50 GB
+	ChunkSize        = 256 * 1024      // 256KB
 	// TransferWindow is how many chunks past the receiver's durable cursor may
 	// be in flight. It decouples throughput from the round-trip time.
 	TransferWindow = 16

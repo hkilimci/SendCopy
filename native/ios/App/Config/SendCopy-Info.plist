@@ -11,7 +11,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>SendCopy reads the QR code of your other device with the camera.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>SendCopy sends large files directly to your other devices when they are on the same network. Files over 1 GB cannot be sent without this.</string>
+	<string>SendCopy sends large files directly to your other devices when they are on the same network. Files over 50 GB cannot be sent without this.</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).transfer</string>
