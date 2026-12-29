@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using SendCopy.Domain;
 
@@ -11,15 +10,14 @@ public sealed class OneTimeCodes
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(3), CheckPause = TimeSpan.FromSeconds(5);
 
     private readonly ICore _core;
-    private readonly HistoryLibrary _history;
     private readonly TransferManager _transfers;
     private readonly TimeProvider _time;
     private readonly SessionEvents _events;
     private DateTimeOffset _nextCheck;
     private bool _checking, _creating;
 
-    internal OneTimeCodes(ICore core, HistoryLibrary history, TransferManager transfers, TimeProvider time, SessionEvents events) =>
-        (_core, _history, _transfers, _time, _events) = (core, history, transfers, time, events);
+    internal OneTimeCodes(ICore core, TransferManager transfers, TimeProvider time, SessionEvents events) =>
+        (_core, _transfers, _time, _events) = (core, transfers, time, events);
 
     /// The code that waits for another device.
     public OneTimeShare? Share { get; private set; }
@@ -58,23 +56,14 @@ public sealed class OneTimeCodes
         Set(null);
     }
 
-    /// Enters a code from another device. Text arrives at once, and a file arrives as a transfer that needs no further answer.
+    /// Enters a code from another device. The content arrives as a transfer that needs no further answer.
     public async Task ClaimAsync(string input)
     {
         var code = OneTimeShare.NormalizeCode(input);
         if (code.Length != OneTimeShare.CodeLength) throw new SessionException($"A one-time code has {OneTimeShare.CodeLength} digits.");
         _transfers.RequireServer();
         var claim = await _core.CallAsync(new { op = "claim_one_time_transfer", code });
-        var sender = claim.Text("senderDeviceName") ?? "the sender";
-        if (claim.Text("text") is { Length: > 0 } text)
-        {
-            // Until the confirmation the same code returns the text again.
-            var entry = ClipEntry.Content([new(ClipFormat.Text, LineEnds.ToWindows(Encoding.UTF8.GetBytes(text)))], sender, _time.GetUtcNow());
-            await _history.KeepAsync(entry);
-            _events.Receive(entry);
-            await _core.CallAsync(new { op = "confirm_one_time_text", code });
-        }
-        else if (claim.Text("creatorDeviceId") is { } creator)
+        if (claim.Text("creatorDeviceId") is { } creator)
         {
             _transfers.Consent.CodeEntered(creator, _time.GetUtcNow());
             await _transfers.RefreshOffersAsync();

@@ -60,7 +60,7 @@ public sealed class RelaySession : IAsyncDisposable
         Settings = _vault.LoadJson<SessionSettings>(SettingsName) ?? new();
         History = new(new(_vault, pictures?.Languages), pictures, _time, Events);
         Transfers = new(core, _vault, History, () => ReceiveFolder, _time, Events);
-        Codes = new(core, History, Transfers, _time, Events);
+        Codes = new(core, Transfers, _time, Events);
         Known = new(core, Events);
         Traffic = new(core, Events);
         Events.ClipReceived += entry => _groupText.Received(PortableText(entry));

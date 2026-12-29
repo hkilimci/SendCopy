@@ -850,32 +850,12 @@ class SessionTest {
     }
 
     @Test
-    fun `Text is confirmed only after it is saved`() = test {
-        core.answer("claim_one_time_transfer", """{"text":"hello","senderDeviceName":"Mac"}""")
-        var savedAtConfirmation = -1
-        core.answer("confirm_one_time_text") {
-            savedAtConfirmation = folder["data/entries"].list()!!.size
-            json("null")
-        }
-        val session = connect()
-        session.codes.claim("123 456")
-        assertEquals(listOf(1, "hello", "Mac"), listOf(savedAtConfirmation, session.titles.single(), session.history.current.value.entries[0].origin))
-        assertFailsWith<SessionException> { session.codes.claim("12345") }
-
-        // A file in place of the folder makes every later write fail.
-        folder["data/entries"].deleteRecursively()
-        folder["data/entries"].writeText("")
-        core.answer("claim_one_time_transfer", """{"text":"lost?","senderDeviceName":"Mac"}""")
-        assertFailsWith<IOException> { session.codes.claim("123456") }
-        assertEquals(1, core.callsTo("confirm_one_time_text").size)
-    }
-
-    @Test
     fun `Entered code approves its file`() = test {
         receiveFiles()
         core.answer("claim_one_time_transfer", """{"creatorDeviceId":"laptop","senderDeviceName":"Laptop"}""")
         val session = connect()
-        session.codes.claim("123456")
+        assertFailsWith<SessionException> { session.codes.claim("12345") }
+        session.codes.claim("123 456")
         session.setAppVisible(false)
         assertEquals(setOf(BackgroundWork.OneTimeCode), session.need.value.work)
         listOffers(offer(1, "a.txt", "laptop", "one-time"), offer(2, "b.txt", "laptop", "one-time"))

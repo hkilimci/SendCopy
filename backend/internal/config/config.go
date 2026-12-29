@@ -129,7 +129,6 @@ type Limit struct {
 var HTTPLimits = map[string]Limit{
 	"groupInfo": {Window: 60 * time.Second, Max: 30},
 	"health":    {Window: 60 * time.Second, Max: 120},
-	"mcpApi":    {Window: 60 * time.Second, Max: 60},
 	// Only requests without the right token count.
 	"adminApi": {Window: 60 * time.Second, Max: 30},
 }
@@ -170,9 +169,6 @@ var SocketLimits = map[string]Limit{
 	"leaveGroup":                {Window: 60 * time.Second, Max: 3},
 	"removeDevice":              {Window: 60 * time.Second, Max: 3},
 	"removeDeviceStatus":        {Window: 60 * time.Second, Max: 20},
-	"generateApiKey":            {Window: 60 * time.Second, Max: 5},
-	"listApiKeys":               {Window: 60 * time.Second, Max: 30},
-	"deleteApiKey":              {Window: 60 * time.Second, Max: 10},
 	"createOneTimeFile":         {Window: 60 * time.Second, Max: 10},
 	"oneTimeStatus":             {Window: 60 * time.Second, Max: 60},
 	"addKnownDevice":            {Window: 60 * time.Second, Max: 10},
@@ -198,7 +194,6 @@ var SocketIPLimits = map[string]Limit{
 	"pairDevice":                {Window: 60 * time.Second, Max: 20},
 	"leaveGroup":                {Window: 60 * time.Second, Max: 20},
 	"removeDevice":              {Window: 60 * time.Second, Max: 20},
-	"generateApiKey":            {Window: 60 * time.Second, Max: 30},
 	"createOneTimeFile":         {Window: 60 * time.Second, Max: 60},
 	"v2Offer":                   {Window: 60 * time.Second, Max: 600},
 	"updateKnownDeviceSettings": {Window: 60 * time.Second, Max: 120},

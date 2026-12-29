@@ -493,7 +493,7 @@ class PresentationTest {
 
     @Test
     fun `Entered code needs six digits`() = test {
-        core.answer("claim_one_time_transfer", """{"senderDeviceName":"Mac","text":"hello"}""")
+        core.answer("claim_one_time_transfer", """{"senderDeviceName":"Mac","creatorDeviceId":"mac"}""")
         val model = connect()
         model.transfers.typeCode("123 45")
         delay(20)
@@ -501,7 +501,7 @@ class PresentationTest {
         model.transfers.typeCode("123 456")
         until("button") { model.transfers.canClaim.value }
         model.transfers.claim()
-        until("text") { model.titles == listOf("hello") && model.message == "Received text from Mac. It is ready to paste." }
+        until("code") { model.message == "Code accepted. Waiting for Mac…" }
         until("empty field") { model.transfers.codeInput.value.isEmpty() }
     }
 

@@ -327,11 +327,6 @@ async fn actor(
                                                 let _ = challenge.send(event.data["challenge"].as_str().map(str::to_owned));
                                             },
                                             "auth-success" | "pong" => (),
-                                            "clipboard-update" if event.data["requestReceipt"] == true => {
-                                                let receipt = json!(["mcp-clipboard-received", {"id": event.data["id"]}]);
-                                                events.push(event);
-                                                write(&mut socket, Message::Text(format!("42{receipt}").into())).await?;
-                                            },
                                             _ => events.push(event),
                                         },
                                         _ => (),
@@ -445,30 +440,6 @@ mod tests {
         assert!(encoded.starts_with("451-9["));
         assert!(encoded.contains("\"_placeholder\":true"));
     }
-    #[tokio::test]
-    async fn mcp_clipboard_receipt_confirms_queued_event() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let fake = tokio::spawn(async move {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut peer = tokio_tungstenite::accept_async(tcp).await.unwrap();
-            peer.send(Message::Text(
-                "0{\"sid\":\"test\",\"pingInterval\":5000,\"pingTimeout\":5000}".into()
-            )).await.unwrap();
-            let start = peer.next().await.unwrap().unwrap();
-            assert_eq!(start.into_text().unwrap().as_str(), "40");
-            peer.send(Message::Text("40{}".into())).await.unwrap();
-
-            peer.send(Message::Text(r#"42["clipboard-update",{"id":"c1","requestReceipt":true}]"#.into())).await.unwrap();
-            let reply = peer.next().await.unwrap().unwrap().into_text().unwrap();
-            assert_eq!(reply.as_str(), r#"42["mcp-clipboard-received",{"id":"c1"}]"#);
-        });
-        let events = Arc::new(EventQueue::default());
-        let _session = connect(&format!("http://{address}"), events.clone()).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(3), fake).await.unwrap().unwrap();
-        assert_eq!(events.pop().unwrap().data["id"], "c1");
-    }
-
     #[tokio::test]
     async fn lost_ack_cannot_resolve_a_later_request() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

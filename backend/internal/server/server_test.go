@@ -1,12 +1,10 @@
 package server
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -503,42 +501,6 @@ func TestOneTimeFileClaim(t *testing.T) {
 	}
 }
 
-// Text stored by the MCP server stays available to its claimant until the
-// claimant confirms it, so a lost reply does not lose the text.
-func TestOneTimeStoredTextNeedsReceipt(t *testing.T) {
-	env := newTestEnv(t)
-	b := env.connectDevice("device-tb", "Receiver", "ios")
-	c := env.connectDevice("device-tc", "Other", "ios")
-	defer b.close()
-	defer c.close()
-	text := "mcp secret"
-	created, err := env.db.CreateOneTimeClipboardTransfer("device-ta", &text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := map[string]any{"code": created.Code}
-	for range 2 {
-		if claim := b.emitAck("claim-one-time-transfer", req); claim["success"] != true || claim["text"] != text {
-			t.Fatalf("claim failed: %#v", claim)
-		}
-	}
-	if ack := c.emitAck("one-time-received", req); ack["success"] != false {
-		t.Fatalf("another device confirmed the text: %#v", ack)
-	}
-	for range 2 {
-		if ack := b.emitAck("one-time-received", req); ack["success"] != true {
-			t.Fatalf("receipt failed: %#v", ack)
-		}
-	}
-	stored, err := env.db.GetOneTimeTransfer(created.Code)
-	if err != nil || stored == nil || stored.Status != "COMPLETED" || stored.Content != nil {
-		t.Fatalf("text was not consumed: %#v %v", stored, err)
-	}
-	if claim := b.emitAck("claim-one-time-transfer", req); claim["success"] != false {
-		t.Fatalf("code was reusable: %#v", claim)
-	}
-}
-
 func TestOneTimeClaimWithoutGroupNeedsCreatorOnline(t *testing.T) {
 	env := newTestEnv(t)
 	a := env.connectDevice("device-xa", "Sender", "macos")
@@ -569,133 +531,6 @@ func TestCloseStopsBackground(t *testing.T) {
 		srv.Close()
 		srv.StartBackground()
 	})
-}
-
-func TestMCPRoutes(t *testing.T) {
-	env := newTestEnv(t)
-	a := env.connectDevice("device-mcp", "Laptop", "macos")
-	defer a.close()
-
-	codeAck := a.emitAck("generate-pairing-code", nil)
-	code, _ := codeAck["pairingCode"].(string)
-	pairAck := a.emitAck("pair-device", map[string]any{
-		"pairingCode": code,
-		"deviceInfo": map[string]any{
-			"deviceId":   a.deviceID,
-			"deviceName": a.name,
-			"platform":   a.platform,
-		},
-	})
-	if pairAck["success"] != true {
-		t.Fatalf("pair failed: %#v", pairAck)
-	}
-	keyAck := a.emitAck("generate-api-key", map[string]any{"name": "test-key"})
-	if keyAck["success"] != true {
-		t.Fatalf("api key failed: %#v", keyAck)
-	}
-	apiKey, _ := keyAck["apiKey"].(string)
-
-	// Unauthorized request fails.
-	resp, err := http.Get(env.url + "/api/mcp/devices")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 401 {
-		t.Fatalf("expected 401, got %d", resp.StatusCode)
-	}
-
-	doJSON := func(method, path string, body any) (int, map[string]any) {
-		var reader io.Reader
-		if body != nil {
-			encoded, _ := json.Marshal(body)
-			reader = bytes.NewReader(encoded)
-		}
-		req, err := http.NewRequest(method, env.url+path, reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var decoded map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&decoded)
-		return resp.StatusCode, decoded
-	}
-
-	status, devicesResp := doJSON(http.MethodGet, "/api/mcp/devices", nil)
-	if status != 200 || devicesResp["success"] != true {
-		t.Fatalf("devices failed: %d %#v", status, devicesResp)
-	}
-	list, _ := devicesResp["devices"].([]any)
-	if len(list) != 1 {
-		t.Fatalf("expected 1 device, got %#v", devicesResp)
-	}
-
-	// Simulate a persisted socket ID whose connection has already gone away.
-	if _, err := env.db.AddDevice(code, store.DeviceInfoInput{DeviceID: "stale", DeviceName: "Offline", Platform: "ios", SocketID: "gone"}); err != nil {
-		t.Fatal(err)
-	}
-	status, stale := doJSON(http.MethodPost, "/api/mcp/clipboard", map[string]any{"text": "private", "targetDeviceId": "stale"})
-	if status != http.StatusConflict || stale["success"] == true {
-		t.Fatalf("stale socket reported as online: %d %#v", status, stale)
-	}
-
-	aUpdates := a.on("clipboard-update")
-	for _, target := range []any{nil, "", "  ", false, 0, 42} {
-		status, _ := doJSON(http.MethodPost, "/api/mcp/clipboard", map[string]any{"text": "private", "targetDeviceId": target})
-		if status != http.StatusBadRequest {
-			t.Fatalf("invalid target %v returned %d", target, status)
-		}
-	}
-	go func() {
-		select {
-		case msg := <-aUpdates:
-			a.writeMu.Lock()
-			defer a.writeMu.Unlock()
-			data, _ := json.Marshal([]any{"mcp-clipboard-received", map[string]any{"id": msg["id"]}})
-			if err := a.conn.WriteMessage(websocket.TextMessage, append([]byte("42"), data...)); err != nil {
-				t.Error(err)
-			}
-		case <-time.After(3 * time.Second):
-		}
-	}()
-	observed := a.on("clipboard-update")
-	status, clipResp := doJSON(http.MethodPost, "/api/mcp/clipboard", map[string]any{"text": "from mcp"})
-	if status != 200 || clipResp["success"] != true || clipResp["sentTo"] != "group" || clipResp["deliveredCount"] != float64(1) || clipResp["queuedCount"] != float64(1) {
-		t.Fatalf("mcp clipboard failed: %d %#v", status, clipResp)
-	}
-	update := waitChan(t, observed, "mcp clipboard-update")
-	if update["text"] != "from mcp" {
-		t.Fatalf("unexpected mcp update: %#v", update)
-	}
-	from, _ := update["from"].(map[string]any)
-	if from["deviceName"] != "Laptop" || from["platform"] != "macos" {
-		t.Fatalf("unexpected from: %#v", from)
-	}
-
-	status, unconfirmed := doJSON(http.MethodPost, "/api/mcp/clipboard", map[string]any{"text": "legacy", "targetDeviceId": a.deviceID})
-	if status != http.StatusAccepted || unconfirmed["queuedCount"] != float64(1) || unconfirmed["deliveredCount"] != float64(0) {
-		t.Fatalf("unexpected unconfirmed delivery: %d %#v", status, unconfirmed)
-	}
-	env.server.mu.Lock()
-	pending := len(env.server.mcpReceipts)
-	env.server.mu.Unlock()
-	if pending != 0 {
-		t.Fatalf("leaked %d receipts", pending)
-	}
-
-	status, oneTimeResp := doJSON(http.MethodPost, "/api/mcp/one-time/clipboard", map[string]any{"text": "mcp secret"})
-	if status != 200 || oneTimeResp["success"] != true {
-		t.Fatalf("mcp one-time failed: %d %#v", status, oneTimeResp)
-	}
-	if validity, _ := oneTimeResp["validitySeconds"].(float64); validity != 60 {
-		t.Fatalf("unexpected validity: %#v", oneTimeResp)
-	}
 }
 
 func TestOneTimeFileClaimNeedsLiveCreatorSocket(t *testing.T) {

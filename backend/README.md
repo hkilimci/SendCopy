@@ -1,8 +1,8 @@
 # SendCopy Backend
 
 Go relay server for SendCopy. It speaks the Socket.IO v4 protocol to the
-Rust core and native clients and exposes the HTTP/MCP API. Device metadata, groups, known
-devices, one-time transfers, and API keys are stored in SQLite.
+Rust core and native clients and exposes an HTTP API. Device metadata, groups, known
+devices, and one-time transfers are stored in SQLite.
 
 ## Requirements
 
@@ -47,14 +47,13 @@ go test ./...
 
 The test suite covers migrations against a legacy SQLite schema, one-time
 claim lockouts, crypto auth/pairing/clipboard/file/known-device flows over a
-real Socket.IO connection, the HTTP/MCP routes, and the MCP stdio tools.
+real Socket.IO connection, and the HTTP routes.
 
 ## Project Structure
 
 ```
 backend/
 ├── main.go                    # Server entrypoint (HTTP + Socket.IO + cleanup jobs)
-├── cmd/mcp-server/            # Standalone MCP stdio server
 └── internal/
     ├── config/                # Constants and rate-limit configuration
     ├── crypto/                # Ed25519 challenge/signature/fingerprint helpers
@@ -72,15 +71,9 @@ All endpoints return JSON. Rate limits are per client IP (fixed 60 s window).
 | --- | --- | --- | --- |
 | `GET /health` | — | 120/min | `{status: "ok", timestamp}` |
 | `GET /group/:code` | — | 30/min | `{valid: true}` or `404 {error}` |
-| `GET /api/mcp/devices` | `Bearer <api-key>` | 60/min | `{success, devices:[{deviceId, deviceName, platform, isConnected}]}` |
-| `POST /api/mcp/clipboard` | `Bearer <api-key>` | 60/min | Omit `targetDeviceId` to broadcast `{text}`. Explicit targets must be nonblank strings. Returns `{success, id, sentTo, queuedCount, deliveredCount, targetDeviceId?}`. HTTP 200 when all queued recipients confirm, 202 if any remain unconfirmed after 2s. |
-| `POST /api/mcp/one-time/clipboard` | `Bearer <api-key>` | 60/min | Body `{text}`; stores one-time clipboard, returns `{success, code, expiresAt, validitySeconds}` |
 
 | `GET /api/admin/stats` | `Bearer <admin-token>` | wrong tokens: 30/min | Groups, devices, open transfers, and sums of the transfers. `since` (Unix milliseconds) and `group` (ID) limit the transfers. `shift` (0 to 59) is for time zones whose hours start at another minute than those of UTC |
 | `GET /api/admin/transfers` | `Bearer <admin-token>` | wrong tokens: 30/min | `{transfers, more}`, newest first, at most 200. Filters: `since`, `before` (ID, for the next page), `group`, `device`, `kind`, `route`, `transport`, `outcome`, `limit` |
-
-MCP clipboard errors: `400` missing text, `404` target device not found,
-`409` target offline / no online devices in group.
 
 ## Socket.IO Events
 
@@ -100,7 +93,7 @@ Payloads are JSON objects; request events acknowledge with
 4. Heartbeat: `ping` → server emits `pong`.
 
 Authenticated sockets are required for pairing, clipboard, one-time, known
-device, API key, and file events unless noted otherwise.
+device, and file events unless noted otherwise.
 
 ### Pairing Events
 
@@ -131,7 +124,6 @@ publicKey, fingerprint, isConnected, incomingTransferAction}]`.
 | Event | Payload | Behavior |
 | --- | --- | --- |
 | `sync-clipboard` | `{id, text, timestamp, targetDeviceId?, knownDeviceTransfer?}` | Group broadcast/targeted relay via `clipboard-update`; known-device routing by `targetDeviceId` respects receiver action (`allow` immediate, `ask` creates approval, `deny`/`oneTimeCode` rejected with `requiresOneTimeCode`) |
-| `mcp-clipboard-received` | `{id}` | Send after queuing a `clipboard-update` with `requestReceipt: true`. Only confirmed client queue receipts count toward `deliveredCount`. Older clients can receive without confirming. |
 | `clipboard-accept` | `{clipboardTransferId}` | Receiver only; emits `clipboard-update` to receiver and `clipboard-accepted` to sender |
 | `clipboard-reject` | `{clipboardTransferId}` | Receiver only; emits `clipboard-rejected {reason: "declined"}` to sender |
 | `delete-clipboard-item` | `{id}` | Broadcasts `clipboard-item-deleted {id}` to group except sender |
@@ -145,8 +137,7 @@ Disconnecting the receiver emits `clipboard-rejected {reason: "unavailable"}`.
 | Event | Payload | Behavior |
 | --- | --- | --- |
 | `create-one-time-file` | `{fileName, fileSize, mimeType?}` | Validates file params; ack `{success, code, fileName, fileSize, expiresAt, validitySeconds}` |
-| `claim-one-time-transfer` | `{code}` | Claims the code and keeps it for 10 min; repeating the claim is safe. Ack has `transferType`, `creatorDeviceId`, `senderDeviceName`, file details, and `text` for text stored through MCP. For files the creator gets `one-time-file-ready-to-send {code, fileName, fileSize, receiverDeviceId, receiverDeviceName}` |
-| `one-time-received` | `{code}` | Receiver, after saving stored text; the relay then deletes it |
+| `claim-one-time-transfer` | `{code}` | Claims the code and keeps it for 10 min; repeating the claim is safe. Ack has `transferType`, `creatorDeviceId`, `senderDeviceName`, and file details. The creator gets `one-time-file-ready-to-send {code, fileName, fileSize, receiverDeviceId, receiverDeviceName}` |
 | `one-time-status` | `{code}` | Either participant; includes `receiverDeviceId` and `receiverDeviceName` once claimed |
 
 Claim lockout: 5 failed claims lock the code for 5 minutes; claim attempts are
@@ -172,25 +163,15 @@ again. Inside a group these settings have no effect.
 | `delete-known-device` | `{knownDeviceId}` | Deletes entry and notifies remote device with `remoteAction: null` |
 | `check-known-device` | `{targetDeviceId}` | Ack `{success, isKnown, knownDevice}` |
 
-### API Key Events (MCP)
-
-| Event | Payload | Behavior |
-| --- | --- | --- |
-| `generate-api-key` | `{name?}` | Replaces any existing key for the device; ack `{success, apiKey, name}` |
-| `has-api-key` | none | Ack `{success, hasApiKey}` |
-| `revoke-api-key` | none | Deletes all keys for the device; ack `{success}` |
-
-API keys are stored as `sha256:<hex>` and returned only once when generated.
-
 ### File Transfer Events
 
 File transfer uses only the `transfer-v2-*` event namespace. See [V2 protocol specification](../docs/transfer-protocol.md) for states, routes, expiry, refusal codes and LAN.
 
 ### Limits
 
-Device limits default to the `free` plan: 5 devices per group, 50 known
-devices, and one API key per device. Per-socket and per-IP fixed-window limits
-cover pairing, auth, claims, API keys, clipboard, and file events. Empty groups
+Device limits default to the `free` plan: 5 devices per group and 50
+known devices. Per-socket and per-IP fixed-window limits
+cover pairing, auth, claims, clipboard, and file events. Empty groups
 are purged daily at 23:59 local time and expired one-time codes are cleaned up
 every 30 seconds.
 
@@ -218,23 +199,6 @@ it logs nothing, and the admin API answers `404`.
   quotas, also without the token.
 - The log tells who sends to whom. Tell the users of your relay about it before
   you turn it on.
-
-## MCP Stdio Server
-
-Build the standalone MCP server:
-
-```bash
-cd backend
-go build -o bin/sendcopy-mcp ./cmd/mcp-server
-```
-
-See `../mcp-example.json` for a sample client configuration. It requires
-`SENDCOPY_API_KEY` and reads `SENDCOPY_SERVER_URL` (default
-`http://localhost:3000`). Tools:
-
-- `list_devices` — list group devices with online/offline status
-- `send_clipboard` — send `text` to all devices or `target_device_id`
-- `create_one_time_clipboard` — create a 6-digit one-time code with `text`
 
 ## Deployment
 

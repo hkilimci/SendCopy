@@ -4,7 +4,7 @@
 Draft. It describes the code of December 2026: the Go relay, the Rust core and the native apps. The owner has not reviewed this file. Entries marked `(assumed)` come from the code and the documentation, not from a statement of the owner.
 
 ## System
-SendCopy shares clipboard content and files between devices. It has a Go relay (`backend/`) with Socket.IO v4, HTTP routes and SQLite, one Rust core (`rust-core/`) that speaks the whole protocol, and native apps for macOS, Windows, Android and iOS (`native/`) that use the core through a C ABI. A device proves its identity with an Ed25519 key. Devices send to each other inside a group, as known devices, or with a one-time code. Files go directly over the local network when both devices reach each other, and otherwise through the relay. Two more programs use HTTP: the local MCP server (`backend/cmd/mcp-server/`) with an API key of one device, and the Monitor (`native/monitor/`) with the admin token of the operator. `landing/` is a static page. Tests, generated files and build outputs do not ship.
+SendCopy shares clipboard content and files between devices. It has a Go relay (`backend/`) with Socket.IO v4, HTTP routes and SQLite, one Rust core (`rust-core/`) that speaks the whole protocol, and native apps for macOS, Windows, Android and iOS (`native/`) that use the core through a C ABI. A device proves its identity with an Ed25519 key. Devices send to each other inside a group, as known devices, or with a one-time code. Files go directly over the local network when both devices reach each other, and otherwise through the relay. The local MCP server (`native/mcp/`) lets AI agents send through the Mac app. One more program uses HTTP: the Monitor (`native/monitor/`) with the admin token of the operator. `landing/` is a static page. Tests, generated files and build outputs do not ship.
 
 ## Deployment facts
 - The relay is reachable for untrusted clients over the network. `HOST` defaults to `0.0.0.0`.
@@ -16,20 +16,18 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
 - The apps start with the relay of SendCopy, and the user can choose another one.
 
 ## Principals
-- P1 Anonymous network client: reaches `/health`, `/group/{code}`, `/api/mcp/*`, `/api/admin/*`, and the Socket.IO handshake up to `auth-response`. Controls: path, headers, query, body, event payloads. Trusted for: nothing.
+- P1 Anonymous network client: reaches `/health`, `/group/{code}`, `/api/admin/*`, and the Socket.IO handshake up to `auth-response`. Controls: path, headers, query, body, event payloads. Trusted for: nothing.
 - P2 Authenticated device without a group: has proved that it owns an Ed25519 key. Controls: `deviceId`, public key, name, platform, pairing codes, one-time codes, known-device entries of its own. Trusted for: its own identity only.
-- P3 Group member: a device that a member accepted, or that joined while the group was open. Controls: clipboard and file offers to its group, answers to join requests, removal of members, its API key. Trusted for: sending to its group without a question.
+- P3 Group member: a device that a member accepted, or that joined while the group was open. Controls: clipboard and file offers to its group, answers to join requests, removal of members. Trusted for: sending to its group without a question.
 - P4 Device outside the group that a user knows: a known device, or a device that entered or created a one-time code. Controls: offers on the routes `known` and `one-time`. Trusted for: what the receiver allows in its own entry, or the one transfer of the code.
-- P5 API key holder: has the bearer key of one device in one group. Controls: text, target device. Trusted for: the MCP routes in that group.
 - P6 Host in the same local network: reaches the port that a sender opens for a direct transfer, and can answer on an address that a receiver tries. Trusted for: nothing.
-- P7 Local MCP client: runs `sendcopy-mcp` and controls its JSON-RPC input and environment. Trusted for: the API key that it was given.
+- P7 Local MCP client: an AI agent that runs `sendcopy-mcp` and controls its JSON-RPC input. Text that the agent reads elsewhere can steer it. Trusted for: text to the devices of the user's group, and files from the folders that the user named, while the user allows agents in the Mac app. Not trusted for: other files, the words of the group, the clipboard and its history.
 - P8 Operator: deploys the relay, controls its environment and disk, and holds the admin token. Trusted for: the relay and what passes through it.
 - P9 Other app on the user's device: puts content on the clipboard, shares files to SendCopy, or starts it with a file. Trusted for: nothing, but an app with the full rights of the user is out of scope.
 
 ## Assets
 - A1 Private seeds and device identities.
 - A2 Clipboard content and files on their way, and the saved history on each device.
-- A3 API keys: write access to a group as a device.
 - A4 One-time codes and the content behind them.
 - A5 Pairing codes: they let a device ask to join, and join while a group is open.
 - A6 Availability of the relay, its disk and its paid traffic.
@@ -38,7 +36,7 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
 - A9 Files and settings of the device that receives.
 
 ## Wanted
-- W1 Access to clipboard content, files, known-device entries, API keys or codes of another group or device. Where: S1, S2, S3. Why: the isolation of groups is the core boundary. (assumed)
+- W1 Access to clipboard content, files, known-device entries or codes of another group or device. Where: S1, S2, S3. Why: the isolation of groups is the core boundary. (assumed)
 - W2 Use of a foreign `deviceId`, a skipped or replayed challenge, or rights that remain after a device was removed. Where: S1, S3. Why: all authorization depends on the identity. (assumed)
 - W3 Joining a group without the code, or without the approval that the group requires. Where: S1, S3. (assumed)
 - W4 Guessing or taking over a one-time code beyond its limits. Where: S1, S3. Why: the code is the only secret between two strangers. (assumed)
@@ -46,7 +44,7 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
 - W6 A received file that leaves its folder, replaces another file, hides its real type, or runs code. Where: S4, S6. (assumed)
 - W7 Reading or changing a direct transfer, or reaching other files of the sender, from the local network. Where: S5. (assumed)
 - W8 Use of a shared relay that costs others: memory, disk, traffic, locks, or pushing out their data. Where: S1, S2, S3. (assumed)
-- W9 An API key or admin token that works after its end, reaches more than it should, or goes to another server. Where: S2, S7, S8. (assumed)
+- W9 An admin token that works after its end, reaches more than it should, or goes to another server. Where: S2, S7, S8. (assumed)
 - W10 Another app that makes SendCopy send its own secrets or private files. Where: S6. (assumed)
 
 ## Not wanted
@@ -78,25 +76,23 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
   - I10 Names, platforms, fingerprints and tags that the relay stores have a limit. Enforced: `validDeviceInfo`, `validKnownDevice`.
 - sinks: SQLite writes, events to other devices, chunks in memory, log lines with device names and device IDs.
 
-### S2 HTTP, MCP and admin API of the relay
-- paths: `backend/internal/server/routes.go`, `backend/internal/server/apikey.go`, `backend/internal/server/admin.go`, `backend/internal/server/quota.go`
-- reached by: P1, P5, P8
-- input: method, path, query, `Authorization` header, JSON body, forwarding headers.
+### S2 HTTP and admin API of the relay
+- paths: `backend/internal/server/routes.go`, `backend/internal/server/admin.go`, `backend/internal/server/quota.go`
+- reached by: P1, P8
+- input: method, path, query, `Authorization` header, forwarding headers.
 - invariants:
-  - I1 `/api/mcp/*` needs an API key whose device is still in its group. Enforced: `authenticateAPIKey`.
-  - I2 API keys have 32 random bytes and are stored only as SHA-256. A device has one key at a time, and the key ends with its membership. Enforced: `store.CreateApiKey`, `hashAPIKey`, `store.RemoveDeviceByDeviceID`, `store.RemoveDeviceFromOtherGroups`.
-  - I3 `/api/admin/*` needs `ADMIN_TOKEN` with at least 32 characters, compared in constant time, and only reads. It never returns pairing codes, one-time codes, file names, texts or transfer IDs. Without the token it does not exist and the relay logs no transfers. Enforced: `requireAdmin`, `adminTokenFromEnv`, `store.EnableTransferLog`.
-  - I4 Bodies have at most 100 KiB. Routes are limited per IP address. For the admin API only wrong tokens count, so nobody can lock out the operator. `/group/{code}` only says whether a code exists. Enforced: `readJSONBody`, `withHTTPRateLimit`, `config.HTTPLimits`.
-  - I5 A file uses the relay only if its whole rest fits the monthly quota, when the operator sets one. Enforced: `v2Admit`, `quotaFromEnv`.
+  - I1 `/api/admin/*` needs `ADMIN_TOKEN` with at least 32 characters, compared in constant time, and only reads. It never returns pairing codes, one-time codes, file names, texts or transfer IDs. Without the token it does not exist and the relay logs no transfers. Enforced: `requireAdmin`, `adminTokenFromEnv`, `store.EnableTransferLog`.
+  - I2 Routes are limited per IP address. For the admin API only wrong tokens count, so nobody can lock out the operator. `/group/{code}` only says whether a code exists. Enforced: `withHTTPRateLimit`, `config.HTTPLimits`.
+  - I3 A file uses the relay only if its whole rest fits the monthly quota, when the operator sets one. Enforced: `v2Admit`, `quotaFromEnv`.
 - sinks: SQLite reads and writes, events to devices of the group, log lines.
 
 ### S3 Storage of the relay
 - paths: `backend/internal/store/**`, `backend/main.go`
-- reached by: P1, P2, P3, P4, P5, P8
+- reached by: P1, P2, P3, P4, P8
 - input: records from the handlers, environment, `.env`, the SQLite file.
 - invariants:
   - I1 Values are always bound parameters. Only fixed names of tables and columns are put into statements. Enforced: `backend/internal/store/**`.
-  - I2 The relay never stores file content. It stores texts only for one-time codes that the MCP API created, and deletes them after the receipt, or a few minutes after the expiry. Enforced: `store.CreateOneTimeClipboardTransfer`, `store.CompleteOneTimeText`, `store.CleanupExpiredOneTimeTransfers`.
+  - I2 The relay never stores texts or the content of files. Enforced: `clipboard.go`, `transfer_v2.go` in `backend/internal/server`.
   - I3 Records of file transfers, which contain file names, are deleted one hour after the end. Enforced: `config.TransferReceiptRetention`, `store.SweepResumableTransfers`.
   - I4 The transfer log exists only with an admin token, keeps rows for at most 365 days and at most 200,000 rows, and a flood of one sender does not push out the rows of others. Enforced: `logTransferLocked`, `store.CleanupTransferLog`.
   - I5 The process log has no texts, file names or one-time codes, and pairing codes only as a tag that is different after each start. Each entry is one line, so a name cannot look like another entry. Enforced: `redact.Code`, `redact.OneLine`.
@@ -145,12 +141,18 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
 - sinks: system clipboard, chosen receive folder, notifications, simulated paste on macOS and Windows, the installed app (I10).
 
 ### S7 Local MCP server
-- paths: `backend/cmd/mcp-server/**`
+- paths: `native/mcp/**`, `native/macos/Sources/Agents*.swift`
 - reached by: P7
-- input: JSON-RPC on stdin, `SENDCOPY_API_KEY`, `SENDCOPY_SERVER_URL`.
+- input: JSON-RPC on stdin; lines of JSON on the socket of the Mac app.
 - invariants:
-  - I1 Requests carry the key only to the configured server, and redirects to another host are refused. Enforced: `httpClient.CheckRedirect`, `apiRequest`.
-- sinks: HTTP requests to the relay, replies on stdout.
+  - I1 The app answers agents only while the user allows it; it is off at first. Enforced: `AppModel.serveAgents`, `AppModel.answer(agent:)`.
+  - I2 Only processes of the same user of the Mac can ask. Enforced: `AgentServer.start` (rights of the socket), `AgentServer.serve` (`getpeereid`).
+  - I3 A file leaves the Mac for an agent only from a folder that the user named, by its real path, so a link does not lead out of it. The app checks it, not the program of the agent. Enforced: `AgentFiles.allowed`.
+  - I4 No question returns clipboard content, history or the words of the group. Enforced: `AppModel.answer(agent:)`.
+  - I5 A device name that fits several devices or none is refused, never guessed. Enforced: `tools::online`.
+  - I6 The settings of Claude keep everything else in them, and stay as they are when they cannot be read. Enforced: `ClaudeDesktop.change`.
+- sinks: transfers and texts of the Mac app, the settings file of Claude Desktop, replies on stdout.
+- accepted: another program of the same user can also ask the app. It could read the user's files itself, but this way it can also reach the devices of the group.
 
 ### S8 Monitor
 - paths: `native/monitor/**`
@@ -163,6 +165,5 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
 
 ## Global invariants
 - G1 No handler of the relay trusts a group, sender or role that a client names. They come from the authenticated socket and the database. Enforced: `backend/internal/server/**`.
-- G2 An API key never works for a group that its device has left. Enforced: `authenticateAPIKey`.
 - G3 Removing a device, deleting a known-device entry or a stricter rule ends the open transfers that depended on it. Enforced: `store.SweepResumableTransfers`, `sweepV2`.
 - G4 Secrets are never in the repository. Git ignores `.env` and databases, and signing keys come from the environment. Enforced: `.gitignore`, `native/android/app/build.gradle.kts`.

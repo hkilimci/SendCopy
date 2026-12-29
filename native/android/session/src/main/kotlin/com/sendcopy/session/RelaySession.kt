@@ -140,7 +140,7 @@ class RelaySession private constructor(
     val history = HistoryLibrary(stored.store, stored.history, files, clock, io, background)
     private val received = ReceivedClips(settingsState, groupText)
     val transfers = TransferManager(core, stored.vault, history, files, clock, io, background, received, stored.jobs, stored.recent)
-    val codes = OneTimeCodes(core, history, transfers, clock, background, received)
+    val codes = OneTimeCodes(core, transfers, clock, background)
     val known = KnownDevices(core, background) { devices ->
         val hasSenders = devices.any { it.rule != DeviceRule.OneTimeCode }
         if (hasSenders != settingsState.value.hasKnownSenders) applySettings { it.copy(hasKnownSenders = hasSenders) }

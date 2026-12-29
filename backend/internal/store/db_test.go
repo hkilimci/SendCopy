@@ -94,8 +94,8 @@ func TestMigrationsFromLegacySchema(t *testing.T) {
 	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 7 {
-		t.Fatalf("expected user_version 7, got %d", version)
+	if version != 8 {
+		t.Fatalf("expected user_version 8, got %d", version)
 	}
 	columns, err := db.tableColumns("one_time_transfer_codes")
 	if err != nil {
@@ -129,24 +129,13 @@ func TestMigrationsFromLegacySchema(t *testing.T) {
 		t.Fatalf("insert oneTimeCode known device: %v", err)
 	}
 
-	// Legacy API key was hashed in place and still validates with its raw value.
-	ctx, err := db.ValidateApiKey("legacy-key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ctx == nil || ctx.DeviceID != "device-1" || ctx.PairingCode != "a-b-c-d" {
-		t.Fatalf("unexpected legacy api context: %#v", ctx)
-	}
-	var storedKey string
-	if err := db.db.QueryRow("SELECT key FROM api_keys LIMIT 1").Scan(&storedKey); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(storedKey, "sha256:") {
-		t.Fatalf("legacy key not hashed: %q", storedKey)
+	// Nothing uses API keys any more.
+	if columns, err := db.tableColumns("api_keys"); err != nil || len(columns) != 0 {
+		t.Fatalf("the API keys are still there: %v %v", columns, err)
 	}
 }
 
-func TestOneTimeClaimLockoutAndCompletion(t *testing.T) {
+func TestOneTimeClaimLockout(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -169,10 +158,9 @@ func TestOneTimeClaimLockoutAndCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	content := "pre-stored"
 	// Same-group claim is rejected.
 	sameGroupCode := "same-group"
-	if createdSame, err := db.CreateOneTimeClipboardTransfer("dev-a", &content); err != nil {
+	if createdSame, err := db.CreateOneTimeFileTransfer("dev-a", "a.txt", 1, nil); err != nil {
 		t.Fatal(err)
 	} else {
 		sameGroupCode = createdSame.Code
@@ -185,7 +173,7 @@ func TestOneTimeClaimLockoutAndCompletion(t *testing.T) {
 		}
 	}
 
-	created, err := db.CreateOneTimeClipboardTransfer("dev-a", &content)
+	created, err := db.CreateOneTimeFileTransfer("dev-a", "a.txt", 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +197,8 @@ func TestOneTimeClaimLockoutAndCompletion(t *testing.T) {
 		t.Fatalf("expected locked result, got %#v", last)
 	}
 
-	// New code in different group claims and completes successfully.
-	created2, err := db.CreateOneTimeClipboardTransfer("dev-a", &content)
+	// A device of another group claims a new code, also twice.
+	created2, err := db.CreateOneTimeFileTransfer("dev-a", "a.txt", 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,18 +209,12 @@ func TestOneTimeClaimLockoutAndCompletion(t *testing.T) {
 	if !claimed.Success || claimed.Transfer.Status != "CLAIMED" || claimed.Transfer.ClaimedByDeviceID == nil || *claimed.Transfer.ClaimedByDeviceID != "dev-b" {
 		t.Fatalf("unexpected claim: %#v", claimed)
 	}
-	if ok, err := db.CompleteOneTimeText(created2.Code, "dev-a"); err != nil || ok {
-		t.Fatalf("completion with wrong claimer should fail: %v", err)
-	}
-	if ok, err := db.CompleteOneTimeText(created2.Code, "dev-b"); err != nil || !ok {
-		t.Fatalf("completion should succeed: %v", err)
-	}
 	again, err := db.ClaimOneTimeTransfer(created2.Code, "dev-b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Success || !strings.Contains(again.Error, "already completed") {
-		t.Fatalf("expected already completed, got %#v", again)
+	if !again.Success {
+		t.Fatalf("a repeated claim should succeed: %#v", again)
 	}
 
 	// Expired rows are cleaned up.
@@ -255,7 +237,7 @@ func TestOneTimeClaimLockoutAndCompletion(t *testing.T) {
 	}
 }
 
-func TestKnownDeviceAndAPIKeyCRUD(t *testing.T) {
+func TestKnownDeviceCRUD(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -303,28 +285,6 @@ func TestKnownDeviceAndAPIKeyCRUD(t *testing.T) {
 	deleted, err := db.DeleteKnownDevice("dev-a", "dev-b")
 	if err != nil || !deleted {
 		t.Fatalf("delete known failed: %v %v", deleted, err)
-	}
-
-	createdKey, err := db.CreateApiKey("dev-a", "group-one", "key-name")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(createdKey.Key) != 64 {
-		t.Fatalf("expected 64 hex key, got %d", len(createdKey.Key))
-	}
-	keys, err := db.GetApiKeysByDevice("dev-a")
-	if err != nil || len(keys) != 1 {
-		t.Fatalf("unexpected keys: %#v err=%v", keys, err)
-	}
-	ctx, err := db.ValidateApiKey(createdKey.Key)
-	if err != nil || ctx == nil || ctx.Name != "key-name" {
-		t.Fatalf("validate failed: %#v err=%v", ctx, err)
-	}
-	if ok, err := db.DeleteApiKey(keys[0].ID, "dev-a"); err != nil || !ok {
-		t.Fatalf("delete key failed: %v %v", ok, err)
-	}
-	if ctx, err := db.ValidateApiKey(createdKey.Key); err != nil || ctx != nil {
-		t.Fatalf("key should be invalid after delete: %#v err=%v", ctx, err)
 	}
 }
 

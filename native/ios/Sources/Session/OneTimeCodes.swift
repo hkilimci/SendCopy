@@ -14,22 +14,18 @@ public final class OneTimeCodes {
     public private(set) var share: OneTimeShare?
 
     @ObservationIgnored private let core: any Core
-    @ObservationIgnored private let history: HistoryLibrary
     @ObservationIgnored private let transfers: TransferManager
     @ObservationIgnored private let clock: any Clock
     @ObservationIgnored private let background: Background
-    @ObservationIgnored private let received: ReceivedClips
     @ObservationIgnored private var nextCheck = Date.distantPast
     @ObservationIgnored private var isChecking = false
     @ObservationIgnored private var isCreating = false
 
-    init(core: any Core, history: HistoryLibrary, transfers: TransferManager, clock: any Clock, background: Background, received: ReceivedClips) {
+    init(core: any Core, transfers: TransferManager, clock: any Clock, background: Background) {
         self.core = core
-        self.history = history
         self.transfers = transfers
         self.clock = clock
         self.background = background
-        self.received = received
     }
 
     /// Creates a code. It carries one file or one clipboard item.
@@ -62,7 +58,7 @@ public final class OneTimeCodes {
         transfers.removeWorkFolder(share.path)
     }
 
-    /// Enters a code from another device. Text arrives at once, and a file arrives as a transfer that needs no further answer.
+    /// Enters a code from another device. The content arrives as a transfer that needs no further answer.
     public func claim(_ input: String) async throws {
         try await background.complete { [self] in
             let code = OneTimeShare.normalizeCode(input)
@@ -70,14 +66,7 @@ public final class OneTimeCodes {
             _ = try transfers.requireServer()
             let claim = try await core.call(.request("claim_one_time_transfer", ["code": .string(code)]))
             let sender = claim["senderDeviceName"].text ?? "the sender"
-            if let text = claim["text"].text, !text.isEmpty {
-                // Until the confirmation the same code returns the text again.
-                let entry = ClipEntry(text: text, origin: sender, now: clock.now)
-                try await history.keep(entry)
-                received.accept(entry)
-                try await core.call(.request("confirm_one_time_text", ["code": .string(code)]))
-                background.notify("Received text from \(sender). \(received.hint)")
-            } else if let creator = claim["creatorDeviceId"].text {
+            if let creator = claim["creatorDeviceId"].text {
                 transfers.consent.codeEntered(senderId: creator, now: clock.now)
                 background.notify("Code accepted. Waiting for \(sender)…")
                 await transfers.refreshOffers()

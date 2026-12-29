@@ -159,8 +159,7 @@ func (s *Server) registerOneTimeHandlers(sock *socket.Socket, sid string) {
 			ackFail(ack, "storage", "Failed to claim transfer")
 			return
 		}
-		// A file is sent by its creator, who must be online. Stored text is
-		// delivered by the relay itself.
+		// The creator sends the content, so it must be online.
 		var creator *store.DeviceRecord
 		var creatorSocket *socket.Socket
 		if pending != nil {
@@ -173,7 +172,7 @@ func (s *Server) registerOneTimeHandlers(sock *socket.Socket, sid string) {
 			if creator != nil && creator.SocketID != nil && *creator.SocketID != "" {
 				creatorSocket = s.socketByID(*creator.SocketID)
 			}
-			if pending.TransferType == "FILE" && creatorSocket == nil {
+			if creatorSocket == nil {
 				ackFail(ack, "sender_offline", "Sender is offline. Ask them to open SendCopy and try again.")
 				return
 			}
@@ -207,13 +206,6 @@ func (s *Server) registerOneTimeHandlers(sock *socket.Socket, sid string) {
 				reply["creatorDevicePlatform"] = creator.Platform
 			}
 		}
-		if transfer.TransferType == "CLIPBOARD" {
-			// The code stays claimable by this device until it confirms the
-			// text with one-time-received.
-			reply["text"] = nullableStringValue(transfer.Content)
-			ackResponse(ack, reply)
-			return
-		}
 		ackResponse(ack, reply)
 		creatorSocket.Emit("one-time-file-ready-to-send", map[string]any{
 			"code":               code,
@@ -222,32 +214,6 @@ func (s *Server) registerOneTimeHandlers(sock *socket.Socket, sid string) {
 			"receiverDeviceId":   claimer.DeviceID,
 			"receiverDeviceName": claimer.DeviceName,
 		})
-	})
-
-	// Receipt for stored text. Files are confirmed by the transfer itself.
-	s.onEvent(sock, "one-time-received", func(args []any) {
-		payload, ack := splitArgs(args)
-		rateCheck := s.rate.CheckSocketRateLimit(sid, "oneTimeStatus")
-		if !rateCheck.Allowed {
-			ackRateLimited(ack, rateCheck)
-			return
-		}
-		if !s.isAuthenticated(sid) {
-			ackFail(ack, "unauthenticated", "Authentication required")
-			return
-		}
-		device := s.getAuthenticatedDevice(sid)
-		code, _ := getString(payload, "code")
-		done, err := s.store.CompleteOneTimeText(code, device.DeviceID)
-		if err != nil {
-			ackFail(ack, "storage", "Failed to confirm transfer")
-			return
-		}
-		if !done {
-			ackFail(ack, "unavailable", "Transfer not found or expired")
-			return
-		}
-		ackSuccess(ack)
 	})
 
 	// Either participant can read the claim state again, so a lost event or

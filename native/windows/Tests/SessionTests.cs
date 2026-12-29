@@ -788,35 +788,13 @@ public class SessionTests : IDisposable
     });
 
     [Fact]
-    public Task Text_is_confirmed_only_after_it_is_saved() => Run(async () =>
-    {
-        _core.Answer("claim_one_time_transfer", new { text = "hello", senderDeviceName = "Phone" });
-        var savedAtConfirmation = -1;
-        _core.Answers["confirm_one_time_text"] = _ =>
-        {
-            savedAtConfirmation = Directory.GetFiles(_folder[Path.Combine("data", "entries")]).Length;
-            return Task.FromResult<object?>(null);
-        };
-        var session = await Connect();
-        await session.Codes.ClaimAsync("123 456");
-        Assert.Equal((1, "hello", "Phone"), (savedAtConfirmation, session.History.Current.Entries[0].Title, session.History.Current.Entries[0].Origin));
-        await Assert.ThrowsAsync<SessionException>(() => session.Codes.ClaimAsync("12345"));
-
-        // A file in place of the folder makes every later write fail.
-        Directory.Delete(_folder[Path.Combine("data", "entries")], recursive: true);
-        File.WriteAllText(_folder[Path.Combine("data", "entries")], "");
-        _core.Answer("claim_one_time_transfer", new { text = "lost?", senderDeviceName = "Phone" });
-        await Assert.ThrowsAnyAsync<IOException>(() => session.Codes.ClaimAsync("123456"));
-        Assert.Single(_core.CallsTo("confirm_one_time_text"));
-    });
-
-    [Fact]
     public Task Entered_code_approves_its_file() => Run(async () =>
     {
         ReceiveFiles();
         _core.Answer("claim_one_time_transfer", new { creatorDeviceId = "laptop", senderDeviceName = "Laptop" });
         var session = await Connect();
-        await session.Codes.ClaimAsync("123456");
+        await Assert.ThrowsAsync<SessionException>(() => session.Codes.ClaimAsync("12345"));
+        await session.Codes.ClaimAsync("123 456");
         ListOffers(Offer("1", "a.txt", "laptop", "one-time"), Offer("2", "b.txt", "laptop", "one-time"));
         await Until(() => session.History.Current.Entries.Count == 1, "file by code");
         Assert.Equal(["2"], session.Transfers.Offers.Select(o => o.TransferId));

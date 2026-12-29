@@ -1,12 +1,10 @@
 // Package store provides SQLite persistence for device groups, devices,
-// one-time transfers, known devices, and API keys.
+// one-time transfers, and known devices.
 package store
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -106,7 +104,6 @@ type OneTimeTransfer struct {
 	Code                string  `json:"code"`
 	CreatorDeviceID     string  `json:"creatorDeviceId"`
 	TransferType        string  `json:"transferType"`
-	Content             *string `json:"content"`
 	FileName            *string `json:"fileName"`
 	FileSize            *int64  `json:"fileSize"`
 	MimeType            *string `json:"mimeType"`
@@ -118,14 +115,6 @@ type OneTimeTransfer struct {
 	FailedClaimAttempts int64   `json:"failedClaimAttempts"`
 	LockedUntil         *string `json:"lockedUntil"`
 	CompletedAt         *string `json:"completedAt"`
-}
-
-// OneTimeClipboardResult is returned when creating a clipboard transfer.
-type OneTimeClipboardResult struct {
-	Code            string `json:"code"`
-	TransferType    string `json:"transferType"`
-	ExpiresAt       string `json:"expiresAt"`
-	ValiditySeconds int64  `json:"validitySeconds"`
 }
 
 // OneTimeFileResult is returned when creating a file transfer.
@@ -213,33 +202,6 @@ type KnownDeviceSettingsUpdate struct {
 	TransferType NullableStringField
 	Action       NullableStringField
 	Tag          NullableStringField
-}
-
-// APIKeyContext is the context returned by ValidateApiKey.
-type APIKeyContext struct {
-	DeviceID    string `json:"deviceId"`
-	PairingCode string `json:"pairingCode"`
-	Name        string `json:"name"`
-	CreatedAt   string `json:"createdAt"`
-}
-
-// APIKeyCreation is returned when creating an API key.
-type APIKeyCreation struct {
-	Key         string `json:"key"`
-	DeviceID    string `json:"deviceId"`
-	PairingCode string `json:"pairingCode"`
-	Name        string `json:"name"`
-	CreatedAt   string `json:"createdAt"`
-}
-
-// APIKeyInfo is returned when listing API keys.
-type APIKeyInfo struct {
-	ID          int64   `json:"id"`
-	DeviceID    string  `json:"deviceId"`
-	PairingCode string  `json:"pairingCode"`
-	Name        string  `json:"name"`
-	CreatedAt   string  `json:"createdAt"`
-	LastUsedAt  *string `json:"lastUsedAt"`
 }
 
 // Open opens the database at path, applies pragmas, schema, and migrations.
@@ -353,17 +315,6 @@ func (d *DB) createSchema() error {
     UNIQUE(owner_device_id, known_device_id)
   );
 
-  CREATE TABLE IF NOT EXISTS api_keys (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    key TEXT UNIQUE NOT NULL,
-    device_id TEXT NOT NULL,
-    group_id INTEGER NOT NULL,
-    name TEXT NOT NULL DEFAULT 'MCP',
-    created_at TEXT NOT NULL,
-    last_used_at TEXT,
-    FOREIGN KEY (group_id) REFERENCES device_groups(id) ON DELETE CASCADE
-  );
-
   CREATE INDEX IF NOT EXISTS idx_device_groups_code ON device_groups(code);
   CREATE INDEX IF NOT EXISTS idx_devices_socket_id ON devices(socket_id);
   CREATE INDEX IF NOT EXISTS idx_devices_group_id ON devices(group_id);
@@ -372,8 +323,6 @@ func (d *DB) createSchema() error {
   CREATE INDEX IF NOT EXISTS idx_one_time_expires_status ON one_time_transfer_codes(expires_at, status);
   CREATE INDEX IF NOT EXISTS idx_known_devices_owner ON known_devices(owner_device_id);
   CREATE INDEX IF NOT EXISTS idx_known_devices_known ON known_devices(known_device_id);
-  CREATE INDEX IF NOT EXISTS idx_api_keys_key ON api_keys(key);
-  CREATE INDEX IF NOT EXISTS idx_api_keys_device ON api_keys(device_id);
 
   CREATE TABLE IF NOT EXISTS device_identities (
     device_id TEXT PRIMARY KEY,
@@ -567,35 +516,6 @@ func (d *DB) runMigrations() error {
 			}
 		}
 
-		keyRows, err := d.db.Query("SELECT id, key FROM api_keys WHERE key NOT LIKE 'sha256:%'")
-		if err != nil {
-			return err
-		}
-		type legacyKey struct {
-			id  int64
-			key string
-		}
-		var legacyKeys []legacyKey
-		for keyRows.Next() {
-			var k legacyKey
-			if err := keyRows.Scan(&k.id, &k.key); err != nil {
-				keyRows.Close()
-				return err
-			}
-			legacyKeys = append(legacyKeys, k)
-		}
-		if err := keyRows.Err(); err != nil {
-			keyRows.Close()
-			return err
-		}
-		keyRows.Close()
-		for _, k := range legacyKeys {
-			digest := sha256.Sum256([]byte(k.key))
-			if _, err := d.db.Exec("UPDATE api_keys SET key = ? WHERE id = ?", "sha256:"+hex.EncodeToString(digest[:]), k.id); err != nil {
-				return err
-			}
-		}
-
 		if _, err := d.db.Exec("PRAGMA user_version = 4"); err != nil {
 			return err
 		}
@@ -618,20 +538,10 @@ func (d *DB) runMigrations() error {
 
 	if currentVersion < 6 {
 		// Enforce one group membership row per device_id. Keep the newest row
-		// for legacy duplicates and revoke API keys that no longer match a
-		// remaining membership.
+		// for legacy duplicates.
 		if _, err := d.db.Exec(`
 			DELETE FROM devices
 			WHERE id NOT IN (SELECT MAX(id) FROM devices GROUP BY device_id)
-		`); err != nil {
-			return err
-		}
-		if _, err := d.db.Exec(`
-			DELETE FROM api_keys
-			WHERE NOT EXISTS (
-				SELECT 1 FROM devices d
-				WHERE d.device_id = api_keys.device_id AND d.group_id = api_keys.group_id
-			)
 		`); err != nil {
 			return err
 		}
@@ -658,6 +568,16 @@ func (d *DB) runMigrations() error {
 			}
 		}
 		if _, err := d.db.Exec("PRAGMA user_version = 7"); err != nil {
+			return err
+		}
+	}
+
+	if currentVersion < 8 {
+		// AI agents send through an app now, so nothing uses API keys.
+		if _, err := d.db.Exec("DROP TABLE IF EXISTS api_keys"); err != nil {
+			return err
+		}
+		if _, err := d.db.Exec("PRAGMA user_version = 8"); err != nil {
 			return err
 		}
 	}
@@ -842,9 +762,6 @@ func (d *DB) RemoveDeviceByDeviceID(deviceID, groupCode string) (*RemovedDevice,
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
-		if _, err := d.db.Exec("DELETE FROM api_keys WHERE device_id = ?", deviceID); err != nil {
-			return nil, err
-		}
 		d.departed[deviceID] = Party{ID: deviceID, Name: dev.DeviceName, Platform: dev.Platform}
 		log.Printf("[DB] Removed device '%s' (%s) from group %s", dev.DeviceName, deviceID, redact.Code(dev.PairingCode))
 		return &RemovedDevice{
@@ -1005,9 +922,6 @@ func (d *DB) RemoveDeviceFromOtherGroups(deviceID, keepGroupCode string) (int64,
 	n, _ := res.RowsAffected()
 	if n > 0 {
 		d.departed[deviceID] = party
-		if _, err := d.db.Exec("DELETE FROM api_keys WHERE device_id = ?", deviceID); err != nil {
-			return n, err
-		}
 	}
 	return n, nil
 }
@@ -1125,38 +1039,6 @@ func (d *DB) isOneTimeCodeInUseLocked(code string) (bool, error) {
 	return count > 0, err
 }
 
-// CreateOneTimeClipboardTransfer creates a one-time clipboard code.
-func (d *DB) CreateOneTimeClipboardTransfer(creatorDeviceID string, text *string) (*OneTimeClipboardResult, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	now := time.Now().UTC()
-	expiresAt := now.Add(config.OneTimeTransferValidity)
-	code, err := d.generateOneTimeCodeLocked()
-	if err != nil {
-		return nil, err
-	}
-	var content any
-	if text != nil {
-		content = *text
-	}
-	if _, err := d.db.Exec(`
-		INSERT INTO one_time_transfer_codes
-		(code, creator_device_id, transfer_type, content, status, created_at, expires_at)
-		VALUES (?, ?, 'CLIPBOARD', ?, 'READY', ?, ?)
-	`, code, creatorDeviceID, content, formatISO(now), formatISO(expiresAt)); err != nil {
-		return nil, err
-	}
-	log.Printf("[DB] ✅ Created one-time clipboard transfer")
-	log.Printf("[DB]    Expires: %s", formatISO(expiresAt))
-	return &OneTimeClipboardResult{
-		Code:            code,
-		TransferType:    "CLIPBOARD",
-		ExpiresAt:       formatISO(expiresAt),
-		ValiditySeconds: int64(config.OneTimeTransferValidity / time.Second),
-	}, nil
-}
-
 // CreateOneTimeFileTransfer creates a one-time file code.
 func (d *DB) CreateOneTimeFileTransfer(creatorDeviceID, fileName string, fileSize int64, mimeType *string) (*OneTimeFileResult, error) {
 	d.mu.Lock()
@@ -1203,13 +1085,13 @@ func (d *DB) GetOneTimeTransfer(code string) (*OneTimeTransfer, error) {
 func (d *DB) getOneTimeTransferLocked(code string) (*OneTimeTransfer, error) {
 	var t OneTimeTransfer
 	err := d.db.QueryRow(`
-		SELECT id, code, creator_device_id, transfer_type, content, file_name, file_size,
+		SELECT id, code, creator_device_id, transfer_type, file_name, file_size,
 		       file_mime_type, status, created_at, expires_at, claimed_by_device_id, claimed_at,
 		       failed_claim_attempts, locked_until, completed_at
 		FROM one_time_transfer_codes
 		WHERE code = ? AND expires_at > ?
 	`, code, isoNow()).Scan(
-		&t.ID, &t.Code, &t.CreatorDeviceID, &t.TransferType, &t.Content, &t.FileName,
+		&t.ID, &t.Code, &t.CreatorDeviceID, &t.TransferType, &t.FileName,
 		&t.FileSize, &t.MimeType, &t.Status, &t.CreatedAt, &t.ExpiresAt,
 		&t.ClaimedByDeviceID, &t.ClaimedAt, &t.FailedClaimAttempts, &t.LockedUntil, &t.CompletedAt,
 	)
@@ -1389,39 +1271,6 @@ func (d *DB) ClaimOneTimeTransfer(code, claimerDeviceID string) (*ClaimResult, e
 		return &ClaimResult{Success: false, Error: createLockedTransferError(*latest.LockedUntil)}, nil
 	}
 	return &ClaimResult{Success: false, Error: "Failed to claim transfer"}, nil
-}
-
-// CompleteOneTimeText records the claimant's receipt for stored text and wipes
-// the text. Repeating the receipt is not an error.
-func (d *DB) CompleteOneTimeText(code, claimerDeviceID string) (bool, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	now := isoNow()
-	// Only the first receipt still finds the text.
-	var creator, created string
-	var size int
-	if err := d.db.QueryRow(`
-		SELECT creator_device_id, created_at, LENGTH(CAST(content AS BLOB)) FROM one_time_transfer_codes
-		WHERE code = ? AND status = 'CLAIMED' AND content IS NOT NULL`, code).Scan(&creator, &created, &size); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	res, err := d.db.Exec(`
-		UPDATE one_time_transfer_codes
-		SET status = 'COMPLETED', completed_at = COALESCE(completed_at, ?), content = NULL
-		WHERE code = ?
-			AND transfer_type = 'CLIPBOARD'
-			AND status IN ('CLAIMED', 'COMPLETED')
-			AND claimed_by_device_id = ?
-			AND expires_at > ?
-	`, now, code, claimerDeviceID, now)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if n == 1 && creator != "" {
-		d.logTextLocked("one-time", PhaseCompleted, creator, []string{claimerDeviceID}, size, time.UnixMilli(unixMilli(created)))
-	}
-	return n == 1, err
 }
 
 // CleanupExpiredOneTimeTransfers marks expired transfers and purges rows that
@@ -1646,114 +1495,6 @@ func (d *DB) DeleteKnownDevice(ownerDeviceID, knownDeviceID string) (bool, error
 	n, _ := res.RowsAffected()
 	if n > 0 {
 		log.Printf("[DB] Deleted known device: %s for %s", knownDeviceID, ownerDeviceID)
-		return true, nil
-	}
-	return false, nil
-}
-
-func hashAPIKey(key string) string {
-	digest := sha256.Sum256([]byte(key))
-	return "sha256:" + hex.EncodeToString(digest[:])
-}
-
-// CreateApiKey creates a new API key bound to a device and group.
-func (d *DB) CreateApiKey(deviceID, pairingCode, name string) (*APIKeyCreation, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	var groupID int64
-	err := d.db.QueryRow("SELECT id FROM device_groups WHERE code = ?", pairingCode).Scan(&groupID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errors.New("Group not found")
-	}
-	if err != nil {
-		return nil, err
-	}
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return nil, err
-	}
-	key := hex.EncodeToString(raw)
-	createdAt := isoNow()
-	if _, err := d.db.Exec(`
-		INSERT INTO api_keys (key, device_id, group_id, name, created_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, hashAPIKey(key), deviceID, groupID, name, createdAt); err != nil {
-		return nil, err
-	}
-	log.Printf("[DB] Created API key '%s' for device %s", name, deviceID)
-	return &APIKeyCreation{
-		Key:         key,
-		DeviceID:    deviceID,
-		PairingCode: pairingCode,
-		Name:        name,
-		CreatedAt:   createdAt,
-	}, nil
-}
-
-// ValidateApiKey validates a key and returns its context.
-func (d *DB) ValidateApiKey(key string) (*APIKeyContext, error) {
-	if key == "" {
-		return nil, nil
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	var id int64
-	var ctx APIKeyContext
-	err := d.db.QueryRow(`
-		SELECT ak.id, ak.device_id, dg.code, ak.name, ak.created_at
-		FROM api_keys ak
-		JOIN device_groups dg ON ak.group_id = dg.id
-		WHERE ak.key = ?
-	`, hashAPIKey(key)).Scan(&id, &ctx.DeviceID, &ctx.PairingCode, &ctx.Name, &ctx.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if _, err := d.db.Exec("UPDATE api_keys SET last_used_at = ? WHERE id = ?", isoNow(), id); err != nil {
-		return nil, err
-	}
-	return &ctx, nil
-}
-
-// GetApiKeysByDevice lists API keys for a device.
-func (d *DB) GetApiKeysByDevice(deviceID string) ([]APIKeyInfo, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	rows, err := d.db.Query(`
-		SELECT ak.id, ak.device_id, dg.code, ak.name, ak.created_at, ak.last_used_at
-		FROM api_keys ak
-		JOIN device_groups dg ON ak.group_id = dg.id
-		WHERE ak.device_id = ?
-		ORDER BY ak.created_at DESC
-	`, deviceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	keys := []APIKeyInfo{}
-	for rows.Next() {
-		var k APIKeyInfo
-		if err := rows.Scan(&k.ID, &k.DeviceID, &k.PairingCode, &k.Name, &k.CreatedAt, &k.LastUsedAt); err != nil {
-			return nil, err
-		}
-		keys = append(keys, k)
-	}
-	return keys, rows.Err()
-}
-
-// DeleteApiKey deletes an API key owned by a device.
-func (d *DB) DeleteApiKey(id int64, deviceID string) (bool, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	res, err := d.db.Exec("DELETE FROM api_keys WHERE id = ? AND device_id = ?", id, deviceID)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	if n > 0 {
-		log.Printf("[DB] Deleted API key %d for device %s", id, deviceID)
 		return true, nil
 	}
 	return false, nil

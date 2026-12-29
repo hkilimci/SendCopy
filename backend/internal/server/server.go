@@ -61,7 +61,6 @@ type Server struct {
 	backgroundCancel     context.CancelFunc
 	background           sync.WaitGroup
 	closed               bool
-	mcpReceipts          map[string]*mcpReceipt
 	store                *store.DB
 	io                   *socket.Server
 	handler              http.Handler
@@ -92,7 +91,6 @@ type Server struct {
 func New(db *store.DB) *Server {
 	s := &Server{
 		store:                db,
-		mcpReceipts:          make(map[string]*mcpReceipt),
 		rate:                 ratelimit.NewSocketRateLimiter(),
 		httpLimiters:         map[string]*ratelimit.HTTPLimiter{},
 		pendingAuth:          map[string]*pendingAuth{},
@@ -321,7 +319,6 @@ func (s *Server) onConnection(clients ...any) {
 	s.registerClipboardHandlers(sock, sid)
 	s.registerOneTimeHandlers(sock, sid)
 	s.registerKnownDeviceHandlers(sock, sid)
-	s.registerAPIKeyHandlers(sock, sid)
 	s.registerTransferV2(sock, sid)
 
 	s.onEvent(sock, "ping", func(args []any) {
@@ -605,39 +602,6 @@ func normalizePublicKey(publicKey string) string {
 		return publicKey
 	}
 	return base64.StdEncoding.EncodeToString(decoded)
-}
-
-func isPrivateOrLoopbackAddress(address string) bool {
-	normalized := address
-	if strings.HasPrefix(normalized, "::ffff:") {
-		normalized = strings.TrimPrefix(normalized, "::ffff:")
-	}
-	if normalized == "::1" || normalized == "127.0.0.1" {
-		return true
-	}
-	parts := strings.Split(normalized, ".")
-	if len(parts) != 4 {
-		return false
-	}
-	var octets [4]int
-	for i, p := range parts {
-		if p == "" {
-			return false
-		}
-		n := 0
-		for _, c := range p {
-			if c < '0' || c > '9' {
-				return false
-			}
-			n = n*10 + int(c-'0')
-			if n > 255 {
-				return false
-			}
-		}
-		octets[i] = n
-	}
-	a, b := octets[0], octets[1]
-	return a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)
 }
 
 func stripPort(address string) string {

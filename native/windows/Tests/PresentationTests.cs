@@ -383,10 +383,11 @@ public class PresentationTests : IDisposable
         Assert.False(model.Transfers.CanClaim);
         await model.Transfers.ClaimAsync();
         Assert.Empty(_core.CallsTo("claim_one_time_transfer"));
-        _core.Answer("claim_one_time_transfer", new { senderDeviceName = "Mac", text = "hello" });
+        _core.Answer("claim_one_time_transfer", new { senderDeviceName = "Mac", creatorDeviceId = "mac" });
         model.Transfers.CodeInput = "123 456";
         await model.Transfers.ClaimAsync();
-        Assert.Equal(("", "hello", false), (model.Transfers.CodeInput, model.Latest?.Title, model.Activity.HasStatus));
+        Assert.Equal(("", false), (model.Transfers.CodeInput, model.Activity.HasStatus));
+        Assert.Single(_core.CallsTo("claim_one_time_transfer"));
     });
 
     [Fact]

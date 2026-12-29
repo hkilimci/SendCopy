@@ -11,18 +11,6 @@ import (
 )
 
 func (s *Server) registerClipboardHandlers(sock *socket.Socket, sid string) {
-	s.onEvent(sock, "mcp-clipboard-received", func(args []any) {
-		payload, _ := splitArgs(args)
-		id, _ := getString(payload, "id")
-		receipt := s.mcpReceipts[id]
-		if receipt == nil || !receipt.pending[sid] {
-			return
-		}
-		delete(receipt.pending, sid)
-		if len(receipt.pending) == 0 {
-			close(receipt.done)
-		}
-	})
 	s.onEvent(sock, "sync-clipboard", func(args []any) {
 		payload, ack := splitArgs(args)
 		timestampStr := isoNow()

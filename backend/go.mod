@@ -3,9 +3,8 @@ module sendcopy-backend
 go 1.26.0
 
 require (
-	github.com/zishang520/engine.io-client-go v1.1.0
+	github.com/gorilla/websocket v1.5.3
 	github.com/zishang520/engine.io/v2 v2.5.0
-	github.com/zishang520/socket.io-client-go v1.1.0
 	github.com/zishang520/socket.io/v2 v2.5.0
 	modernc.org/sqlite v1.64.0
 )
@@ -15,7 +14,6 @@ require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gookit/color v1.5.4 // indirect
-	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/klauspost/compress v1.18.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
@@ -39,5 +37,4 @@ require (
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	resty.dev/v3 v3.0.0-beta.3 // indirect
 )

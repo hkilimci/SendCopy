@@ -316,7 +316,6 @@ async fn dispatch(engine: &Engine, request: Value) -> Result<Value> {
         }
         "create_one_time_file" => client.create_one_time_file(string(&request,"name")?,request["fileSize"].as_u64().ok_or_else(||Error::Invalid("missing fileSize".into()))?,request["mimeType"].as_str()).await,
         "claim_one_time_transfer" => client.claim_one_time_transfer(string(&request,"code")?).await,
-        "confirm_one_time_text" => { client.confirm_one_time_text(string(&request,"code")?).await?; Ok(Value::Null) }
         "one_time_status" => client.one_time_status(string(&request,"code")?).await,
         "pending_offers" => to_json(client.pending_offers(ResumableOptions::default()).await?),
         "resumable_status" => to_json(client.resumable_status(string(&request,"transferId")?,ResumableOptions::default()).await?),

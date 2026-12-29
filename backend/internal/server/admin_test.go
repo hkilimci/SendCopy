@@ -211,15 +211,8 @@ func TestAdminSeesOtherWaysOfText(t *testing.T) {
 	env := newTestEnv(t)
 	a, b := env.connectDevice("a", "Phone", "ios"), env.connectDevice("b", "Laptop", "linux")
 	p := &v2Pair{t: t, env: env, a: a, b: b}
-	text := "çok gizli"
-	code, err := env.db.CreateOneTimeClipboardTransfer("a", &text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.ok(b.emitAck("claim-one-time-transfer", map[string]any{"code": code.Code}))
-	for range 2 {
-		p.ok(b.emitAck("one-time-received", map[string]any{"code": code.Code}))
-	}
+	code := p.ok(a.emitAck("create-one-time-file", map[string]any{"fileName": "a.txt", "fileSize": 1}))["code"]
+	p.ok(b.emitAck("claim-one-time-transfer", map[string]any{"code": code}))
 	// Both devices know each other from the code now.
 	p.ok(b.emitAck("add-known-device", map[string]any{"knownDeviceInfo": map[string]any{"deviceId": "a", "deviceName": "Phone", "platform": "ios"}, "settings": map[string]any{"action": "ask"}}))
 	p.code = p.b.emitAck("generate-pairing-code", nil)["pairingCode"]
@@ -237,12 +230,7 @@ func TestAdminSeesOtherWaysOfText(t *testing.T) {
 	a.close()
 	log := env.waitForTransfers("transfers?outcome=cancelled")
 	env.admin(testAdminToken, "transfers?"+url.Values{"device": {"a"}, "limit": {"2"}, "before": {strconv.FormatInt(log.Transfers[0].ID, 10)}}.Encode(), &log)
-	if len(log.Transfers) != 2 || !log.More || log.Transfers[0].Outcome != "rejected" || log.Transfers[1].Outcome != "completed" || log.Transfers[1].Route != "known" {
+	if len(log.Transfers) != 2 || log.More || log.Transfers[0].Outcome != "rejected" || log.Transfers[1].Outcome != "completed" || log.Transfers[1].Route != "known" {
 		t.Fatalf("wrong texts of a known device: %+v", log)
-	}
-	env.admin(testAdminToken, "transfers?route=one-time", &log)
-	if len(log.Transfers) != 1 || log.Transfers[0].Moved != int64(len(text)) || log.Transfers[0].GroupID != 0 ||
-		log.Transfers[0].Sender.Name != "Phone" || log.Transfers[0].Receiver.Name != "Laptop" {
-		t.Fatalf("wrong one-time text: %+v", log)
 	}
 }

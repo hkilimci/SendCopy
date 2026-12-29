@@ -1,7 +1,5 @@
 package com.sendcopy.session
 
-import com.sendcopy.domain.ClipEntry
-import com.sendcopy.domain.ClipPart
 import com.sendcopy.domain.OneTimeShare
 import com.sendcopy.domain.Outgoing
 import java.time.Clock
@@ -16,11 +14,9 @@ import kotlinx.serialization.json.put
 /** Exchanges content with a device that is not in the group. Neither device needs a group. */
 class OneTimeCodes internal constructor(
     private val core: Core,
-    private val history: HistoryLibrary,
     private val transfers: TransferManager,
     private val clock: Clock,
     private val background: Background,
-    private val received: ReceivedClips,
 ) {
     private val shared = MutableStateFlow<OneTimeShare?>(null)
     private var nextCheck = Instant.MIN
@@ -64,23 +60,15 @@ class OneTimeCodes internal constructor(
         background.launch { transfers.removeWorkFolder(share.path) }
     }
 
-    /** Enters a code from another device. Text arrives at once, and a file arrives as a transfer that needs no further answer. */
+    /** Enters a code from another device. The content arrives as a transfer that needs no further answer. */
     suspend fun claim(input: String) = background.complete {
         val code = OneTimeShare.normalizeCode(input)
         if (code.length != OneTimeShare.CODE_LENGTH) throw SessionException("A one-time code has ${OneTimeShare.CODE_LENGTH} digits.")
         transfers.requireServer()
         val claim = core.call(request("claim_one_time_transfer") { put("code", code) })
         val sender = claim.text("senderDeviceName") ?: "the sender"
-        val text = claim.text("text")
         val creator = claim.text("creatorDeviceId")
-        if (!text.isNullOrEmpty()) {
-            // Until the confirmation the same code returns the text again.
-            val entry = ClipEntry.content(listOf(ClipPart.text(text)), sender, clock.instant())
-            history.keep(entry)
-            received.accept(entry)
-            core.call(request("confirm_one_time_text") { put("code", code) })
-            background.notify("Received text from $sender. ${received.hint}")
-        } else if (creator != null) {
+        if (creator != null) {
             transfers.consent.codeEntered(creator, clock.instant())
             background.notify("Code accepted. Waiting for $sender…")
             transfers.refreshOffers()

@@ -175,7 +175,7 @@ public final class RelaySession {
             core: core, vault: stored.vault, history: history, files: files, clock: clock, background: background, received: received, saved: stored.jobs,
             recent: stored.recent
         )
-        codes = OneTimeCodes(core: core, history: history, transfers: transfers, clock: clock, background: background, received: received)
+        codes = OneTimeCodes(core: core, transfers: transfers, clock: clock, background: background)
         known = KnownDevices(core: core, background: background)
         traffic = RelayTraffic(core: core, background: background)
         settingsWriter = StateWriter(read: { [weak self] in self?.settings }) { [vault = stored.vault] in try vault.save(Self.settingsFile, value: $0) }

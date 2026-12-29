@@ -285,8 +285,6 @@ func TestTextsOfDevicesHaveALimit(t *testing.T) {
 
 	p.bad("rejected", p.b.emitAck("pair-device", map[string]any{"pairingCode": p.code, "deviceInfo": map[string]any{"deviceId": "v2-b", "deviceName": huge, "platform": "windows"}}))
 
-	p.bad("rejected", p.a.emitAck("generate-api-key", map[string]any{"name": huge}))
-
 	// A name from the sign-in reaches the contacts of other devices.
 	stranger := p.env.connectDevice("stranger", huge, "linux")
 	code := p.ok(p.a.emitAck("create-one-time-file", map[string]any{"fileName": "a.txt", "fileSize": 1}))["code"]

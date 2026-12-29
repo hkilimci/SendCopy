@@ -335,16 +335,10 @@ impl Client {
         self.command("create-one-time-file",json!({"fileName":name,"fileSize":size,"mimeType":mime_type})).await
     }
 
-    /// Repeating a claim from the same device is safe. Stored text arrives in
-    /// the answer: save it, then call `confirm_one_time_text`. A file arrives
-    /// as a `one-time` offer from the creator.
+    /// Repeating a claim from the same device is safe. The content arrives as a
+    /// `one-time` offer from the creator.
     pub async fn claim_one_time_transfer(&self,code:&str)->Result<Value> {
         self.command("claim-one-time-transfer",json!({"code":code})).await
-    }
-
-    pub async fn confirm_one_time_text(&self,code:&str)->Result<()> {
-        self.command("one-time-received",json!({"code":code})).await?;
-        Ok(())
     }
 
     /// Current state of a code this device created or claimed.

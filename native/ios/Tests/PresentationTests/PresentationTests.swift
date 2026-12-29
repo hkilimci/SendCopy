@@ -531,15 +531,15 @@ final class PresentationTests {
     }
 
     @Test func enteredCodeNeedsSixDigits() async throws {
-        core.answer("claim_one_time_transfer", #"{"senderDeviceName":"Mac","text":"hello"}"#)
+        core.answer("claim_one_time_transfer", #"{"senderDeviceName":"Mac","creatorDeviceId":"mac"}"#)
         let model = try await connect()
         model.transfers.codeInput = "123 45"
         #expect(!model.transfers.canClaim)
         model.transfers.codeInput = "123 456"
         #expect(model.transfers.canClaim)
         model.transfers.claim()
-        try await until("text") { self.titles(model) == ["hello"] && model.transfers.codeInput.isEmpty }
-        #expect(model.activity.message?.text == "Received text from Mac. It is ready to paste.")
+        try await until("code") { model.transfers.codeInput.isEmpty }
+        #expect(model.activity.message?.text == "Code accepted. Waiting for Mac…")
     }
 
     @Test func offerBecomesATransferThatCanBeDiscarded() async throws {

@@ -913,31 +913,12 @@ final class SessionTests {
 
     // One-time codes and text
 
-    @Test func textIsConfirmedOnlyAfterItIsSaved() async throws {
-        core.answer("claim_one_time_transfer", #"{"text":"hello","senderDeviceName":"Mac"}"#)
-        var savedAtConfirmation = -1
-        core.answer("confirm_one_time_text") { [folder] _ in
-            savedAtConfirmation = folder.list("data/entries").count
-            return .null
-        }
-        let session = try await connect()
-        try await session.codes.claim("123 456")
-        #expect(savedAtConfirmation == 1 && titles(session) == ["hello"] && session.history.current.entries[0].origin == "Mac")
-        await #expect(throws: SessionError.self) { try await session.codes.claim("12345") }
-
-        // A file in place of the folder makes every later write fail.
-        try FileManager.default.removeItem(at: folder["data/entries"])
-        _ = folder.write("data/entries")
-        core.answer("claim_one_time_transfer", #"{"text":"lost?","senderDeviceName":"Mac"}"#)
-        await #expect(throws: (any Error).self) { try await session.codes.claim("123456") }
-        #expect(core.callsTo("confirm_one_time_text").count == 1)
-    }
-
     @Test func enteredCodeApprovesItsFile() async throws {
         receiveFiles()
         core.answer("claim_one_time_transfer", #"{"creatorDeviceId":"laptop","senderDeviceName":"Laptop"}"#)
         let session = try await connect()
-        try await session.codes.claim("123456")
+        await #expect(throws: SessionError.self) { try await session.codes.claim("12345") }
+        try await session.codes.claim("123 456")
         session.setAppVisible(false)
         #expect(session.need.work == [.oneTimeCode])
         listOffers(offer(1, sender: "laptop", route: "one-time"), offer(2, "b.txt", sender: "laptop", route: "one-time"))
