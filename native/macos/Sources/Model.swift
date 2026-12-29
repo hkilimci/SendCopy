@@ -32,6 +32,13 @@ final class AppModel:ObservableObject {
     /// Setting: received clipboard content is copied at once.
     @Published var copyReceived=UserDefaults.standard.object(forKey:"sendcopy.copyReceived") as? Bool ?? true{didSet{UserDefaults.standard.set(copyReceived,forKey:"sendcopy.copyReceived")}}
     private var groupText=GroupText()
+    #if !SENDCOPY_STORE
+    /// AI agents on this Mac may send with this app.
+    @Published var agentsAllowed=UserDefaults.standard.bool(forKey:"sendcopy.agents"){didSet{UserDefaults.standard.set(agentsAllowed,forKey:"sendcopy.agents");serveAgents()}}
+    /// They can send files only from these folders.
+    @Published private(set) var agentFolders=UserDefaults.standard.stringArray(forKey:"sendcopy.agentFolders") ?? []{didSet{UserDefaults.standard.set(agentFolders,forKey:"sendcopy.agentFolders")}}
+    private var agents:AgentServer?
+    #endif
     @Published var pairingWords=PairingWords()
     @Published private(set) var pairingCode=""
     /// Pairing code of the group that this Mac asked to join. A member has to accept it.
@@ -165,11 +172,15 @@ final class AppModel:ObservableObject {
         if reconnect{connect()}
         #if !SENDCOPY_STORE
         updates.start{[weak self] in self?.updateReady=$0}
+        serveAgents()
         #endif
     }
     /// Transfers continue after the next launch, so quitting does not cancel them.
     func stop(){
         timers.forEach{$0.invalidate()}
+        #if !SENDCOPY_STORE
+        agents?.stop()
+        #endif
         // Also repeats a write that failed before.
         let store=store,snapshot=history;historyQueue.sync{try? store?.save(snapshot)}
     }
@@ -706,17 +717,19 @@ final class AppModel:ObservableObject {
     func share(_ entry:ClipEntry){
         guard canShare else{return}
         guard entry.files.count<=1 else{tell("A one-time code can carry one file.");return}
-        run{
-            let job=if let file=entry.files.first{
-                TransferJob(id:UUID().uuidString.lowercased(),server:self.activeServer,direction:.send,path:file.path,name:file.lastPathComponent,bundle:false)
-            }else{try await self.bundleJob(entry)}
-            do{
-                let size=try FileRules.check(URL(fileURLWithPath:job.path))
-                guard let v=try await self.core.call(["op":"create_one_time_file","name":job.name,"fileSize":size]) as? [String:Any],let code=v["code"] as? String else{throw LocalError.message("Missing one-time code.")}
-                let seconds=(v["validitySeconds"] as? NSNumber)?.doubleValue ?? 60
-                self.oneTime=OneTimeShare(code:code,expires:Date().addingTimeInterval(seconds),title:entry.title,job:job)
-            }catch{self.removeStaging(job);throw error}
-        }
+        run{_=try await self.createShare(entry)}
+    }
+    private func createShare(_ entry:ClipEntry)async throws->OneTimeShare{
+        let job=if let file=entry.files.first{
+            TransferJob(id:UUID().uuidString.lowercased(),server:activeServer,direction:.send,path:file.path,name:file.lastPathComponent,bundle:false)
+        }else{try await bundleJob(entry)}
+        do{
+            let size=try FileRules.check(URL(fileURLWithPath:job.path))
+            guard let v=try await core.call(["op":"create_one_time_file","name":job.name,"fileSize":size]) as? [String:Any],let code=v["code"] as? String else{throw LocalError.message("Missing one-time code.")}
+            let seconds=(v["validitySeconds"] as? NSNumber)?.doubleValue ?? 60
+            let share=OneTimeShare(code:code,expires:Date().addingTimeInterval(seconds),title:entry.title,job:job)
+            oneTime=share;return share
+        }catch{removeStaging(job);throw error}
     }
     /// The relay keeps the code until it expires, but nothing is sent after this.
     func cancelShare(){endShare()}
@@ -743,16 +756,7 @@ final class AppModel:ObservableObject {
         let code=OneTimeShare.normalize(codeInput);guard connected,!busy,code.count==OneTimeShare.codeLength else{return}
         run{
             guard let v=try await self.core.call(["op":"claim_one_time_transfer","code":code]) as? [String:Any] else{throw LocalError.message("Invalid claim response.")}
-            let sender=v["senderDeviceName"] as? String ?? "the sender"
-            if let text=v["text"] as? String{
-                guard !text.isEmpty,text.utf8.count<=ClipboardAccess.maxPart else{throw LocalError.message("The code carries no usable text.")}
-                // Until this confirmation the same code returns the text again.
-                let entry=ClipEntry(parts:[ClipPart(format:"text",data:Data(text.utf8))],origin:sender)
-                try await self.keep(entry);self.received(entry)
-                try await self.core.call(["op":"confirm_one_time_text","code":code])
-            }else if let id=v["creatorDeviceId"] as? String{
-                self.consent.codeEntered(from:id,at:Date());self.refreshOffers()
-            }
+            if let id=v["creatorDeviceId"] as? String{self.consent.codeEntered(from:id,at:Date());self.refreshOffers()}
             self.codeInput=""
         }
     }
@@ -779,4 +783,70 @@ final class AppModel:ObservableObject {
             offers.removeAll{$0.id==offer.id}
         }catch{consent.ended(offer.id,at:Date());tell(error.localizedDescription)}
     }
+
+    #if !SENDCOPY_STORE
+    // MARK: AI agents
+    func addAgentFolders(){
+        let panel=NSOpenPanel();panel.canChooseFiles=false;panel.canChooseDirectories=true;panel.allowsMultipleSelection=true;panel.prompt="Allow"
+        NSApp.activate(ignoringOtherApps:true)
+        if panel.runModal() == .OK{agentFolders += panel.urls.map(\.path).filter{!agentFolders.contains($0)}}
+    }
+    func removeAgentFolder(_ folder:String){agentFolders.removeAll{$0==folder}}
+    private func serveAgents(){
+        agents?.stop();agents=nil
+        guard agentsAllowed,let vault else{return}
+        let server=AgentServer(path:vault.root.appendingPathComponent("agents.sock").path){[weak self] request in
+            guard let self else{throw LocalError.message("SendCopy is closing.")}
+            return try await self.answer(agent:request)
+        }
+        do{try server.start();agents=server}catch{tell(error.localizedDescription)}
+    }
+    /// What an agent can ask for. The questions are in `native/mcp/src/tools.rs`.
+    private func answer(agent request:[String:Any])async throws->Any{
+        func value(_ key:String)throws->String{
+            guard let text=request[key] as? String,!text.isEmpty else{throw LocalError.message("Missing \(key).")}
+            return text
+        }
+        // The user can turn it off while a question is on its way.
+        guard agentsAllowed else{throw LocalError.message("The user does not let AI agents send with SendCopy.")}
+        let op=request["op"] as? String
+        if op=="transfer"{return try agentTransfer(value("id"))}
+        guard connected else{throw LocalError.message("SendCopy is offline. The user can connect it in its settings.")}
+        guard !pairingCode.isEmpty else{throw LocalError.message("This Mac is in no group of SendCopy. The user can join one under Devices.")}
+        switch op{
+        case "devices":return peers.map{["id":$0.id,"name":$0.name,"platform":$0.platform,"online":$0.online]}
+        case "send_text":
+            let text=try value("text")
+            if request["device"] is String{try await core.call(["op":"send_text","targetDeviceId":value("device"),"text":text])}
+            else{try await core.call(["op":"send_text_to_group","text":text])}
+            return NSNull()
+        case "create_code":
+            let text=try value("text")
+            guard canShare else{throw LocalError.message("SendCopy shows another one-time code or is busy. Try again in a minute.")}
+            busy=true;defer{busy=false}
+            let share=try await createShare(ClipEntry(parts:[ClipPart(format:"text",data:Data(text.utf8))]))
+            return ["code":share.code,"seconds":max(0,Int(share.expires.timeIntervalSinceNow.rounded()))]
+        case "send_file":
+            let path=try value("path"),device=try value("device"),folders=agentFolders
+            guard !folders.isEmpty else{throw LocalError.message("The user has not allowed a folder for files yet. They can add one in the settings of SendCopy, under AI agents.")}
+            guard canSend,let peer=peers.first(where:{$0.id==device && $0.online}) else{throw LocalError.message("The device is offline.")}
+            // On its own thread, because a network drive can answer slowly.
+            let file=try await Task.detached{let file=try AgentFiles.allowed(path,in:folders);_=try FileRules.check(file);return file}.value
+            let job=TransferJob(id:UUID().uuidString.lowercased(),server:activeServer,direction:.send,path:file.path,name:file.lastPathComponent,target:peer.id,peer:peer.name,bundle:false,route:peer.route)
+            try enqueue([job]);return try agentTransfer(job.id)
+        default:throw LocalError.message("This version of SendCopy does not know this question.")
+        }
+    }
+    private func agentTransfer(_ id:String)throws->[String:Any]{
+        func answer(_ title:String,_ device:String,_ state:String,_ percent:Int?,_ note:String?)->[String:Any]{
+            ["id":id,"title":title,"device":device,"state":state,"percent":percent ?? NSNull(),"note":note ?? NSNull()]
+        }
+        if let job=transfers.first(where:{$0.id==id && $0.direction == .send}){
+            let now=core.progress()[id]
+            return answer(job.title,job.peer,job.problem==nil ? "running":"stopped",Int((now?.share ?? 0)*100),job.problem ?? now?.waitingFor)
+        }
+        guard let past=recentTransfers.first(where:{$0.id==id && $0.direction == .send}) else{throw LocalError.message("SendCopy does not know this transfer any more.")}
+        return answer(past.title,past.peer,past.result.rawValue,nil,past.note)
+    }
+    #endif
 }

@@ -41,7 +41,7 @@ Bridges: `rust-core/native/swift`, `rust-core/native/android`, `rust-core/native
 ### Transfers
 
 - Save the transfer ID, path and target before `send_resumable_file`, and the offer and destination before `receive_resumable_file`. Repeating the same command with the same ID continues where it stopped, also after an app restart.
-- Let received content reach durable storage before deleting it. A clipboard bundle stays on disk until its content is in the saved history, and `confirm_one_time_text` is called only after the text is saved. Until then the same transfer or code returns the content again.
+- Let received content reach durable storage before deleting it. A clipboard bundle stays on disk until its content is in the saved history. Until then the same transfer returns the content again.
 - "Receive all" covers the files of one sender until two minutes after the last transfer under it. A file that the user accepts alone does not extend it.
 - One stopped transfer must not block others. Send files to one device one after another, and to different devices at the same time. Receiving never waits.
 - `pending_offers` lists offers; `reject_resumable` declines one. `discard_resumable` ends a transfer for both devices and deletes its partial file; the local part also works offline.
@@ -76,7 +76,7 @@ If the received content is already saved on this device, an error never means th
 - Files: `send_resumable_file` (path, name, targetDeviceId, transferId, route `paired`/`known`/`one-time`, optional oneTimeCode, disableLan, lanBind), `receive_resumable_file` (offer, destination, optional spareBytes: free space that the app needs besides the file, for example for a copy), `pending_offers`, `resumable_status`, `reject_resumable`, `cancel_resumable`, `discard_resumable`.
 - Relay traffic: `relay_usage` returns `{groupBytes, groupLimit?, resetsAt}`. Without `groupLimit` the relay does not limit groups, and the settings show nothing. The traffic of all groups is only in the Monitor. The days of the relay are in UTC. The event `relay-usage-warning` has the same fields; tell the user once.
 - The apps have no size limit of their own. The core checks the free space of the receiver.
-- One-time codes: `create_one_time_file`, `claim_one_time_transfer`, `confirm_one_time_text`, `one_time_status`. Text and images are sent by code as a clipboard bundle; only MCP stores text on the relay. Neither device needs a group. Three codes a minute can be entered per connection.
+- One-time codes: `create_one_time_file`, `claim_one_time_transfer`, `one_time_status`. Text and images are sent by code as a clipboard bundle; the relay stores no text. Neither device needs a group. Three codes a minute can be entered per connection.
 - Local: `pack_clipboard_bundle`, `unpack_clipboard_bundle`, `lan_addresses`, `disconnect`.
 
 ## Releases
@@ -94,6 +94,8 @@ The Mac app checks the SHA-256 that GitHub publishes, the signatures of the disk
 ## macOS client
 
 Build with `bash native/macos/build.sh` (macOS 13+, Xcode command-line tools, Rust) and test with `bash native/macos/test.sh`. `bash native/macos/build-dmg.sh` also puts the app into `native/macos/build/SendCopy.dmg`. `bash native/macos/release.sh` signs and notarizes it for a release. To get it without building it, start the workflow "macOS native applications" by hand on GitHub and download `SendCopy-macos` from the finished run, which also has the Monitor. The apps are for Apple silicon then, and Apple has not checked them.
+
+AI agents can send through the app while the user allows it in the settings (`Agents.swift`, `AgentsView.swift`). They run the program from [`native/mcp`](../native/mcp/README.md), which is in the app. The Mac App Store build leaves all of this out.
 
 - History is limited by age, count and size, and stored as one encrypted file per item under a Keychain-backed key. Pinned items are exempt from all limits and from clearing. Items that cannot be read stay on disk until the user clears the history.
 - Copied text goes to the group by itself only when the user turns that on. Images, files and content that is marked as private never do. Received clipboard content is put on the pasteboard, unless the user turns that off. Received text is never sent back.

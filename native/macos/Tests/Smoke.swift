@@ -21,6 +21,7 @@ struct Smoke{
         let src=root.appendingPathComponent("source"),bundle=root.appendingPathComponent("bundle"),out=root.appendingPathComponent("out")
         try text.write(to:src);try FileManager.default.createDirectory(at:out,withIntermediateDirectories:false)
         let driver=CoreDriver()
+        try await agents(root)
         _=try await driver.call(["op":"pack_clipboard_bundle","parts":[["format":"text","path":src.path]],"destination":bundle.path])
         let v=try await driver.call(["op":"unpack_clipboard_bundle","path":bundle.path,"directory":out.path]) as? [[String:Any]]
         try check(v?.first?["format"] as? String=="text","native Rust bundle FFI")
@@ -239,5 +240,53 @@ struct Smoke{
         try Data("abc".utf8).write(to:folder.appendingPathComponent("file"))
         let checksum=try UpdateInstaller.checksum(of:folder.appendingPathComponent("file"))
         try check(checksum=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","checksum")
+    }
+    /// The real program for agents, with this side of the app.
+    static func agents(_ root:URL)async throws{
+        let open=root.appendingPathComponent("open"),closed=root.appendingPathComponent("open-not"),manager=FileManager.default
+        for folder in [open,closed]{try manager.createDirectory(at:folder,withIntermediateDirectories:false);try Data("x".utf8).write(to:folder.appendingPathComponent("file"))}
+        try manager.createSymbolicLink(at:open.appendingPathComponent("link"),withDestinationURL:closed.appendingPathComponent("file"))
+        func allowed(_ path:String)->Bool{(try? AgentFiles.allowed(path,in:[open.path])) != nil}
+        try check(allowed(open.path+"/file") && allowed(closed.path+"/../open/file"),"a file in an allowed folder")
+        for path in [open.path,closed.path+"/file",open.path+"/link",open.path+"/../open-not/file",open.path+"/missing","file",""]{try check(!allowed(path),"not allowed: \(path)")}
+
+        let socket=root.appendingPathComponent("a").path
+        let server=AgentServer(path:socket){request in
+            if request["op"] as? String=="devices"{return [["id":"p","name":"Phone","platform":"ios","online":true]]}
+            guard request["text"] as? String==String(repeating:"✓",count:200_000),request["device"] as? String=="p" else{throw LocalError.message("Wrong question.")}
+            return NSNull()
+        }
+        try server.start();try server.start()
+        let rights=try manager.attributesOfItem(atPath:socket)[.posixPermissions] as? Int
+        try check(rights==0o600,"only the user can ask")
+        func ask(_ text:String)throws->[String:Any]?{
+            let agent=Process(),input=Pipe(),output=Pipe()
+            agent.executableURL=URL(fileURLWithPath:ProcessInfo.processInfo.environment["SENDCOPY_MCP"] ?? "");agent.environment=["SENDCOPY_AGENT_SOCKET":socket]
+            agent.standardInput=input;agent.standardOutput=output;try agent.run()
+            let question:[String:Any]=["jsonrpc":"2.0","id":1,"method":"tools/call","params":["name":"send_text","arguments":["text":text,"device":"phone"]]]
+            input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject:question)+Data("\n".utf8))
+            let line=output.fileHandleForReading.availableData
+            try input.fileHandleForWriting.close();agent.waitUntilExit()
+            return (try JSONSerialization.jsonObject(with:line) as? [String:Any])?["result"] as? [String:Any]
+        }
+        func says(_ result:[String:Any]?)->String?{(result?["content"] as? [[String:Any]])?.first?["text"] as? String}
+        let sent=try ask(String(repeating:"✓",count:200_000)),refused=try ask("x")
+        try check(says(sent)=="Sent to Phone.","an agent sends a long text")
+        try check(says(refused)=="Wrong question." && refused?["isError"] as? Bool==true,"an agent hears why not")
+        server.stop();let alone=try ask("x")
+        try check(!manager.fileExists(atPath:socket) && says(alone)?.contains("open the SendCopy app")==true,"nobody answers when it is off")
+
+        let file=root.appendingPathComponent("claude/settings.json"),claude=ClaudeDesktop(file:file)
+        try claude.connect("/a/sendcopy-mcp");try check(claude.isConnected(to:"/a/sendcopy-mcp") && !claude.isConnected(to:"/b"),"Claude without settings")
+        try Data(#"{"preferences":{"a":[1,2.5,true]},"mcpServers":{"other":{"command":"x","env":{"KEY":"1"}}}}"#.utf8).write(to:file)
+        let before=try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as? NSDictionary
+        try claude.connect("/a/sendcopy-mcp");try check(claude.isConnected(to:"/a/sendcopy-mcp"),"Claude connects")
+        try claude.disconnect();let after=try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as? NSDictionary
+        try check(before != nil && after==before,"the other settings of Claude stay")
+        for damaged in ["{\"mcpServers\":","[]","{\"mcpServers\":[]}"]{
+            try Data(damaged.utf8).write(to:file)
+            let changed=(try? claude.connect("/a")) != nil,kept=try Data(contentsOf:file)
+            try check(!changed && kept==Data(damaged.utf8),"damaged settings of Claude stay as they are")
+        }
     }
 }

@@ -23,13 +23,14 @@ Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Andr
 
 ## Architecture
 
-- `backend/`: Go Socket.IO relay, SQLite, MCP API, authenticated device identity and pairing.
+- `backend/`: Go Socket.IO relay, SQLite, authenticated device identity and pairing.
 - `rust-core/`: shared Rust client for connection, identity, pairing, clipboard messages, known devices and file transfers. A transfer continues after an interruption, directly or over the relay.
 - `rust-core/native/`: C ABI 3, Swift, Kotlin/JNI and .NET bindings for native apps.
 - `native/macos/`: menu bar app and clipboard manager (Swift, AppKit and SwiftUI).
 - `native/windows/`: Windows app (C#, WinUI 3). It is not signed yet.
 - `native/android/`: Android app (Kotlin, Jetpack Compose).
 - `native/ios/`: app for iPhone and iPad (Swift, SwiftUI).
+- `native/mcp/`: MCP server inside the Mac app that lets AI agents send text and files to your devices (Rust). See [its README](native/mcp/README.md).
 - `native/monitor/`: macOS app for the operator of a relay. It shows groups, devices and transfers. See [Monitor](docs/native-apps.md#monitor).
 - `landing/`: the privacy policy, and a redirect to the website at [azrapps.com/SendCopy](https://azrapps.com/SendCopy/).
 - [`docs/transfer-protocol.md`](docs/transfer-protocol.md): the file protocol.

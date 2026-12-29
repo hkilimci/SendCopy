@@ -415,6 +415,7 @@ struct SettingsView:View {
                 #endif
             }
             #if !SENDCOPY_STORE
+            AgentSection(model:model)
             UpdateSection(updates:model.updates)
             #endif
             Section("Privacy"){
