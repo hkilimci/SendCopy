@@ -30,9 +30,9 @@ extension Kind {
 extension MonitorSection {
     var symbol: String {
         switch self {
-        case .overview: "chart.bar.xaxis"
-        case .groups: "person.3"
-        case .devices: "laptopcomputer.and.iphone"
+        case .overview: "chart.bar"
+        case .groups: "person.2"
+        case .devices: "laptopcomputer"
         case .transfers: "arrow.up.arrow.down"
         }
     }

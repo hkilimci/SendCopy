@@ -71,7 +71,8 @@ public final class MonitorModel {
         }
     }
 
-    public var address: String { store.address ?? RelayAddress.sendCopy }
+    /// A saved address can be an old one of the relay of SendCopy, so the window shows the one that the app uses.
+    public var address: String { store.address.map { RelayAddress.url($0)?.absoluteString ?? $0 } ?? RelayAddress.sendCopy }
     public var activity: Activity? { snapshot.map { Activity($0.hours, calendar: calendar) } }
     /// True when the log is younger than the period, so its first bars say nothing.
     public var isLogShort: Bool { snapshot.map { snapshot in snapshot.loggedSince.map { $0 > shownPeriod.start(at: snapshot.now, in: calendar) } ?? true } ?? false }

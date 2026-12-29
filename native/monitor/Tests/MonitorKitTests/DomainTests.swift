@@ -80,7 +80,8 @@ struct DomainTests {
         #expect(found[2].createdAt == nil && found[2].memberNames == "Ended")
     }
 
-    @Test(arguments: [("https://Relay.example/", "https://relay.example"), (" https://relay.example:8443/a/?b=c#d ", "https://relay.example:8443/a"), ("http://localhost:3000", "http://localhost:3000"), ("http://[::1]:3000", "http://[::1]:3000")])
+    @Test(arguments: [("https://Relay.example/", "https://relay.example"), (" https://relay.example:8443/a/?b=c#d ", "https://relay.example:8443/a"), ("http://localhost:3000", "http://localhost:3000"), ("http://[::1]:3000", "http://[::1]:3000"),
+                      ("https://SendCopy-production.up.railway.app/", RelayAddress.sendCopy)])
     func addressIsAccepted(input: String, expected: String) { #expect(RelayAddress.url(input)?.absoluteString.lowercased() == expected) }
 
     @Test(arguments: ["", "relay.example", "http://relay.example", "http://localhost.example", "ftp://relay.example", "https://user:word@relay.example", "https://"])

@@ -40,6 +40,19 @@ struct ModelTests {
         #expect(await relay.asked.isEmpty)
     }
 
+    @Test func tokenOfTheRetiredRelayGoesToTheNewOne() {
+        store.saved = "token"
+        store.address = "https://sendcopy-production.up.railway.app"
+        var asked: [URL] = []
+        let relay = relay
+        let model = MonitorModel(store: store, calendar: istanbul, clock: { now }) { url, _ in
+            asked.append(url)
+            return relay
+        }
+        #expect(model.isConnected && model.address == RelayAddress.sendCopy)
+        #expect(asked.map(\.absoluteString) == [RelayAddress.sendCopy])
+    }
+
     @Test(arguments: [("relay.example", "token"), ("https://relay.example", " "), ("https://relay.example", "to ken"), ("https://relay.example", "tökén")])
     func wrongInputNeverReachesTheRelay(address: String, token: String) async {
         let model = model()

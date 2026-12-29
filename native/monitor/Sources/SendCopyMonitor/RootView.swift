@@ -12,7 +12,8 @@ struct RootView: View {
     private var pages: some View {
         NavigationSplitView {
             List(MonitorSection.allCases, selection: Binding<MonitorSection?>(get: { model.section }, set: { if let next = $0 { model.section = next } })) { section in
-                Label(section.label, systemImage: section.symbol)
+                // The symbols have different widths, so each gets the same space.
+                Label { Text(section.label) } icon: { Image(systemName: section.symbol).imageScale(.medium).frame(width: 22) }
             }
             .navigationSplitViewColumnWidth(min: 150, ideal: 170, max: 220)
         } detail: {
