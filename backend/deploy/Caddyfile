@@ -1,0 +1,15 @@
+# setup.sh puts the address of the relay here. Caddy gets the certificate by itself.
+{
+	servers {
+		# The firewall lets no UDP in, so do not offer HTTP/3.
+		protocols h1 h2
+	}
+	log {
+		# These entries hold the IP address of each failed request.
+		exclude http.log.error
+	}
+}
+
+RELAY_ADDRESS {
+	reverse_proxy 127.0.0.1:3000
+}

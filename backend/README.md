@@ -244,6 +244,34 @@ the addresses of the proxy. Otherwise all clients look like one IP address and
 share its limits, for example for sign-ins. In production mount persistent storage at `/data`
 (or set `DB_PATH`) so `sendcopy.db` survives restarts.
 
+### On an Ubuntu server
+
+`deploy/` sets up a new Ubuntu server with Caddy in front of the relay. It was
+tested with Ubuntu 24.04 on ARM and 26.04 on x86-64. You need root access with an SSH key, and a DNS
+record that already points to the server, because Caddy needs it to get the
+certificate.
+
+```bash
+scp -r backend/deploy root@SERVER:/root/
+ssh root@SERVER /root/deploy/setup.sh relay.example.com
+backend/deploy/deploy.sh root@SERVER
+```
+
+- `setup.sh` runs on the server. It installs Caddy, turns off sign-in with a
+  password, opens only the ports 22, 80 and 443, turns on automatic updates with
+  a restart at 02:00 when one is needed, keeps logs for about 14 days and adds
+  the `sendcopy` service. Run it again with another address to change the address.
+- `deploy.sh` runs on your computer and brings each new version. It tests and
+  builds the relay and restarts it. If the new version does not answer, the
+  previous one comes back with its database.
+- The settings are in `/etc/sendcopy/relay.env` on the server. The quotas in it
+  are made for a server with 20 TB of traffic a month, so check them. Run
+  `systemctl restart sendcopy` after a change.
+- The database is `/var/lib/sendcopy/sendcopy.db`. Turn on the backups of your
+  host, because nothing here makes any.
+
+### Address
+
 Choose the final address of the relay before devices use it. The apps have
 another key for each address, and the relay binds a device to its first key. After
 a change of the address, it refuses the devices that it already knows, and only an

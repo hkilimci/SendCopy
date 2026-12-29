@@ -1,0 +1,27 @@
+[Unit]
+Description=SendCopy relay
+Wants=network-online.target
+After=network-online.target
+# Never stop trying to start again.
+StartLimitIntervalSec=0
+
+[Service]
+User=sendcopy
+EnvironmentFile=/etc/sendcopy/relay.env
+ExecStart=/opt/sendcopy/sendcopy-server
+WorkingDirectory=/var/lib/sendcopy
+StateDirectory=sendcopy
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=2
+# Each connected device needs one.
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

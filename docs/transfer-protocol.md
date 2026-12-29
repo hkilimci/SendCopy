@@ -98,7 +98,7 @@ If the final ACK is lost, the file is saved but the sender does not know it yet.
 
 ## Deployment
 
-Backend and native builds change together. The relay keeps no data for older protocol versions: an old transfer table is replaced at startup. The hosted relay of SendCopy runs what is on `main`.
+Backend and native builds change together. The relay keeps no data for older protocol versions: an old transfer table is replaced at startup. The hosted relay of SendCopy changes only when someone runs `backend/deploy/deploy.sh`, so run it together with a release of the apps.
 
 ## Rich clipboard bundle (SCCLIP01)
 
