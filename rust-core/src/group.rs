@@ -229,6 +229,8 @@ impl Client {
         self.trust().meet(met);
         self.save().await?;
         self.changed();
+        lock(&self.0.newcomers).push((met.card.key, Instant::now()));
+        self.tell_newcomers();
         Ok(())
     }
 

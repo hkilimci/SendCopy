@@ -166,6 +166,9 @@ impl Device {
 async fn join(host: &Device, guest: &Device) {
     let code = host.show_group_code().await.unwrap();
     guest.enter_code(code["qr"].as_str().unwrap()).await.unwrap();
+    // The host can take it back, so it hears who came.
+    let come = loop { let data = host.event("member-added").await; if data["deviceId"] == guest.id() { break data; } };
+    assert_eq!((&come["deviceName"], &come["addedBy"]), (&json!(guest.name), &Value::Null));
     let (added, joined) = tokio::join!(host.stage("done"), guest.stage("done"));
     assert_eq!((&added["deviceName"], &joined["deviceName"]), (&json!(guest.name), &json!(host.name)));
     host.sees(guest).await;
