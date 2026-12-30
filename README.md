@@ -2,7 +2,7 @@
 
 SendCopy shares the clipboard and files between macOS, Windows, Android and iOS. Files go directly over the local network when both devices reach each other, and otherwise through a relay that you can run yourself.
 
-Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Android 10 or later) from [Releases](https://github.com/hkilimci/SendCopy/releases/latest). There are no packages for Windows and iOS yet, so build those apps yourself.
+Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Android 10 or later) from [Releases](https://github.com/hkilimci/SendCopy/releases/latest). Get the app for Windows (Windows 10 or later) from the [Microsoft Store](https://apps.microsoft.com/detail/9NVVDQKZT8ZD). The apps for iPhone and iPad are coming soon. Until then, build them yourself.
 
 ## Screenshots
 
@@ -31,7 +31,7 @@ Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Andr
 - `native/android/`: Android app (Kotlin, Jetpack Compose).
 - `native/ios/`: app for iPhone and iPad (Swift, SwiftUI).
 - `native/monitor/`: macOS app for the operator of a relay. It shows groups, devices and transfers. See [Monitor](docs/native-apps.md#monitor).
-- `landing/`: the privacy policy, and a redirect to the website at [azrapps.com/SendCopy](https://azrapps.com/SendCopy/).
+- `landing/`: the privacy policy, and a redirect to the website at [sendcopy.cc](https://sendcopy.cc/).
 - [`docs/transfer-protocol.md`](docs/transfer-protocol.md): the file protocol.
 - [`docs/native-apps.md`](docs/native-apps.md): how the apps use the core, and how to build and test each of them.
 - [`THREAT-MODEL.md`](THREAT-MODEL.md): what SendCopy protects, and against whom.
