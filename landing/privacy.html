@@ -28,7 +28,7 @@ th,td{border:1px solid var(--border);padding:.6rem .75rem;text-align:left;vertic
 <main>
 <a href="https://azrapps.com/SendCopy/">SendCopy</a>
 <h1>Privacy policy</h1>
-<p class="date">Last updated: 29 December 2026</p>
+<p class="date">Last updated: 31 December 2026</p>
 
 <p>This policy covers the SendCopy apps for Android, iPhone, iPad, Mac and Windows and the relay that the apps use at first. Hasan Harun Kilimci is responsible for all of them. Device-specific details are under <a href="#apple">On iPhone, iPad and Mac</a> and <a href="#windows">On Windows</a>. You can reach us at <a href="mailto:contact@azrapps.com">contact@azrapps.com</a>.</p>
 
@@ -36,7 +36,8 @@ th,td{border:1px solid var(--border);padding:.6rem .75rem;text-align:left;vertic
 <ul>
 <li>SendCopy has no accounts, no ads and no advertising trackers. We do not sell your data.</li>
 <li>What you send goes only to the devices that you choose.</li>
-<li>SendCopy has <strong>no end-to-end encryption</strong>. The connection to the relay is encrypted, but the relay itself can read the texts and files that pass through it. We do not look at them and do not keep them after delivery.</li>
+<li>What you send is <strong>encrypted from device to device</strong>. The relay passes texts, files and file names on, but it cannot read them.</li>
+<li>The relay still sees which of your devices send to each other, when, how, and how much.</li>
 <li>The relay keeps a list of finished transfers for up to one year. It holds the names of the devices, the size and the time, but no texts, no files and no file names.</li>
 </ul>
 
@@ -52,12 +53,12 @@ th,td{border:1px solid var(--border);padding:.6rem .75rem;text-align:left;vertic
 <div class="table">
 <table>
 <tr><th>Data</th><th>Why</th><th>How long</th></tr>
-<tr><td>Texts that you send</td><td>To deliver them</td><td>Only during delivery. A text behind a one-time code is stored until the code is used or ends, and is deleted a few minutes later.</td></tr>
-<tr><td>Files that you send</td><td>To deliver them when your devices cannot reach each other directly</td><td>Parts of a file are only in memory during the transfer. They are not written to disk.</td></tr>
-<tr><td>Name, size and checksum of a file</td><td>To continue a transfer after an interruption</td><td>Until one hour after the end of the transfer</td></tr>
-<tr><td>Device: a random ID, public key, name and platform</td><td>To recognize your devices and show them to your group</td><td>Name and group until you leave the group. The ID and the public key stay, so that nobody else can use your ID.</td></tr>
-<tr><td>Known devices: name, platform and your rules for them</td><td>To send to devices outside your group</td><td>Until you remove them</td></tr>
-<tr><td>Devices that you met with a one-time code</td><td>So that you can save each other</td><td>30 days</td></tr>
+<tr><td>Texts that you send, encrypted</td><td>To deliver them</td><td>Only during delivery. The relay does not store them.</td></tr>
+<tr><td>Files that you send, encrypted</td><td>To deliver them when your devices cannot reach each other directly</td><td>Parts of a file are only in memory during the transfer. They are not written to disk.</td></tr>
+<tr><td>Size of a file. Its name, type and checksum only encrypted</td><td>To continue a transfer after an interruption</td><td>Until one hour after the end of the transfer, or at most 7 days if the sending device does not know yet that the file arrived</td></tr>
+<tr><td>Device: public key, an ID made from it, name and platform</td><td>To connect your devices and to show them to each other</td><td>Until one year after the last connection of the device</td></tr>
+<tr><td>Group: which device added or removed which one</td><td>So that each device can check who is in the group</td><td>Until one year after the last device has left it</td></tr>
+<tr><td>Saved devices: the IDs of devices outside your group that may send to you. Their names and your rules stay on your device</td><td>To pass on what they send</td><td>Until you remove them</td></tr>
 <tr><td>List of finished transfers: IDs, names and platforms of both devices, kind, size, route, result and times</td><td>To operate the relay, find faults and plan its capacity</td><td>Up to one year</td></tr>
 <tr><td>Amount of data that each device sent through the relay</td><td>For the monthly limit of your group</td><td>Until the next month begins</td></tr>
 <tr><td>IP address</td><td>To limit abuse, and to let your devices connect</td><td>In memory for a short time. It can be written to the server log when the relay refuses a connection.</td></tr>
@@ -84,7 +85,9 @@ th,td{border:1px solid var(--border);padding:.6rem .75rem;text-align:left;vertic
 <h2>Permissions of the app</h2>
 <ul>
 <li><strong>Clipboard:</strong> SendCopy reads it only when you tap Paste, or when you turned on that copied text goes to your group. Android allows this only while the app is open.</li>
-<li><strong>Camera:</strong> only to scan the QR code of a group. The pictures stay in memory and are not saved.</li>
+<li><strong>Camera:</strong> only to scan the QR code of a group or of a one-time code. The pictures stay in memory and are not saved.</li>
+<li><strong>Notification access:</strong> only if you turn on “Send verification codes”. SendCopy then reads the notifications of your messages app to find such codes. Only the code, the name of its sender and the name of the app leave the phone, encrypted, to the computers that you choose. SendCopy does not store the messages or the codes.</li>
+<li><strong>Bluetooth pairing:</strong> on Android 15 and later, to pair your phone with your computer once. Android shows verification codes only to apps that have such a pairing. Nothing is sent over Bluetooth.</li>
 <li><strong>Notifications:</strong> to show incoming items and running transfers.</li>
 <li><strong>Network, running in the background and start with the phone:</strong> to receive items and to finish transfers.</li>
 <li><strong>Install apps:</strong> only when you open an APK file that you received, or when you install a new version of SendCopy that you did not get from Google Play. Android asks you first, but it can skip the question for later updates of SendCopy itself.</li>
@@ -115,7 +118,7 @@ th,td{border:1px solid var(--border);padding:.6rem .75rem;text-align:left;vertic
 <p>Depending on where you live, you can also have the right to see, correct or move your data, to object to its use, and to complain to a data protection authority. Write to us for this too.</p>
 
 <h2>Security</h2>
-<p>Connections to our relay use TLS. Direct transfers in the local network are encrypted with a key for each transfer. No system is perfectly safe, so do not send passwords or secrets through a relay that you do not trust.</p>
+<p>Texts and files are encrypted on the sending device and can only be read on the receiving one. This is also true for direct transfers in the local network. Connections to our relay use TLS in addition. No system is perfectly safe: the encryption uses well-known methods, but nobody outside the project has reviewed it yet.</p>
 
 <h2>Children</h2>
 <p>SendCopy is not made for children under 13, and we do not knowingly collect their data.</p>

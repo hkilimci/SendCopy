@@ -1,6 +1,6 @@
 # SendCopy
 
-SendCopy shares the clipboard and files between macOS, Windows, Android and iOS. Files go directly over the local network when both devices reach each other, and otherwise through a relay that you can run yourself.
+SendCopy shares the clipboard and files between macOS, Windows, Android and iOS. Files go directly over the local network when both devices reach each other, and otherwise through a relay that you can run yourself. Everything is [encrypted end to end](docs/encryption-protocol.md), so the relay cannot read it.
 
 Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Android 10 or later) from [Releases](https://github.com/hkilimci/SendCopy/releases/latest). There are no packages for Windows and iOS yet, so build those apps yourself.
 
@@ -24,8 +24,8 @@ Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Andr
 ## Architecture
 
 - `backend/`: Go Socket.IO relay, SQLite, authenticated device identity and pairing.
-- `rust-core/`: shared Rust client for connection, identity, pairing, clipboard messages, known devices and file transfers. A transfer continues after an interruption, directly or over the relay.
-- `rust-core/native/`: C ABI 3, Swift, Kotlin/JNI and .NET bindings for native apps.
+- `rust-core/`: shared Rust client for connection, encryption, groups, clipboard messages, saved devices and file transfers. A transfer continues after an interruption, directly or over the relay.
+- `rust-core/native/`: C ABI 4, Swift, Kotlin/JNI and .NET bindings for native apps.
 - `native/macos/`: menu bar app and clipboard manager (Swift, AppKit and SwiftUI).
 - `native/windows/`: Windows app (C#, WinUI 3). It is not signed yet.
 - `native/android/`: Android app (Kotlin, Jetpack Compose).
@@ -33,6 +33,7 @@ Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Andr
 - `native/mcp/`: MCP server inside the Mac app that lets AI agents send text and files to your devices (Rust). See [its README](native/mcp/README.md).
 - `native/monitor/`: macOS app for the operator of a relay. It shows groups, devices and transfers. See [Monitor](docs/native-apps.md#monitor).
 - `landing/`: the privacy policy, and a redirect to the website at [azrapps.com/SendCopy](https://azrapps.com/SendCopy/).
+- [`docs/encryption-protocol.md`](docs/encryption-protocol.md): how devices get to know each other and how everything between them is encrypted.
 - [`docs/transfer-protocol.md`](docs/transfer-protocol.md): the file protocol.
 - [`docs/native-apps.md`](docs/native-apps.md): how the apps use the core, and how to build and test each of them.
 - [`THREAT-MODEL.md`](THREAT-MODEL.md): what SendCopy protects, and against whom.
@@ -68,7 +69,7 @@ The `sendcopy-peer` CLI is a development harness. Native hosts must manage platf
 
 ## Protocol
 
-V2 is the only file protocol. A transfer keeps its ID, moves in chunks of 256 KiB, needs the yes of the receiver, and ends only after the SHA-256 of the whole file is correct. Groups, known devices and one-time codes each have their own authorization. See the [protocol specification](docs/transfer-protocol.md).
+V2 is the only file protocol. A transfer keeps its ID, moves in chunks of 256 KiB, needs the yes of the receiver, and ends only after the SHA-256 of the whole file is correct. Groups, saved devices and one-time codes each have their own authorization. Everything is encrypted on the sending device. See the [protocol specification](docs/transfer-protocol.md).
 
 ## License
 

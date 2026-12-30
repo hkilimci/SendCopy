@@ -17,13 +17,13 @@ SendCopy keeps the things you copy within reach and lets you send them to your o
 • Find and reuse text, links and pictures from your clipboard history.
 • Open the quick paste panel with a keyboard shortcut and paste an earlier item into the app you work in.
 • Search your history, including the text in pictures.
-• Pair your devices with a code or a QR code. You do not need an account.
+• Add your devices with a QR code or with four words. You do not need an account.
 • Send clipboard items and files to your paired devices.
 • Track incoming and outgoing transfers in one place.
 
 Files go directly over your local network when both devices can reach each other, and otherwise through a relay. The relay has a monthly limit. You can also run your own relay.
 
-SendCopy has no ads. The connection to the relay is encrypted, but SendCopy has no end-to-end encryption, so do not send passwords through a relay that you do not trust.
+SendCopy has no ads. Texts, files and file names are encrypted from device to device, so the relay cannot read them. It sees which devices send to each other, when and how much.
 
 ## Short description
 
