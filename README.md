@@ -2,7 +2,7 @@
 
 SendCopy shares the clipboard and files between macOS, Windows, Android and iOS. Files go directly over the local network when both devices reach each other, and otherwise through a relay that you can run yourself.
 
-Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Android 10 or later) from [Releases](https://github.com/hkilimci/SendCopy/releases/latest). There are no packages for Windows and iOS yet, so build those apps yourself.
+Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Android 10 or later) from [Releases](https://github.com/hkilimci/SendCopy/releases/latest). Get the app for Windows (Windows 10 or later) from the [Microsoft Store](https://apps.microsoft.com/detail/9NVVDQKZT8ZD). The apps for iPhone and iPad are coming soon. Until then, build them yourself.
 
 ## Screenshots
 
