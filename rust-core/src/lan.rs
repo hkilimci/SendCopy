@@ -101,7 +101,7 @@ fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn private_address(address: &str) -> Result<SocketAddrV4> {
+pub(crate) fn private_address(address: &str) -> Result<SocketAddrV4> {
     let parsed = address.parse::<SocketAddrV4>()
         .map_err(|_| Error::Protocol("LAN address must be a numeric IPv4 and port".into()))?;
     if parsed.port() == 0 || !parsed.ip().is_private() {

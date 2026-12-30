@@ -11,7 +11,11 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 [dependencies]
 bytes = "1"
 chacha20 = { version = "0.9", features = ["zeroize"] }
+chacha20poly1305 = "0.11"
+hkdf = "0.12"
 hmac = "0.12"
+# The default features bring post-quantum KEMs, which the protocol does not use.
+hpke = { version = "0.15", default-features = false, features = ["alloc", "chacha", "getrandom", "x25519"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -36,4 +40,6 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 
 [dev-dependencies]
+# Builds signatures that a correct signer never makes.
+curve25519-dalek = "4"
 tempfile = "3"

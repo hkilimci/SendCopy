@@ -3,6 +3,7 @@
 mod error;
 mod events;
 pub mod clipboard_bundle;
+pub mod e2e;
 mod disk;
 mod identity;
 mod lan;
