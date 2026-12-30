@@ -11,10 +11,8 @@ struct TransferJob:Codable,Equatable,Identifiable {
     /// Device ID and name of the other side.
     var target="",peer=""
     let bundle:Bool
-    var offer:Data?=nil
-    var oneTimeCode:String?=nil
-    /// "known" for a device outside the group. Nil means the group, also in jobs of earlier versions.
-    var route:String?=nil
+    /// It goes to the device that used a one-time code, which counts for one transfer.
+    var isOneTime=false
     /// The content is safe here; only the confirmation to the sender is missing.
     var saved=false
     /// Why the transfer stopped. It then waits for Retry or Discard.
@@ -53,17 +51,16 @@ struct TransferJob:Codable,Equatable,Identifiable {
         case ("integrity",_) where direction == .send,(_,"conflict") where direction == .send:
             // The relay accepts only the first version of the file under this ID.
             let problem="\(title) has changed since the transfer started."
-            guard oneTimeCode==nil else{let note="\(problem) Create a new code to send it again.";return .drop(End(result:.failed,note:note,message:note))}
+            guard !isOneTime else{let note="\(problem) Create a new code to send it again.";return .drop(End(result:.failed,note:note,message:note))}
             var next=held("\(problem) Retry sends the new version.");next.id=UUID().uuidString.lowercased();return .hold(next)
-        case (_,"declined"),(_,"peer_cancelled"),(_,"not_accepted"),(_,"expired"),(_,"unavailable"),(_,"claim_unavailable"):
-            // The relay accepts a code for one transfer only, so a one-time transfer cannot start again.
-            guard oneTimeCode != nil else{break}
-            return failed("\(e.reason=="claim_unavailable" ? "The code has ended.":e.message) Create a new code to send it again.")
+        case (_,"declined"),(_,"peer_cancelled"),(_,"not_accepted"),(_,"expired"),(_,"unavailable"),(_,"removed"),(_,"not_authorized"):
+            guard isOneTime else{break}
+            return failed("\(e.message) Create a new code to send it again.")
         default:break
         }
         switch (e.code,e.reason){
         case (_,"cancelled"):return .drop(End(result:.cancelled,message:"\(title): transfer cancelled."))
-        case (_,"declined"),(_,"peer_cancelled"),(_,"not_accepted"),(_,"expired"),(_,"unavailable"):
+        case (_,"declined"),(_,"peer_cancelled"),(_,"not_accepted"),(_,"expired"),(_,"unavailable"),(_,"removed"):
             // The relay has closed this ID for good.
             guard direction == .send else{return failed(e.message)}
             var next=held(e.message);next.id=UUID().uuidString.lowercased();return .hold(next)
@@ -105,31 +102,21 @@ extension Array where Element==TransferJob {
     }
 }
 
-/// A six-digit code waiting for another device to claim it.
+/// A code that this Mac shows until another device uses it.
 struct OneTimeShare {
-    let code:String;let expires:Date;let title:String;let job:TransferJob
-    static let codeLength=6
-    /// Keeps digits only, so codes pasted as "123 456" work.
-    static func normalize(_ input:String)->String{String(input.filter{$0.isASCII && $0.isNumber}.prefix(codeLength))}
+    let code:String;let qr:String;let expires:Date;let title:String;let job:TransferJob
 }
 
 /// Permission that the user already gave, so that an offer needs no second question.
 struct ReceiveConsent {
-    private var code:(sender:String,until:Date)?
     private var sender:String?,until=Date.distantPast
     /// Unfinished transfers under "Receive all". A transfer that the user accepted alone is not here,
     /// so it can never extend an old permission.
     private var open:Set<String>=[]
-    /// The user entered a one-time code. It covers one transfer of that sender.
-    mutating func codeEntered(from sender:String,at now:Date){code=(sender,now.addingTimeInterval(600))}
     /// Covers further files of the sender until a pause of two minutes.
     mutating func receiveAll(_ offer:Incoming){sender=offer.senderId;open=[offer.id]}
-    /// Whether the user already agreed to this offer. A yes uses up a one-time code.
+    /// Whether the user already agreed to this offer.
     mutating func covers(_ offer:Incoming,at now:Date)->Bool{
-        if offer.route=="one-time"{
-            guard let code,code.sender==offer.senderId,now<code.until else{return false}
-            self.code=nil;return true
-        }
         if !offer.needsApproval{return true}
         // Clipboard content always needs its own answer.
         guard !offer.bundle,offer.senderId==sender,!open.isEmpty || now<until else{return false}

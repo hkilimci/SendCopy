@@ -185,9 +185,11 @@ enum ClipboardAccess {
     /// Pasteboard contents read on the main thread; `entry` may convert images and belongs on another queue.
     struct Snapshot:@unchecked Sendable{var parts:[ClipPart]=[];var files:[URL]=[];var tiff:Data?;var hasTooManyFiles=false;var isRemote=false}
     /// Text for another device of the user, such as a pairing code. No clipboard history should keep it, also not the one of SendCopy.
-    static func writePrivate(_ text:String,to board:NSPasteboard = .general){
+    /// `onlyHere` also keeps it away from Universal Clipboard.
+    static func writePrivate(_ text:String,to board:NSPasteboard = .general,onlyHere:Bool=false){
         let item=NSPasteboardItem();item.setString(text,forType:.string);item.setString("",forType:NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        board.clearContents();board.writeObjects([item])
+        if onlyHere{board.prepareForNewContents(with:.currentHostOnly)}else{board.clearContents()}
+        board.writeObjects([item])
     }
     static func capture(_ board:NSPasteboard)->ClipEntry?{read(board).flatMap(entry)}
     static func read(_ board:NSPasteboard)->Snapshot?{
@@ -251,11 +253,11 @@ enum Secrets {
         let status=SecItemDelete(query(account) as CFDictionary)
         guard status==errSecSuccess || status==errSecItemNotFound else{throw LocalError.message("Keychain delete failed (\(status)).")}
     }
-    struct Identity:Codable{let id:String;let seed:Data}
-    static func identity()throws->Identity{
-        if let b=try read("identity"){let v=try JSONDecoder().decode(Identity.self,from:b);guard v.seed.count==32,UUID(uuidString:v.id) != nil else{throw LocalError.message("Invalid saved identity.")};return v}
-        guard let seed=SendCopyCore.generateSeed() else{throw LocalError.message("Rust identity generation failed.")}
-        let v=Identity(id:UUID().uuidString.lowercased(),seed:seed);try write(JSONEncoder().encode(v),account:"identity");return v
+    /// The secret of this device. The core makes all its keys from it and encrypts its state with it.
+    static func seed()throws->Data{
+        if let seed=try read("device-seed"){guard seed.count==32 else{throw LocalError.message("Invalid device key.")};return seed}
+        guard let seed=SendCopyCore.generateSeed() else{throw LocalError.message("Rust key generation failed.")}
+        try write(seed,account:"device-seed");return seed
     }
 }
 final class Vault {
@@ -266,7 +268,7 @@ final class Vault {
         let root=base.appendingPathComponent("SendCopyNative",isDirectory:true);let key:SymmetricKey
         if let b=try Secrets.read("vault-key"){guard b.count==32 else{throw LocalError.message("Invalid vault key.")};key=SymmetricKey(data:b)}
         else{
-            if ["history.enc","index.enc","transfers.enc"].contains(where:{FileManager.default.fileExists(atPath:root.appendingPathComponent($0).path)}){throw LocalError.message("Vault key missing; existing data preserved.")}
+            if ["history.enc","index.enc","open-transfers.enc"].contains(where:{FileManager.default.fileExists(atPath:root.appendingPathComponent($0).path)}){throw LocalError.message("Vault key missing; existing data preserved.")}
             key=SymmetricKey(size:.bits256);try Secrets.write(key.withUnsafeBytes{Data($0)},account:"vault-key")
         }
         return try Vault(root:root,key:key)
@@ -281,6 +283,12 @@ final class Vault {
         let path=root.appendingPathComponent(name+".enc");guard FileManager.default.fileExists(atPath:path.path) else{return nil}
         let plain=try AES.GCM.open(AES.GCM.SealedBox(combined:Data(contentsOf:path)),using:key)
         return binary ? try PropertyListDecoder().decode(type,from:plain):try JSONDecoder().decode(type,from:plain)
+    }
+    /// The core keeps its state here. A backup without the key from the Keychain would be worth nothing, and with it a second device with the same keys.
+    func coreFolder()throws->URL{
+        var folder=root.appendingPathComponent("core",isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        var values=URLResourceValues();values.isExcludedFromBackup=true;try folder.setResourceValues(values);return folder
     }
     func remove(_ name:String)throws{let path=root.appendingPathComponent(name+".enc");if FileManager.default.fileExists(atPath:path.path){try FileManager.default.removeItem(at:path)}}
     func workdir(_ id:String)throws->URL{

@@ -28,16 +28,17 @@ private final class CoreThread:Thread, @unchecked Sendable {
 /// Immutable handle. Rust runs commands of different lanes at the same time.
 final class CoreDriver: @unchecked Sendable {
     private let core=SendCopyCore()
-    /// `command` keeps short commands in order, `events` waits for relay events,
-    /// and `own` gives a transfer its own thread.
-    enum Lane{case command,events,own}
-    private let commands=CoreThread(),events=CoreThread()
+    /// `command` keeps short commands in order, `local` has those that never wait for the relay, `events` waits for events,
+    /// and `own` gives a transfer its own thread. A text also gets one, because its receipt can take 15 seconds.
+    enum Lane{case command,local,events,own}
+    private let commands=CoreThread(),local=CoreThread(),events=CoreThread()
     /// Another device can close a connection while the core writes to it. The core then gets an error, and the signal must not end the app.
     init(){signal(SIGPIPE,SIG_IGN)}
-    deinit{commands.finish();events.finish()}
+    deinit{commands.finish();local.finish();events.finish()}
     private func run(_ lane:Lane,_ job:@escaping ()->Void){
         switch lane{
         case .command:commands.async(job)
+        case .local:local.async(job)
         case .events:events.async(job)
         case .own:
             let thread=Thread{autoreleasepool{job()}}
@@ -54,16 +55,17 @@ final class CoreDriver: @unchecked Sendable {
     @discardableResult func call(_ request:[String:Any],on lane:Lane = .command)async throws->Any{
         let requestJSON=try json(request)
         return try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<Any,Error>) in
-            run(lane){do{guard let core=self.core else{throw LocalError.message("Rust ABI 3 library unavailable.")}
+            run(lane){do{guard let core=self.core else{throw LocalError.message("Rust ABI 4 library unavailable.")}
                 continuation.resume(returning:try self.decode(core.call(requestJSON)))
             }catch{continuation.resume(throwing:error)}}
         }
     }
-    func connect(server:String,identity:Secrets.Identity,name:String)async throws{
+    /// `reset` starts again as a new device, for a state that the core cannot read.
+    func connect(server:String,folder:URL,seed:Data,name:String,reset:Bool)async throws{
         let _:Any=try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<Any,Error>) in
-            run(.command){do{guard let core=self.core else{throw LocalError.message("Rust ABI 3 library unavailable.")}
-                let config=try self.json(["server":server,"deviceId":identity.id,"deviceName":name,"platform":"macos"])
-                continuation.resume(returning:try self.decode(core.connect(configurationJSON:config,seed:identity.seed)))
+            run(.command){do{guard let core=self.core else{throw LocalError.message("Rust ABI 4 library unavailable.")}
+                let config=try self.json(["server":server,"stateDirectory":folder.path,"deviceName":name,"platform":"macos","reset":reset])
+                continuation.resume(returning:try self.decode(core.connect(configurationJSON:config,seed:seed)))
             }catch{continuation.resume(throwing:error)}}
         }
     }
@@ -104,62 +106,96 @@ struct RelayUsage:Equatable{
     var warning:String{"Your group has used \(group) of relay traffic for this month. Files between devices on the same network do not count."}
 }
 /// A device that content can be sent to.
-struct Peer:Identifiable{
+struct Peer:Identifiable,Equatable{
     let id:String;let name:String;let platform:String;let online:Bool
-    /// How the relay allows the transfer: "paired" inside the group, "known" for a known device.
-    var route="paired"
-    init(id:String,name:String,platform:String,online:Bool,route:String){self.id=id;self.name=name;self.platform=platform;self.online=online;self.route=route}
+    /// The user wants the verification codes of this phone on this Mac.
+    var sendsCodes=false
+    init(id:String,name:String,platform:String,online:Bool){self.id=id;self.name=name;self.platform=platform;self.online=online}
     init?(_ v:[String:Any]){
-        guard let id=v["deviceId"] as? String else{return nil};self.id=id;name=v["deviceName"] as? String ?? id;platform=v["platform"] as? String ?? "";online=v["isConnected"] as? Bool ?? false
+        guard let id=v["deviceId"] as? String else{return nil}
+        self.id=id;name=v["deviceName"] as? String ?? "New device";platform=v["platform"] as? String ?? "";online=v["isConnected"] as? Bool ?? false;sendsCodes=v["sendsCodes"] as? Bool ?? false
+    }
+    var isPhone:Bool{platform=="android"}
+}
+/// The group of this Mac.
+struct DeviceGroup:Equatable{
+    /// The four words. They are nil until the relay has answered.
+    let code:String?
+    let members:[Peer]
+    /// Why nothing is sent now.
+    let problem:String?
+    init?(_ v:[String:Any]?){
+        guard let v else{return nil}
+        code=v["pairingCode"] as? String;members=(v["members"] as? [[String:Any]] ?? []).compactMap(Peer.init)
+        if let warning=v["warning"] as? [String:Any]{
+            if let name=warning["deviceName"] as? String{problem="\(name) knows a different version of this group, so nothing is sent. Leave the group on one of the two devices and join again."}
+            else{problem="The devices of this group do not agree on its members, so nothing is sent. Leave the group and join again."}
+        }else{problem=v["isStopped"] as? Bool==true ? "Checking the group…":nil}
     }
 }
-/// What happens when a known device sends something. Each device decides this for itself.
+/// What happens when a saved device sends something. Each device decides this for itself.
 enum DeviceRule:String,CaseIterable{
-    case ask,allow,oneTimeCode
-    var label:String{switch self{case .ask:return "Ask before receiving";case .allow:return "Always allow";case .oneTimeCode:return "One-time code only"}}
+    case ask,allow,deny
+    var label:String{switch self{case .ask:return "Ask before receiving";case .allow:return "Always allow";case .deny:return "One-time code only"}}
 }
 /// A saved device outside the group.
 struct KnownDevice:Identifiable,Equatable{
-    let id:String;let name:String;let platform:String;let online:Bool
-    /// What this Mac does when the device sends something.
-    let rule:DeviceRule
-    /// What the device does when this Mac sends something. It is nil until the device has saved this Mac too.
-    let remoteRule:DeviceRule?
-    let tag:String
+    let peer:Peer;let rule:DeviceRule;let tag:String
+    var id:String{peer.id}
+    var name:String{peer.name}
     init?(_ v:[String:Any]){
-        guard let id=v["knownDeviceId"] as? String else{return nil}
-        self.id=id;name=v["knownDeviceName"] as? String ?? id;platform=v["knownDevicePlatform"] as? String ?? "";online=v["isConnected"] as? Bool ?? false
-        // Older entries can carry "deny", which now also means that only a code works.
-        rule=DeviceRule(rawValue:v["action"] as? String ?? "") ?? .oneTimeCode
-        remoteRule=(v["remoteAction"] as? String).map{DeviceRule(rawValue:$0) ?? .oneTimeCode}
-        tag=v["tag"] as? String ?? ""
+        guard let peer=Peer(v),let rule=DeviceRule(rawValue:v["rule"] as? String ?? "") else{return nil}
+        self.peer=peer;self.rule=rule;tag=v["tag"] as? String ?? ""
     }
-    /// The device takes content from this Mac without a code.
-    var reachable:Bool{remoteRule == .ask || remoteRule == .allow}
-    var peer:Peer{Peer(id:id,name:name,platform:platform,online:online,route:"known")}
+    var state:String{peer.online ? peer.platform:"\(peer.platform) · offline, or it has not saved this Mac"}
 }
 /// A device that exchanged a one-time code with this Mac and can be saved.
 struct Contact:Identifiable,Equatable{
-    let device:String;let name:String;let platform:String;let fingerprint:String;let met:String
-    /// A new code brings back a suggestion that the user has dismissed.
-    var id:String{"\(device)|\(met)"}
+    let id:String;let name:String;let platform:String
     init?(_ v:[String:Any]){
-        guard let device=v["deviceId"] as? String else{return nil}
-        self.device=device;name=v["deviceName"] as? String ?? device;platform=v["platform"] as? String ?? "";fingerprint=v["fingerprint"] as? String ?? "";met=v["metAt"] as? String ?? ""
+        guard let id=v["deviceId"] as? String else{return nil}
+        self.id=id;name=v["deviceName"] as? String ?? "A device";platform=v["platform"] as? String ?? ""
     }
 }
-/// A device that entered the name of this group and waits for a member.
+/// A device that waits for a member, because somebody typed the words of this group on it. Nothing else is known about it yet.
 struct JoinRequest:Identifiable,Equatable{
-    let id:String;let name:String;let platform:String
-    init?(_ v:[String:Any]){guard let id=v["deviceId"] as? String else{return nil};self.id=id;name=v["deviceName"] as? String ?? id;platform=v["platform"] as? String ?? ""}
+    let id:String
+    init?(_ v:[String:Any]){guard let id=v["meetingId"] as? String else{return nil};self.id=id}
 }
-struct Incoming:Identifiable{
-    let id:String;let name:String;let sender:String;let senderId:String;let route:String;let size:Int;let raw:[String:Any]
-    var bundle:Bool{name=="sendcopy-clipboard.scclip"}
-    /// False when the sender is in this group, or is a known device that is always allowed.
+struct Incoming:Identifiable,Equatable{
+    let id:String;let name:String;let sender:String;let senderId:String;let size:Int64
+    let bundle:Bool
+    /// The core knows the sender and the rules of the user.
     let needsApproval:Bool
     init?(_ v:[String:Any]){
-        guard let id=v["transferId"] as? String,UUID(uuidString:id) != nil,let name=v["fileName"] as? String,let size=v["fileSize"] as? Int,size>0 else{return nil}
-        self.id=id;self.name=name;self.size=size;sender=v["senderDeviceName"] as? String ?? "Device";senderId=v["senderDeviceId"] as? String ?? "";route=v["route"] as? String ?? "";needsApproval=v["needsApproval"] as? Bool ?? true;raw=v
+        guard let id=v["transferId"] as? String,UUID(uuidString:id) != nil,let name=v["fileName"] as? String,let size=(v["fileSize"] as? NSNumber)?.int64Value,size>0 else{return nil}
+        self.id=id;self.name=name;self.size=size;sender=v["senderDeviceName"] as? String ?? "Device";senderId=v["senderDeviceId"] as? String ?? ""
+        bundle=v["content"] as? String=="clipboard";needsApproval=v["needsApproval"] as? Bool ?? true
+    }
+}
+/// A text from a saved device that the user has to accept first.
+struct WaitingText:Identifiable,Equatable{
+    /// The core keeps as many. The oldest one gives way.
+    static let limit=16
+    let id:String;let sender:String
+    init?(_ v:[String:Any]){guard let id=v["messageId"] as? String else{return nil};self.id=id;sender=v["deviceName"] as? String ?? "another device"}
+}
+/// What became of a text that this Mac sent.
+struct SentText:Equatable{
+    enum State:String{case received,waiting,accepted,declined,unconfirmed,offline}
+    let device:String;let state:State
+    init?(_ v:[String:Any]){
+        guard let device=v["deviceId"] as? String,let state=State(rawValue:v["state"] as? String ?? "") else{return nil}
+        self.device=device;self.state=state
+    }
+    /// Nil if the device has it.
+    func problem(_ name:String)->String?{
+        switch state{
+        case .received,.accepted:return nil
+        case .waiting:return "\(name) has to accept the text."
+        case .declined:return "\(name) declined the text."
+        case .unconfirmed:return "\(name) may not have received the text."
+        case .offline:return "\(name) is offline."
+        }
     }
 }

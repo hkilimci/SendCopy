@@ -14,7 +14,7 @@ struct MainView:View {
     var body:some View{
         NavigationSplitView{
             List(AppSection.allCases,selection:Binding(get:{model.section},set:{if let next=$0{model.section=next}})){section in
-                Label(section.rawValue,systemImage:section.symbol).badge(section == .transfers ? model.offers.count:section == .devices ? model.joinRequests.count:section == .settings && model.updateReady ? 1:0)
+                Label(section.rawValue,systemImage:section.symbol).badge(section == .transfers ? model.offers.count:section == .devices ? model.joinRequests.count+(model.meeting?.purpose == .join && model.meeting?.needsUser==true ? 1:0):section == .settings && model.updateReady ? 1:0)
             }.navigationSplitViewColumnWidth(min:150,ideal:170,max:220)
         }detail:{
             VStack(spacing:0){
@@ -27,6 +27,18 @@ struct MainView:View {
                 StatusFooter(model:model)
             }.navigationTitle(model.section.rawValue)
         }.frame(minWidth:720,minHeight:460)
+        .alert(model.question == .forgetGroup ? "Forget this group?":"Start again as a new device?",isPresented:Binding(get:{model.question != nil},set:{if !$0{model.question=nil}}),presenting:model.question){question in
+            switch question{
+            case .startAgain:Button("Start again",role:.destructive){model.connect(reset:true)}
+            case .forgetGroup:Button("Forget",role:.destructive){model.forgetGroup()}
+            }
+            Button("Cancel",role:.cancel){}
+        }message:{question in
+            switch question{
+            case .startAgain:Text("SendCopy cannot open the keys of this Mac. As a new device it has to join its group again. Your history stays.")
+            case .forgetGroup:Text("The relay did not answer. Forget the group only on this Mac? The other devices show it until one of them removes it.")
+            }
+        }
     }
 }
 
@@ -94,16 +106,6 @@ struct DevicesView:View {
     /// Group device that the user wants to remove.
     @State private var removing:Peer?
     @State private var confirmLeave=false
-    @State private var showsCode=false
-    private func state(_ device:KnownDevice)->String{
-        let platform=device.online ? device.platform:"\(device.platform) · offline"
-        switch device.remoteRule{
-        case .ask:return "\(platform) · asks before it receives"
-        case .allow:return platform
-        case .oneTimeCode:return "\(device.platform) · receives only with a one-time code"
-        case nil:return "\(device.platform) · has not saved this Mac, needs a one-time code"
-        }
-    }
     private func sendButton(_ peer:Peer)->some View{
         Button(model.selectedFiles.isEmpty ? "Send files…" : "Send"){
             if model.selectedFiles.isEmpty{model.chooseFiles(peer)}else{model.sendSelectedFiles(to:peer)}
@@ -148,23 +150,12 @@ struct DevicesView:View {
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }else{
             Form{
-                if !model.joinRequests.isEmpty{Section("Waiting for your answer"){JoinCards(model:model)}}
-                if model.joining != nil{
-                    Section("Join group"){
-                        LabeledContent{Button("Cancel"){model.cancelJoin()}}label:{Text("Waiting for approval…");Text("Accept this Mac on any device of the group.")}
-                    }
-                }else if model.pairingCode.isEmpty{
+                if model.meeting?.purpose == .join || !model.joinRequests.isEmpty || !model.joined.isEmpty{Section{MeetingCard(model:model,purpose:.join);JoinCards(model:model)}}
+                if let group=model.group{
                     Section{
-                        LabeledContent("New group"){Button("Create group"){model.newPairing()}}
-                        VStack(alignment:.leading,spacing:8){
-                            VStack(alignment:.leading,spacing:2){Text("Join group");Text("The four words of its pairing code").font(.caption).foregroundStyle(.secondary)}
-                            HStack{PairingCodeField(words:$model.pairingWords,submit:{model.join()});Button("Join"){model.join()}.disabled(!model.pairingWords.isComplete)}
-                        }
-                    }header:{Text("Your group")}footer:{Text("Devices in one group send to each other without asking. A device of the group has to accept each new one.").font(.caption).foregroundStyle(.secondary)}.disabled(model.busy)
-                }else{
-                    Section{
-                        if model.peers.isEmpty{Text("No other devices yet. Scan the QR code of this group with your other device or enter its four words there, then accept it here.").foregroundStyle(.secondary)}
-                        ForEach(model.peers){peer in
+                        if let problem=group.problem{Label(problem,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
+                        if group.members.isEmpty{Text("No other devices yet. Add one with the button below.").foregroundStyle(.secondary)}
+                        ForEach(group.members){peer in
                             target(peer){
                                 Circle().fill(peer.online ? Color.green:Color.secondary).frame(width:8,height:8)
                                 VStack(alignment:.leading){Text(peer.name);Text(peer.online ? peer.platform:"\(peer.platform) · offline").font(.caption).foregroundStyle(.secondary)}
@@ -173,44 +164,52 @@ struct DevicesView:View {
                                 Button{removing=peer}label:{Image(systemName:"minus.circle")}.buttonStyle(.borderless).disabled(model.busy).help("Remove device")
                             }
                         }
-                    }header:{Text("Devices")}footer:{Text("Drop files on a device to send them.").font(.caption).foregroundStyle(.secondary)}
+                    }header:{Text("Devices")}footer:{Text("Drop files on a device to send them. Everything is encrypted from device to device.").font(.caption).foregroundStyle(.secondary)}
                     Section("Group"){
                         LabeledContent{
-                            Button{showsCode=true}label:{Image(systemName:"qrcode")}.help("Show QR code").accessibilityLabel("Show QR code")
-                                .popover(isPresented:$showsCode,arrowEdge:.bottom){PairingQR(code:model.pairingCode)}
-                        }
-                            label:{Text("Pairing code");Text("A device that enters it asks to join. Any device of the group can accept it.")}
+                            Button("Add a device…"){model.showsGroupCode=true}.disabled(group.code==nil || group.problem != nil)
+                                .popover(isPresented:$model.showsGroupCode,arrowEdge:.bottom){GroupCodeView(model:model)}
+                        }label:{Text("New device");Text("It scans a QR code or enters four words.")}
                         LabeledContent("This Mac"){Button("Leave group…",role:.destructive){confirmLeave=true}.disabled(model.busy)}
                             .alert("Leave this group?",isPresented:$confirmLeave){
                                 Button("Leave",role:.destructive){model.leave()}
                                 Button("Cancel",role:.cancel){}
-                            }message:{Text(model.peers.isEmpty ? "No other device is in this group, so it ends.":"To come back, enter the pairing code again. A device of the group has to accept this Mac.")}
+                            }message:{Text(group.members.isEmpty ? "No other device is in this group, so it ends.":"To come back, this Mac has to be added again on a device of the group.")}
                     }
+                    CodeSection(model:model)
+                }else if model.meeting?.purpose != .join{
+                    Section{
+                        LabeledContent("New group"){Button("Create group"){model.createGroup()}}
+                        VStack(alignment:.leading,spacing:8){
+                            VStack(alignment:.leading,spacing:2){Text("Join group");Text("The four words of the group, from one of its devices").font(.caption).foregroundStyle(.secondary)}
+                            HStack{PairingCodeField(words:$model.pairingWords,submit:{model.join()});Button("Join"){model.join()}.disabled(!model.pairingWords.isComplete)}
+                        }
+                    }header:{Text("Your group")}footer:{Text("Devices in one group send to each other without asking. Everything is encrypted from device to device.").font(.caption).foregroundStyle(.secondary)}.disabled(model.busy)
                 }
                 Section{
                     ContactRows(model:model)
                     if model.known.isEmpty,model.suggestions.isEmpty{Text("Devices that you exchange a one-time code with can be saved here.").foregroundStyle(.secondary)}
                     ForEach(model.known){device in
                         target(device.peer){
-                            Circle().fill(device.online ? Color.green:Color.secondary).frame(width:8,height:8)
+                            Circle().fill(device.peer.online ? Color.green:Color.secondary).frame(width:8,height:8)
                             VStack(alignment:.leading){
                                 HStack(spacing:6){Text(device.name);if !device.tag.isEmpty{Text(device.tag).font(.caption2).padding(.horizontal,6).padding(.vertical,2).background(Color.accentColor.opacity(0.15),in:Capsule())}}
-                                Text(state(device)).font(.caption).foregroundStyle(.secondary)
+                                Text(device.state).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if device.reachable{sendButton(device.peer)}
+                            if device.peer.online{sendButton(device.peer)}
                             else{Button("Send with code…"){sendWithCode()}.disabled(!model.canShare || model.selectedFiles.count>1).help("Creates a one-time code for one file")}
                             Button{editing=editing==device.id ? nil:device.id}label:{Image(systemName:"slider.horizontal.3")}.buttonStyle(.borderless).help("Settings of this device").accessibilityLabel("Settings of \(device.name)")
                         }
                         // These are several rows. With an ID of their own, which `.id` gives to each of them, the list mixes them up with the row above.
                         if editing==device.id{KnownDeviceSettings(model:model,device:device){editing=nil}}
                     }
-                }header:{Text("Known devices")}footer:{Text("Devices outside your group. Each device decides for itself how it receives.").font(.caption).foregroundStyle(.secondary)}
+                }header:{Text("Known devices")}footer:{Text("Devices outside your group. Each device decides for itself how it receives, so both have to save each other to send both ways.").font(.caption).foregroundStyle(.secondary)}
             }.formStyle(.grouped)
             .alert("Remove \(removing?.name ?? "")?",isPresented:Binding(get:{removing != nil},set:{if !$0{removing=nil}}),presenting:removing){peer in
                 Button("Remove",role:.destructive){model.removePeer(peer)}
                 Button("Cancel",role:.cancel){}
-            }message:{_ in Text("It leaves the group and its open transfers end. To come back, it has to enter the pairing code and be accepted again.")}
+            }message:{_ in Text("It leaves the group and its open transfers end. To come back, it has to be added again.")}
         }
     }
 }
@@ -249,6 +248,23 @@ struct KnownDeviceSettings:View {
     }
 }
 
+/// Phones that send the codes of their messages to this Mac.
+struct CodeSection:View {
+    @ObservedObject var model:AppModel
+    var body:some View{
+        let phones=model.peers.filter(\.isPhone)
+        if !phones.isEmpty{
+            Section{
+                ForEach(phones){phone in Toggle(isOn:Binding(get:{phone.sendsCodes},set:{model.set(codes:$0,from:phone)})){Text("Codes from \(phone.name)")}.disabled(model.busy)}
+                if phones.contains(where:\.sendsCodes){
+                    LabeledContent{Button("Open Bluetooth settings…"){if let url=URL(string:"x-apple.systempreferences:com.apple.BluetoothSettings"){NSWorkspace.shared.open(url)}}}
+                        label:{Text("Phone with Android 15 or later");Text("It has to be paired with this Mac once. It finds the Mac only while these settings are open.")}
+                }
+            }header:{Text("Verification codes")}footer:{Text("A code from the messages of the phone goes to the clipboard of this Mac for \(Int(ReceivedCode.lifetime)) seconds, and not into the history. Turn it on there too: Settings, Send verification codes.").font(.caption).foregroundStyle(.secondary)}
+        }
+    }
+}
+
 struct UsageSection:View {
     let usage:RelayUsage
     var body:some View{
@@ -275,12 +291,15 @@ struct TransfersView:View {
     }
     var body:some View{
         Form{
-            if !model.offers.isEmpty || model.textOffer != nil{Section("Incoming"){IncomingCards(model:model)}}
+            if !model.offers.isEmpty || !model.waitingTexts.isEmpty{Section("Incoming"){IncomingCards(model:model)}}
             Section{
-                if let share=model.oneTime{
+                if model.meeting?.purpose == .transfer{MeetingCard(model:model,purpose:.transfer)}
+                else if let share=model.oneTime{
                     VStack(spacing:6){
-                        Text(share.code.prefix(3)+" "+share.code.suffix(3)).font(.system(size:34,weight:.semibold,design:.monospaced)).textSelection(.enabled).accessibilityLabel(share.code.map(String.init).joined(separator:" "))
+                        QRImage(text:share.qr,label:"QR code for one transfer")
+                        Text(Meeting.spaced(share.code)).font(.system(size:34,weight:.semibold,design:.monospaced)).textSelection(.enabled).accessibilityLabel(share.code.map(String.init).joined(separator:" "))
                         Text(share.title).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                        Text("Scan this with SendCopy on the other device, or enter the code there and type its number here.").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         TimelineView(.periodic(from:.now,by:1)){context in Text("Expires in \(max(0,Int(share.expires.timeIntervalSince(context.date).rounded(.up)))) s").font(.caption).monospacedDigit()}
                         Button("Cancel"){model.cancelShare()}
                     }.frame(maxWidth:.infinity).padding(.vertical,6)
@@ -294,10 +313,10 @@ struct TransfersView:View {
                 }
                 HStack{
                     TextField("Receive",text:$model.codeInput,prompt:Text("six-digit code")).onSubmit{model.claimCode()}
-                    Button("Receive"){model.claimCode()}.disabled(!model.connected || model.busy || OneTimeShare.normalize(model.codeInput).count != OneTimeShare.codeLength)
+                    Button("Receive"){model.claimCode()}.disabled(!model.connected || model.busy || model.meeting != nil || Meeting.digits(model.codeInput).count<Meeting.numberLength)
                 }
                 ContactRows(model:model)
-            }header:{Text("One-time code")}footer:{Text("For a device outside your group, on the same relay. No pairing needed.").font(.caption).foregroundStyle(.secondary)}
+            }header:{Text("One-time code")}footer:{Text("For a device outside your group, on the same relay.").font(.caption).foregroundStyle(.secondary)}
             Section{
                 if model.transfers.isEmpty{Text(model.recentTransfers.isEmpty ? "No transfers.":"No open transfers.").foregroundStyle(.secondary)}
                 ForEach(model.transfers){job in

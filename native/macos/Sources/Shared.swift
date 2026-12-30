@@ -44,24 +44,10 @@ struct SendItems:View {
     var share:()->Void={}
     var body:some View{
         ForEach(model.peers.filter{$0.online}){peer in Button(peer.name){model.send(item,to:peer)}.disabled(!model.canSend || (model.busy && item.files.isEmpty))}
-        let known=model.outside.filter{$0.online && $0.reachable}
+        let known=model.outside.filter(\.peer.online)
         if !known.isEmpty{Section("Known devices"){ForEach(known){device in Button(device.name){model.send(item,to:device.peer)}.disabled(!model.canSend || (model.busy && item.files.isEmpty))}}}
         Divider()
         Button("Send with one-time code"){model.share(item);share()}.disabled(!model.canShare || item.files.count>1)
-    }
-}
-/// Devices that ask to join this group.
-struct JoinCards:View {
-    @ObservedObject var model:AppModel
-    var body:some View{
-        ForEach(model.joinRequests){request in
-            HStack{
-                VStack(alignment:.leading,spacing:2){Text("\(request.name) wants to join your group").lineLimit(1);Text(request.platform).font(.caption).foregroundStyle(.secondary)}
-                Spacer()
-                Button("Decline"){model.answer(request,accept:false)}
-                Button("Accept"){model.answer(request,accept:true)}.buttonStyle(.borderedProminent)
-            }.padding(10).background(Color.accentColor.opacity(0.09),in:RoundedRectangle(cornerRadius:9)).disabled(model.busy)
-        }
     }
 }
 /// Devices of the last one-time codes, which the user can save.
@@ -70,7 +56,7 @@ struct ContactRows:View {
     var body:some View{
         ForEach(model.suggestions){contact in
             HStack{
-                VStack(alignment:.leading){Text("Save \(contact.name)?").lineLimit(1);Text("Then you can send to each other without a code.").font(.caption).foregroundStyle(.secondary)}
+                VStack(alignment:.leading){Text("Save \(contact.name)?").lineLimit(1);Text("It can then send to this Mac without a code. To send there, it has to save this Mac too.").font(.caption).foregroundStyle(.secondary)}
                 Spacer()
                 Button("Not now"){model.dismiss(contact)}
                 Button("Save"){model.save(contact)}.disabled(!model.connected || model.busy)
@@ -85,17 +71,17 @@ struct IncomingCards:View {
         ForEach(model.offers){offer in
             VStack(alignment:.leading,spacing:7){
                 Label(offer.bundle ? "Incoming clipboard":"Incoming file",systemImage:"arrow.down.circle.fill").font(.subheadline.weight(.medium))
-                Text("\(offer.sender) · \(ByteCountFormatter.string(fromByteCount:Int64(offer.size),countStyle:.file))").font(.caption).foregroundStyle(.secondary)
+                Text("\(offer.sender) · \(ByteCountFormatter.string(fromByteCount:offer.size,countStyle:.file))").font(.caption).foregroundStyle(.secondary)
                 if !offer.bundle{Text(offer.name).lineLimit(1).font(.caption)}
                 HStack{
                     Button("Decline"){model.reject(offer)};Spacer()
-                    if !offer.bundle && offer.route != "one-time"{Button("Receive all"){model.accept(offer,all:true)}.help("Also accept the next files from \(offer.sender) until none arrive for two minutes")}
+                    if !offer.bundle{Button("Receive all"){model.accept(offer,all:true)}.help("Also accept the next files from \(offer.sender) until none arrive for two minutes")}
                     Button("Receive"){model.accept(offer)}.buttonStyle(.borderedProminent)
                 }
             }.padding(10).background(Color.accentColor.opacity(0.09),in:RoundedRectangle(cornerRadius:9))
         }
-        if let offer=model.textOffer{
-            HStack{Label("Text from \((offer["from"] as? [String:Any])?["deviceName"] as? String ?? "another device")",systemImage:"text.bubble").lineLimit(1);Spacer();Button("Decline"){model.respondText(false)};Button("Accept"){model.respondText(true)}}.font(.caption).disabled(model.busy)
+        ForEach(model.waitingTexts){text in
+            HStack{Label("Text from \(text.sender)",systemImage:"text.bubble").lineLimit(1);Spacer();Button("Decline"){model.answer(text,accept:false)};Button("Accept"){model.answer(text,accept:true)}}.font(.caption).disabled(model.busy)
         }
     }
 }
@@ -156,25 +142,6 @@ struct PairingCodeField:View {
                 .autocorrectionDisabled().focused($focus,equals:box).accessibilityLabel("Word \(box+1) of \(PairingWords.count)")
                 .onSubmit{if words.isComplete{submit()}else{focus=words.words.firstIndex(of:"")}}
         }}
-    }
-}
-/// The pairing code for the camera of a phone, and its words for a computer.
-struct PairingQR:View {
-    let code:String
-    @Environment(\.dismiss) private var dismiss
-    @State private var copied=false
-    var body:some View{
-        VStack(spacing:10){
-            // A scanner needs dark modules on a light ground, also in the dark appearance.
-            if let image=QRCode.image(code){Image(nsImage:image).interpolation(.none).resizable().frame(width:200,height:200).padding(14).background(.white,in:RoundedRectangle(cornerRadius:10)).accessibilityLabel("QR code of the pairing code")}
-            // Not selectable, because a normal copy of the words would enter the history.
-            Text(code).font(.system(.callout,design:.monospaced))
-            Text("In SendCopy on the phone, open Devices and tap Scan QR code. On a computer, enter the four words. Then accept the device here.").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(width:240)
-            HStack{
-                Button(copied ? "Copied":"Copy"){ClipboardAccess.writePrivate(code);copied=true}
-                Button("Done"){dismiss()}.keyboardShortcut(.defaultAction)
-            }
-        }.padding(16)
     }
 }
 enum QRCode {

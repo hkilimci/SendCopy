@@ -15,7 +15,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate{
     private var model:AppModel?
     private var hotKey:EventHotKeyRef?
     private var handler:EventHandlerRef?
-    private var observer:AnyCancellable?
+    private var observer:AnyCancellable?,questions:AnyCancellable?
+    private let codes=CodeWindow()
     func applicationDidFinishLaunching(_ notification:Notification){
         // Restrict plaintext staging files and other app-created files.
         umask(0o077)
@@ -77,9 +78,12 @@ final class AppDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate{
         panel.onKey={[weak self] event in self?.handle(event) ?? false}
         panel.contentView=NSHostingView(rootView:ClipboardPanel(model:model,list:model.panelList,close:{[weak self] in self?.hide()},quit:{[weak self] in self?.askToQuit(nil)},paste:{[weak self] entry,plain in self?.paste(entry,plain:plain)},openMain:{[weak self] section in self?.showMain(section)},togglePreview:{[weak self] in self?.togglePreview()}))
         self.panel=panel
-        observer=model.$offers.combineLatest(model.$textOffer,model.$joinRequests).map{!$0.isEmpty || $1 != nil || !$2.isEmpty}.removeDuplicates().combineLatest(model.$plainIcon).sink{[weak self] waiting,plain in
+        let offers=model.$offers.combineLatest(model.$waitingTexts).map{!$0.isEmpty || !$1.isEmpty},devices=model.$joinRequests.combineLatest(model.$meeting).map{!$0.isEmpty || $1?.needsUser==true}
+        observer=offers.combineLatest(devices).map{$0 || $1}.removeDuplicates().combineLatest(model.$plainIcon).sink{[weak self] waiting,plain in
             self?.statusItem?.button?.image=Logo.image(attention:waiting,plain:plain)
         }
+        questions=model.$question.sink{[weak self] question in if question != nil{DispatchQueue.main.async{self?.showMain(.devices)}}}
+        model.showCode={[weak self] in self?.codes.show($0)}
         NSApp.mainMenu=mainMenu()
         installHotKeyHandler()
         activate(model.shortcut)

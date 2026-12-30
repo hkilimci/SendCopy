@@ -73,7 +73,7 @@ struct Smoke{
             browser.update(ClipHistory(entries:items));browser.selection=items[1].id;browser.update(ClipHistory(entries:[items[0],items[2]]));try check(browser.selected?.id==items[2].id,"after a deletion the next item is selected")
             browser.update(ClipHistory(entries:[items[0]]));try check(browser.selected?.id==items[0].id,"after the deletion of the last item the one before it is selected")
         }
-        try check(OneTimeShare.normalize(" 123-456 7")=="123456" && OneTimeShare.normalize("12a")=="12","one-time code input")
+        try check(Meeting.digits(" 123-456 7")=="123456" && Meeting.digits("12a")=="12" && Meeting.spaced("123456")=="123 456","a number and a code can have a space")
         try Data("x".utf8).write(to:root.appendingPathComponent("a.txt"))
         try check(FileRules.destination(for:"../../a.txt",in:root).path==root.appendingPathComponent("a 2.txt").path,"received name stays in folder and does not overwrite")
         try check(FileRules.destination(for:"..",in:root).lastPathComponent=="Received file" && FileRules.destination(for:".zshrc",in:root).lastPathComponent=="zshrc","unsafe received names")
@@ -90,9 +90,9 @@ struct Smoke{
         try check(jobs[1].outcome(of:failure("disconnected")) == .wait && jobs[1].outcome(of:failure("retry_later","rate_limited")) == .wait,"connection trouble continues without the user")
         guard case .hold(let reissued)=jobs[1].outcome(of:failure("rejected","declined")) else{throw TestFailure()}
         try check(reissued.id != "2" && reissued.problem=="why" && reissued.path==jobs[1].path,"a closed offer is retried under a new ID")
-        var shared=jobs[1];shared.oneTimeCode="123456"
+        var shared=jobs[1];shared.isOneTime=true
         func failed(_ note:String,_ message:String)->TransferJob.Outcome{.drop(TransferJob.End(result:.failed,note:note,message:message))}
-        try check(shared.outcome(of:failure("rejected","declined")) == failed("why Create a new code to send it again.","a.txt: why Create a new code to send it again.") && shared.outcome(of:failure("rejected","claim_unavailable")) == failed("The code has ended. Create a new code to send it again.","a.txt: The code has ended. Create a new code to send it again.") && shared.outcome(of:failure("disconnected")) == .wait,"a used code cannot be tried again")
+        try check(shared.outcome(of:failure("rejected","declined")) == failed("why Create a new code to send it again.","a.txt: why Create a new code to send it again.") && shared.outcome(of:failure("rejected","removed")) == shared.outcome(of:failure("rejected","declined")) && shared.outcome(of:failure("disconnected")) == .wait,"a used code cannot be tried again")
         let copied=NSPasteboard.withUniqueName();defer{copied.releaseGlobally()}
         for (count,isKept) in [(100,true),(101,false)]{
             copied.clearContents();copied.writeObjects((0..<count).map{root.appendingPathComponent("\($0).txt") as NSURL})
@@ -129,27 +129,24 @@ struct Smoke{
         try check(stored.range(of:Data("a.txt".utf8)) == nil,"recent transfers are encrypted")
         guard case .hold(let renamed)=jobs[3].outcome(of:failure("rejected","destination_exists")) else{throw TestFailure()}
         try check(renamed.id=="4" && renamed.path.hasSuffix("a 2.txt"),"a taken name gets a new one")
-        func offer(_ id:Int,from sender:String="x",route:String="known",name:String="a.txt")->Incoming{
-            Incoming(["transferId":"00000000-0000-4000-8000-00000000000\(id)","fileName":name,"fileSize":1,"senderDeviceId":sender,"route":route])!
+        func offer(_ id:Int,from sender:String="x",content:String="file",needsApproval:Bool=true)->Incoming{
+            Incoming(["transferId":"00000000-0000-4000-8000-00000000000\(id)","fileName":"a.txt","fileSize":1,"senderDeviceId":sender,"content":content,"needsApproval":needsApproval])!
         }
         let start=Date();func later(_ seconds:Double)->Date{start.addingTimeInterval(seconds)}
         var consent=ReceiveConsent()
-        try check(!consent.covers(offer(1),at:start) && !consent.covers(offer(1,route:"one-time"),at:start),"nothing is received without an answer")
-        func allowed(_ route:String)->Incoming{Incoming(offer(9,route:route,name:"sendcopy-clipboard.scclip").raw.merging(["needsApproval":false]){$1})!}
-        try check(consent.covers(allowed("paired"),at:start) && consent.covers(allowed("known"),at:start) && !consent.covers(allowed("one-time"),at:start),"the group and allowed devices are received without a question")
+        try check(!consent.covers(offer(1),at:start) && Incoming(["transferId":UUID().uuidString,"fileName":"a","fileSize":1])?.needsApproval==true,"nothing is received without an answer")
+        try check(consent.covers(offer(9,needsApproval:false),at:start) && consent.covers(offer(9,content:"clipboard",needsApproval:false),at:start),"the core knows whose content needs no question")
         consent.receiveAll(offer(1))
         try check(consent.covers(offer(2),at:later(3600)),"receive all lasts while a large file arrives")
-        try check(!consent.covers(offer(3,from:"y"),at:start) && !consent.covers(offer(3,name:"sendcopy-clipboard.scclip"),at:start),"receive all covers files of one sender")
+        try check(!consent.covers(offer(3,from:"y"),at:start) && !consent.covers(offer(3,content:"clipboard"),at:start),"receive all covers files of one sender")
         consent.ended(offer(1).id,at:later(3600));consent.ended(offer(2).id,at:later(3600))
         try check(consent.covers(offer(3),at:later(3719)),"next file within the pause");consent.ended(offer(3).id,at:later(3719))
         try check(!consent.covers(offer(4),at:later(3839)),"receive all ends after the pause")
         consent.ended(offer(4).id,at:later(7200))
         try check(!consent.covers(offer(5),at:later(7201)),"a file accepted alone does not renew receive all")
-        consent.codeEntered(from:"x",at:start)
-        try check(!consent.covers(offer(1,from:"y",route:"one-time"),at:start) && consent.covers(offer(1,route:"one-time"),at:later(599)) && !consent.covers(offer(2,route:"one-time"),at:later(599)),"a code covers one transfer")
-        consent.codeEntered(from:"x",at:start);try check(!consent.covers(offer(2,route:"one-time"),at:later(600)),"a code expires")
-        consent.codeEntered(from:"x",at:start);consent.receiveAll(offer(1));consent.withdraw()
-        try check(!consent.covers(offer(2),at:start) && !consent.covers(offer(2,route:"one-time"),at:start),"disconnecting ends every permission")
+        consent.receiveAll(offer(1));consent.withdraw()
+        try check(!consent.covers(offer(2),at:start),"disconnecting ends every permission")
+        try meetings()
         try vault.save(jobs,name:"transfers");let savedJobs=try vault.load([TransferJob].self,name:"transfers");try check(savedJobs==jobs,"transfers saved")
         func clip(_ s:String)->ClipEntry{ClipEntry(parts:[ClipPart(format:"text",data:Data(s.utf8))])}
         var groupText=GroupText()
@@ -163,8 +160,17 @@ struct Smoke{
         try check(words.enter("Riv",at:0)==nil && words.enter("River ",at:0)==1 && words.enter("stone-c",at:1)==2 && words.words==["river","stone","c",""] && !words.isComplete,"each word gets its own box")
         try check(words.enter(" cloud-lamp-river-stone\n",at:2)==3 && words.code=="cloud-lamp-river-stone" && words.isComplete,"a pasted code fills all boxes")
         try check(words.enter("",at:3)==nil && !words.isComplete && words.enter("a b c",at:3)==3 && words.words[3]=="a","a box can be emptied, and words that do not fit are left out")
-        let device=KnownDevice(["knownDeviceId":"d","knownDeviceName":"D","action":"deny","remoteAction":"ask"])!
-        try check(device.rule == .oneTimeCode && device.reachable && !KnownDevice(["knownDeviceId":"d","action":"allow"])!.reachable && device.peer.route=="known","rules of known devices")
+        let device=KnownDevice(["deviceId":"d","deviceName":"D","platform":"ios","isConnected":true,"rule":"deny"])!
+        try check(device.rule == .deny && device.state=="ios" && KnownDevice(["deviceId":"d","rule":"ask"])!.state.contains("has not saved this Mac") && KnownDevice(["deviceId":"d","rule":"new"])==nil,"saved devices")
+        let group=DeviceGroup(["pairingCode":"a-b-c-d","isStopped":false,"members":[["deviceId":"p","deviceName":"Phone","platform":"android","isConnected":true,"sendsCodes":true]]])!
+        try check(group.code=="a-b-c-d" && group.problem==nil && group.members[0].isPhone && group.members[0].sendsCodes && DeviceGroup(nil)==nil,"group")
+        try check(DeviceGroup(["isStopped":true])?.problem=="Checking the group…" && DeviceGroup(["warning":["deviceName":"PC"]])?.problem?.hasPrefix("PC knows a different version")==true && DeviceGroup(["warning":[String:Any]()])?.problem?.hasPrefix("The devices of this group do not agree")==true,"a group that does not send says why")
+        func answer(_ state:String)->String?{SentText(["deviceId":"p","state":state])?.problem("Phone")}
+        try check(answer("received")==nil && answer("unconfirmed")=="Phone may not have received the text." && answer("waiting")=="Phone has to accept the text." && SentText(["deviceId":"p","state":"new"])==nil,"what became of a text")
+        let code=ReceivedCode(["code":"482913","source":"Banka","app":"Messages","deviceName":"Pixel"])!
+        try check(code.notice=="482913 from Banka is on the clipboard. (Pixel)" && ReceivedCode(["code":"1234","source":"","app":"Messages"])?.source=="Messages" && ReceivedCode(["code":""])==nil,"verification code")
+        ClipboardAccess.writePrivate(code.code,to:copied,onlyHere:true)
+        try check(copied.string(forType:.string)=="482913" && ClipboardAccess.read(copied)==nil,"a verification code stays out of every history")
         var pinned=ClipHistory(entries:["a","b","c"].map(clip));let first=pinned.entries[0].id
         pinned.pin(first,slot:0);for i in 0..<12{pinned.insert(clip("new \(i)"))}
         var view=pinned.numbered(pinned.entries)
@@ -204,6 +210,22 @@ struct Smoke{
         try checkUpdates(root)
         print("Default shortcut on this layout: \(Shortcut.standard.label), key \(Shortcut.standard.keyCode)")
         print("Native macOS model, encrypted history and bundle ABI smoke passed.")
+    }
+    /// What the user has to do in each stage.
+    static func meetings()throws{
+        func stage(_ stage:String,_ purpose:String="join",_ role:String="guest",more:[String:Any]=[:])->Meeting?{Meeting(["stage":stage,"purpose":purpose,"role":role].merging(more){$1})}
+        try check(stage("waiting")?.detail?.hasPrefix("Open the request")==true && stage("waiting","transfer")?.title=="Connecting to the other device…" && stage("waiting")?.needsUser==false,"waiting")
+        let shown=stage("show-number",more:["number":"012345"])
+        try check(shown?.step == .showNumber("012345") && shown?.title=="012 345" && shown?.needsUser==true,"the guest shows the number")
+        let asked=stage("enter-number","join","host",more:["deviceName":"Phone"])
+        try check(asked?.title=="Type the number that Phone shows" && asked?.canCancel==true,"the host asks for it")
+        var accepted=stage("finishing","join","host"),scanned=accepted,joined=stage("finishing")
+        accepted?.follow(asked);scanned?.follow(nil);joined?.follow(stage("confirm"))
+        try check(accepted?.title=="The number is right. Confirm it on the other device now." && accepted?.canCancel==true,"the other device confirms")
+        try check(scanned?.title=="Connecting the devices…" && joined?.title=="Connecting the devices…" && joined?.canCancel==false,"a scanned code needs no number")
+        var again=accepted;again?.follow(accepted);try check(again==accepted,"reading the same stage again changes nothing")
+        try check(["done","failed","new"].allSatisfy{stage($0)==nil},"a meeting that is over")
+        try check(Newcomer(["deviceId":"p","deviceName":"Phone"])?.addedBy==nil && Newcomer(["deviceId":"p","addedBy":"PC"])?.addedBy=="PC","who added a device")
     }
     static func checkUpdates(_ root:URL)throws{
         let order=["1.0.0","1.0.1","1.2","1.10.0","2"].compactMap(AppVersion.init)
