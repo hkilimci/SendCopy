@@ -22,6 +22,13 @@ struct Code {
     seconds: u64,
 }
 
+/// Who has the text, and a sentence about each device that may not have it.
+#[derive(Deserialize)]
+struct Sent {
+    sent: Vec<String>,
+    problems: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct Transfer {
     id: String,
@@ -98,16 +105,15 @@ impl Tools {
         let text = required(arguments, "text")?;
         let wanted = optional(arguments, "device")?;
         let devices = self.devices().await?;
-        let (receivers, id) = if let Some(wanted) = wanted {
-            let device = online(&devices, wanted)?;
-            (device.name.clone(), Some(&device.id))
-        } else {
-            let names = devices.iter().filter(|device| device.online).map(|device| device.name.as_str()).collect::<Vec<_>>();
-            if names.is_empty() { return Err("No device is online. The user has to open SendCopy on one.".into()); }
-            (names.join(", "), None)
+        let id = match wanted {
+            Some(wanted) => Some(&online(&devices, wanted)?.id),
+            None if devices.iter().any(|device| device.online) => None,
+            None => return Err("No device is online. The user has to open SendCopy on one.".into()),
         };
-        let _: Value = self.app.ask(json!({"op": "send_text", "text": text, "device": id})).await?;
-        Ok(format!("Sent to {receivers}."))
+        let Sent { sent, problems } = self.app.ask(json!({"op": "send_text", "text": text, "device": id})).await?;
+        let problems = problems.join(" ");
+        if sent.is_empty() { return Err(if problems.is_empty() { "No device has the text.".into() } else { problems }); }
+        Ok(format!("Sent to {}. {problems}", sent.join(", ")).trim_end().to_owned())
     }
 
     async fn create_one_time_code(&self, arguments: &Value) -> Result<String, String> {

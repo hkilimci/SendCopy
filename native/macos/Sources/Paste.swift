@@ -46,7 +46,7 @@ enum DirectPaste {
     static var allowed:Bool{false}
     static func request(){}
     static func openSettings()async{}
-    static func send(to target:NSRunningApplication)async->Bool{false}
+    static func send(to target:NSRunningApplication,while isReady:()->Bool)async->Bool{false}
     #else
     /// Accessibility comes first: a running app hears at once when the user allows it there. The answer to the
     /// second question can stay "no" until SendCopy starts again.
@@ -67,14 +67,15 @@ enum DirectPaste {
         // Without this step a new entry still works for everybody who has no old one.
         if (try? tool.run()) != nil{tool.waitUntilExit()}
     }
-    /// Sends Command-V once `target` is frontmost again. Never posts into any other app.
-    static func send(to target:NSRunningApplication)async->Bool{
+    /// Sends Command-V once `target` is frontmost again. Never posts into any other app, and nothing if `isReady` says no
+    /// by then: something else can have come to the clipboard.
+    static func send(to target:NSRunningApplication,while isReady:()->Bool)async->Bool{
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != target.processIdentifier{target.activate(options:[])}
         for _ in 0..<25{
             // Also gives the window server time to return key focus after the panel closes.
             try? await Task.sleep(nanoseconds:40_000_000)
             guard !target.isTerminated else{return false}
-            if NSWorkspace.shared.frontmostApplication?.processIdentifier==target.processIdentifier{return post()}
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier==target.processIdentifier{return isReady() && post()}
         }
         return false
     }

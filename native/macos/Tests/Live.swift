@@ -125,6 +125,16 @@ struct Live{
         try await office.until("the end of the transfer"){office.model.transfers.isEmpty && office.model.recentTransfers.first?.result == .done}
         let theirs=try Data(contentsOf:got);try check(theirs==content,"the phone has the file")
 
+        // The words change after a removal, and an open window shows the new ones. Closing the main window ends every code.
+        office.model.showsGroupCode=true
+        try await office.until("the words of now"){office.model.groupCode != nil && office.model.groupCode?.words==office.model.group?.code}
+        try check(!office.model.canShare,"one code at a time")
+        office.model.hideCodes();try check(!office.model.showsGroupCode && office.model.canShare,"the window is closed")
+        try await office.act{office.model.share(ClipEntry(files:[file]))}
+        try await office.until("another one-time code"){office.model.oneTime != nil}
+        let old=office.model.oneTime!.code;office.model.hideCodes();try check(office.model.oneTime==nil,"nobody can use a code that nobody sees")
+        do{try phone.call(["op":"enter_code","code":old]);try phone.call(["op":"cancel_meeting"])}catch{}
+
         // A saved device is asked about, because this Mac decides that.
         try await office.until("a suggestion"){office.model.suggestions.map(\.name)==["Phone"]}
         try await office.act{office.model.save(office.model.suggestions[0])}

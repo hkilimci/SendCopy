@@ -13,6 +13,8 @@ struct TransferJob:Codable,Equatable,Identifiable {
     let bundle:Bool
     /// It goes to the device that used a one-time code, which counts for one transfer.
     var isOneTime=false
+    /// The core has the whole content. A clipboard bundle is not in the history yet, so its file is the only copy.
+    var isDownloaded:Bool?=nil
     /// The content is safe here; only the confirmation to the sender is missing.
     var saved=false
     /// Why the transfer stopped. It then waits for Retry or Discard.
@@ -105,6 +107,8 @@ extension Array where Element==TransferJob {
 /// A code that this Mac shows until another device uses it.
 struct OneTimeShare {
     let code:String;let qr:String;let expires:Date;let title:String;let job:TransferJob
+    /// No window shows it, because an AI agent tells the code to its user.
+    var isForAgent=false
 }
 
 /// Permission that the user already gave, so that an offer needs no second question.

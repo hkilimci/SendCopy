@@ -36,7 +36,7 @@ struct MainView:View {
         }message:{question in
             switch question{
             case .startAgain:Text("SendCopy cannot open the keys of this Mac. As a new device it has to join its group again. Your history stays.")
-            case .forgetGroup:Text("The relay did not answer. Forget the group only on this Mac? The other devices show it until one of them removes it.")
+            case .forgetGroup:Text("This works without the relay. The other devices show this Mac until one of them removes it.")
             }
         }
     }
@@ -147,6 +147,8 @@ struct DevicesView:View {
                 Text("Connect to a relay to pair and send to other devices.").foregroundStyle(.secondary)
                 if !model.server.isEmpty{Button(model.connecting ? "Connecting…":"Connect"){model.connect()}.buttonStyle(.borderedProminent).disabled(model.busy)}
                 Button("Open connection settings"){model.section = .settings}
+                // Also without the relay, for example after a conflict.
+                if model.canForgetGroup{Button("Forget the group on this Mac…"){model.question = .forgetGroup}.buttonStyle(.link)}
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }else{
             Form{
@@ -168,7 +170,7 @@ struct DevicesView:View {
                     }header:{Text("Devices")}footer:{Text("Drop files on a device to send them. Everything is encrypted from device to device.").font(.caption).foregroundStyle(.secondary)}
                     Section("Group"){
                         LabeledContent{
-                            Button("Add a device…"){model.showsGroupCode=true}.disabled(group.code==nil || group.problem != nil || group.isChecking)
+                            Button("Add a device…"){model.showsGroupCode=true}.disabled(group.code==nil || !group.isUsable || model.oneTime != nil).help(model.oneTime==nil ? "":"First end the one-time code under Transfers")
                                 .popover(isPresented:$model.showsGroupCode,arrowEdge:.bottom){GroupCodeView(model:model)}
                         }label:{Text("New device");Text("It scans a QR code or enters four words.")}
                         LabeledContent("This Mac"){Button("Leave group…",role:.destructive){confirmLeave=true}.disabled(model.busy)}

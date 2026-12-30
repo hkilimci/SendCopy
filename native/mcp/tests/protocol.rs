@@ -63,7 +63,7 @@ fn the_app_does_what_the_agent_asks() {
         let transfer = |state: &str, note: Value| json!({"ok": true, "value": {"id": "t1", "title": "report.pdf", "device": "Phone", "state": state, "percent": 40, "note": note}});
         match question["op"].as_str().unwrap() {
             "devices" => json!({"ok": true, "value": [{"id": "p", "name": "Phone", "platform": "ios", "online": true}, {"id": "m", "name": "Mac", "platform": "macos", "online": false}]}),
-            "send_text" => json!({"ok": true, "value": null}),
+            "send_text" => json!({"ok": true, "value": {"sent": ["Phone"], "problems": []}}),
             "create_code" => json!({"ok": true, "value": {"code": "123456", "seconds": 60}}),
             "send_file" if question["path"] == "/closed/file" => json!({"ok": false, "message": "Not allowed."}),
             "send_file" => transfer("running", Value::Null),

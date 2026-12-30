@@ -69,8 +69,8 @@ final class CoreDriver: @unchecked Sendable {
             }catch{continuation.resume(throwing:error)}}
         }
     }
-    /// Asks a running transfer to stop. Its own command then reports the outcome.
-    func cancel(_ id:String){_=core?.cancel(id)}
+    /// Asks a running transfer to stop. Its own command then reports the outcome. False if the core does not run it yet.
+    @discardableResult func cancel(_ id:String)->Bool{core?.cancel(id) ?? false}
     func progress()->[String:RunProgress]{
         guard let running=(try? decode(core?.progress())) as? [String:[String:Any]] else{return [:]}
         return running.compactMapValues{v in
@@ -126,6 +126,7 @@ struct DeviceGroup:Equatable{
     let problem:String?
     /// Nothing is sent before the core has read who is in the group. That takes a moment after the start.
     let isChecking:Bool
+    var isUsable:Bool{problem==nil && !isChecking}
     init?(_ v:[String:Any]?){
         guard let v else{return nil}
         code=v["pairingCode"] as? String;members=(v["members"] as? [[String:Any]] ?? []).compactMap(Peer.init)

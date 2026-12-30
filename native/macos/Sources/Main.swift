@@ -118,7 +118,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate{
         }()
         NSApp.setActivationPolicy(.regular);NSApp.activate(ignoringOtherApps:true);window.makeKeyAndOrderFront(nil)
     }
-    func windowWillClose(_ notification:Notification){if notification.object as? NSWindow===window{recordShortcut(false);NSApp.setActivationPolicy(.accessory)}}
+    func windowWillClose(_ notification:Notification){if notification.object as? NSWindow===window{recordShortcut(false);model?.hideCodes();NSApp.setActivationPolicy(.accessory)}}
     func windowDidBecomeKey(_ notification:Notification){if notification.object as? NSWindow===window{model?.refreshPermission()}}
     @objc private func clickStatusItem(_ sender:Any?){
         // Clicking the item can first dismiss the panel through windowDidResignKey.
@@ -173,7 +173,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate{
         }
     }
     private func handle(_ event:NSEvent)->Bool{
-        guard let panel,let model,panel.attachedSheet==nil else{return false}
+        // The number of a meeting is typed in the panel too. Return must not paste an item then.
+        guard let panel,let model,panel.attachedSheet==nil,!model.isTypingNumber else{return false}
         if let editor=panel.firstResponder as? NSTextView,editor.hasMarkedText(){return false}
         guard let key=PanelKey(keyCode:event.keyCode,modifiers:event.modifierFlags) else{return false}
         if case .delete(let forward)=key,let editor=panel.firstResponder as? NSTextView{
@@ -203,7 +204,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate{
             return
         }
         guard let target else{return}
-        Task{if await !DirectPaste.send(to:target){model.tell("Copied. Press ⌘V to paste.")}}
+        let change=NSPasteboard.general.changeCount
+        Task{if await !DirectPaste.send(to:target,while:{NSPasteboard.general.changeCount==change}){model.tell("Copied. Press ⌘V to paste.")}}
     }
     // The panel's text fields also need the Edit menu for ⌘X, ⌘C, ⌘V and ⌘A.
     private func mainMenu()->NSMenu{

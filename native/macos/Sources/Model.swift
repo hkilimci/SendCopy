@@ -56,6 +56,8 @@ final class AppModel:ObservableObject {
     /// Devices that joined just now and that the user has not looked at. The event for one can come before the list has it.
     var joined:[Newcomer]{newcomers.filter{device in peers.contains{$0.id==device.id}}}
     @Published var question:Question?
+    /// The number of a meeting is typed right now, so the keys belong to its field.
+    var isTypingNumber=false
     @Published private(set) var known:[KnownDevice]=[]
     @Published private(set) var contacts:[Contact]=[]
     @Published private var dismissed=Set(UserDefaults.standard.stringArray(forKey:"sendcopy.dismissedContacts") ?? [])
@@ -347,7 +349,10 @@ final class AppModel:ObservableObject {
                 if next != group{group=next}
                 if saved != known{known=saved}
                 if met != contacts{contacts=met}
-                if group==nil{joinRequests=[];newcomers=[];showsGroupCode=false}
+                if group==nil{joinRequests=[];newcomers=[]}
+                if group?.isUsable != true{showsGroupCode=false}
+                // The words change after a removal, and the QR code belongs to the old ones.
+                else if let shown=groupCode,let words=group?.code,shown.words != words{renewGroupCode()}
             }
         }
     }
@@ -366,6 +371,7 @@ final class AppModel:ObservableObject {
             do{try await self.core.call(["op":"leave_group"])}catch{self.question = .forgetGroup;throw error}
         }
     }
+    var canForgetGroup:Bool{attached && group != nil}
     func forgetGroup(){run{defer{self.refreshDevices()};try await self.core.call(["op":"forget_group"])}}
     func removePeer(_ p:Peer){run{defer{self.refreshDevices()};try await self.core.call(["op":"remove_device","deviceId":p.id])}}
     /// Whether the verification codes of a phone come to this Mac.
@@ -389,16 +395,16 @@ final class AppModel:ObservableObject {
             if purpose == .transfer{
                 // A new code brings back a suggestion that the user has dismissed.
                 dismissed.remove(id)
-                if data["role"] as? String=="host"{claimed(by:id,name)}else{tell("Connected to \(name). The content arrives now.")}
+                if data["role"] as? String=="host"{claimed(data["code"] as? String,by:id,name)}else{tell("Connected to \(name). The content arrives now.")}
             }else{
                 showsGroupCode=false
                 if data["role"] as? String != "host"{tell("This Mac is now in a group with \(name).")}
             }
         case "failed":
-            let wasHost=meeting?.isHost==true;meeting=nil
+            meeting=nil
             if data["reason"] as? String != "cancelled"{tell(data["message"] as? String ?? "The devices were not connected.")}
             // A code works once, also when nothing came of it.
-            if purpose == .transfer,wasHost{endShare()}
+            if let code=data["code"] as? String,code==oneTime?.code{endShare()}
         default:show(Meeting(data))
         }
     }
@@ -435,7 +441,9 @@ final class AppModel:ObservableObject {
         }
     }
     func hideGroupCode(){showsGroupCode=false}
-    private func forgetGroupCode(){groupCode=nil;if oneTime==nil{hideCode()}}
+    private func forgetGroupCode(){groupCode=nil;hideCode()}
+    /// The window that showed them is closed. Whoever is entering a code already goes on.
+    func hideCodes(){showsGroupCode=false;if meeting?.purpose != .transfer,oneTime?.isForAgent==false{endShare()}}
     private func hideCode(){Task{_=try? await core.call(["op":"hide_code"],on:.local)}}
 
     // MARK: Saved devices
@@ -484,6 +492,7 @@ final class AppModel:ObservableObject {
         if meeting != nil,now>=nextMeetingCheck{refreshMeeting()}
         if notice != nil,now>=noticeEnd{notice=nil}
         if !running.isEmpty{let current=core.progress();if current != progress{progress=current}}
+        for id in cancelled where core.cancel(id){cancelled.remove(id)}
         guard attached else{if reconnect,!busy,now>=nextReconnect{connect()};return}
         if let code=groupCode,now>=code.expires,meeting==nil{renewGroupCode()}
         // Somebody who has entered the code in time still gets the content.
@@ -508,7 +517,7 @@ final class AppModel:ObservableObject {
         }
     }
     /// Events are only hints, so everything the relay knows is read again after a gap.
-    private func refresh(){resumeAt = .distantPast;announceName();refreshDevices();refreshMeeting();refreshJoinRequests();refreshOffers();pump()}
+    private func refresh(){resumeAt = .distantPast;announceName();refreshDevices();refreshMeeting();refreshJoinRequests();refreshOffers();for id in closing{close(id)};pump()}
     private func refreshOffers(){
         refreshAgain=true;guard !refreshing else{return};refreshing=true
         Task{@MainActor in defer{refreshing=false}
@@ -595,6 +604,12 @@ final class AppModel:ObservableObject {
         guard connected,vault != nil,Date()>=resumeAt else{return}
         for job in transfers.startable(running:running,server:activeServer){start(job)}
     }
+    /// The user gave up before the core has started the transfer.
+    private var cancelled:Set<String>=[]
+    private func checkCancelled(_ job:TransferJob)throws{
+        guard cancelled.contains(job.id) else{return}
+        close([job]);throw CoreFailure(code:"rejected",message:"Cancelled.",reason:"cancelled")
+    }
     private func start(_ job:TransferJob){
         running.insert(job.id)
         Task{@MainActor in
@@ -610,7 +625,7 @@ final class AppModel:ObservableObject {
         }
     }
     private func settle(_ id:String,_ outcome:TransferJob.Outcome){
-        running.remove(id);progress[id]=nil
+        running.remove(id);cancelled.remove(id);progress[id]=nil
         guard let i=transfers.firstIndex(where:{$0.id==id}) else{return}
         switch outcome{
         case .wait:resumeAt=Date().addingTimeInterval(5);return
@@ -622,25 +637,33 @@ final class AppModel:ObservableObject {
         do{try saveTransfers()}catch{tell(error.localizedDescription)}
     }
     private func performSend(_ job:TransferJob)async throws{
+        try checkCancelled(job)
         try await core.call(["op":"send_file","transferId":job.id,"deviceId":job.target,"path":job.path,"name":job.name,"content":job.bundle ? "clipboard":"file"],on:.own)
     }
     /// Returns what the user should know besides the result.
     private func performReceive(_ job:TransferJob)async throws->TransferJob.End{
         // On its own thread, because a network drive can answer slowly.
-        if !job.saved,!job.bundle{try await Task.detached{try FileRules.requireFolder(of:job.path)}.value}
-        let receipt=try await core.call(["op":"receive_file","transferId":job.id,"destination":job.path],on:.own) as? [String:Any]
+        let isDownloaded=job.isDownloaded==true
+        if !isDownloaded,!job.bundle{try await Task.detached{try FileRules.requireFolder(of:job.path)}.value}
+        try checkCancelled(job)
+        var receipt:[String:Any]?,failure:Error?
+        // The content that is here already comes into the history in any case.
+        do{receipt=try await core.call(["op":"receive_file","transferId":job.id,"destination":job.path],on:.own) as? [String:Any]}catch{guard isDownloaded else{throw error};failure=error}
+        if !isDownloaded{try change(job.id){$0.isDownloaded=true}}
         if !job.saved{
             // The downloaded bundle stays until its content is in the saved history.
             let entry=try await job.bundle ? unpack(job):ClipEntry(files:[URL(fileURLWithPath:job.path)],origin:job.peer)
             try await keep(entry)
             if job.bundle{received(entry)}
-            if let i=transfers.firstIndex(where:{$0.id==job.id}){transfers[i].saved=true;try saveTransfers()}
+            try change(job.id){$0.saved=true}
         }
+        if let failure{throw failure}
         let confirmation=receipt?["confirmation"] as? String
         if confirmation=="saved_closed"{return job.unconfirmed}
         guard confirmation=="confirmed" else{throw CoreFailure(code:"delivery_unknown",message:"Saved. The sender has not been told yet.")}
         return TransferJob.End()
     }
+    private func change(_ id:String,_ edit:(inout TransferJob)->Void)throws{if let i=transfers.firstIndex(where:{$0.id==id}){edit(&transfers[i]);try saveTransfers()}}
     private func unpack(_ job:TransferJob)async throws->ClipEntry{
         let out=URL(fileURLWithPath:job.path).deletingLastPathComponent().appendingPathComponent(UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:out,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
@@ -654,7 +677,7 @@ final class AppModel:ObservableObject {
     }
     func cancel(_ job:TransferJob){
         guard running.contains(job.id) else{discard([job]);return}
-        core.cancel(job.id)
+        if !core.cancel(job.id){cancelled.insert(job.id)}
     }
     /// Continues stopped transfers. Without a list it continues all of them.
     func retry(_ jobs:[TransferJob]?=nil){
@@ -669,13 +692,25 @@ final class AppModel:ObservableObject {
         let ids=Set(jobs.map(\.id)).subtracting(running),gone=transfers.filter{ids.contains($0.id)}
         transfers.removeAll{ids.contains($0.id)}
         remember(gone.map{($0,$0.discarded)})
-        for job in gone{
-            consent.ended(job.id,at:Date());removeStaging(job);guard !job.saved else{continue}
-            var request:[String:Any]=["op":"discard_transfer","transferId":job.id]
-            if job.direction == .receive,!job.bundle{request["destination"]=job.path}
-            Task{[request] in try? await core.call(request)}
-        }
+        for job in gone{consent.ended(job.id,at:Date());removeStaging(job)}
+        close(gone.filter{!$0.saved})
         do{try saveTransfers()}catch{tell(error.localizedDescription)}
+    }
+    /// Transfers that the relay has not closed yet, so the other device still waits. Only their IDs.
+    private var closing:[String]{get{UserDefaults.standard.stringArray(forKey:"sendcopy.closing") ?? []}set{UserDefaults.standard.set(Array(newValue.suffix(200)),forKey:"sendcopy.closing")}}
+    private func close(_ jobs:[TransferJob]){
+        closing=closing.filter{id in !jobs.contains{$0.id==id}}+jobs.map(\.id)
+        for job in jobs{close(job.id,partial:job.direction == .receive && !job.bundle ? job.path:nil)}
+    }
+    private func close(_ id:String,partial:String?=nil){
+        var request:[String:Any]=["op":"discard_transfer","transferId":id];if let partial{request["destination"]=partial}
+        Task{@MainActor in
+            do{try await core.call(request)}
+            // Offline. The next connection tries again. Every other answer means that the relay has closed it.
+            catch let e as CoreFailure where ["transport","disconnected","timeout","retry_later","busy","delivery_unknown"].contains(e.code){return}
+            catch{}
+            closing.removeAll{$0==id}
+        }
     }
     func send(_ entry:ClipEntry,to peer:Peer){
         if !entry.files.isEmpty{send(entry.files,to:peer);return}
@@ -739,28 +774,29 @@ final class AppModel:ObservableObject {
     func chooseFiles(_ peer:Peer){send(pickFiles(),to:peer)}
 
     // MARK: One-time codes
-    var canShare:Bool{connected && !busy && oneTime==nil && meeting==nil && vault != nil}
+    var canShare:Bool{connected && !busy && oneTime==nil && meeting==nil && !showsGroupCode && vault != nil}
     func share(_ entry:ClipEntry){
         guard canShare else{return}
         guard entry.files.count<=1 else{tell("A one-time code can carry one file.");return}
         run{_=try await self.createShare(entry)}
     }
-    private func createShare(_ entry:ClipEntry)async throws->OneTimeShare{
+    private func createShare(_ entry:ClipEntry,forAgent:Bool=false)async throws->OneTimeShare{
         let job=if let file=entry.files.first{
             TransferJob(id:UUID().uuidString.lowercased(),server:activeServer,direction:.send,path:file.path,name:file.lastPathComponent,bundle:false)
         }else{try await bundleJob(entry)}
         do{
             _=try FileRules.check(URL(fileURLWithPath:job.path))
             guard let v=try await core.call(["op":"create_one_time_code"]) as? [String:Any],let code=v["code"] as? String,let qr=v["qr"] as? String,let seconds=(v["validitySeconds"] as? NSNumber)?.doubleValue else{throw LocalError.message("Missing one-time code.")}
-            let share=OneTimeShare(code:code,qr:qr,expires:Date().addingTimeInterval(seconds),title:entry.title,job:job)
+            let share=OneTimeShare(code:code,qr:qr,expires:Date().addingTimeInterval(seconds),title:entry.title,job:job,isForAgent:forAgent)
             oneTime=share;return share
         }catch{removeStaging(job);throw error}
     }
     func cancelShare(){if meeting?.purpose == .transfer{cancelMeeting()};endShare()}
     private func endShare(){if let share=oneTime{removeStaging(share.job);oneTime=nil;hideCode()}}
     /// Another device has used the code: the content becomes a normal transfer.
-    private func claimed(by device:String,_ name:String){
-        guard let share=oneTime else{return}
+    private func claimed(_ code:String?,by device:String,_ name:String){
+        // A late event can be about an earlier code. Its content is gone, and that of this one is for somebody else.
+        guard let share=oneTime,share.code==code else{return}
         var job=share.job;job.target=device;job.peer=name;job.isOneTime=true
         do{try enqueue([job]);oneTime=nil}catch{endShare();tell(error.localizedDescription)}
     }
@@ -821,28 +857,36 @@ final class AppModel:ObservableObject {
         case "devices":return peers.map{["id":$0.id,"name":$0.name,"platform":$0.platform,"online":$0.online]}
         case "send_text":
             let text=try value("text")
-            let command:[String:Any]=request["device"] is String ? ["op":"send_text","deviceId":try value("device"),"text":text]:["op":"send_text_to_group","text":text]
-            let answer=try await core.call(command,on:.own),answers=(answer as? [[String:Any]] ?? [answer as? [String:Any] ?? [:]]).compactMap(SentText.init)
-            let problems=answers.compactMap{$0.problem(name(of:$0.device))}
-            // Some devices can be offline as long as one of them has the text.
-            if !answers.contains(where:{$0.state == .received}){throw LocalError.message(problems.isEmpty ? "No device is online.":problems.joined(separator:" "))}
-            return NSNull()
+            // Only the devices of the group, also if one of them is saved in addition and has just left it.
+            var command:[String:Any]=["op":"send_text_to_group","text":text]
+            if request["device"] is String{let peer=try onlinePeer(value("device"));command=["op":"send_text","deviceId":peer.id,"text":text,"inGroup":true]}
+            let names=Dictionary(peers.map{($0.id,$0.name)}){first,_ in first},answer=try await core.call(command,on:.own)
+            let answers=(answer as? [[String:Any]] ?? [answer as? [String:Any] ?? [:]]).compactMap(SentText.init)
+            func name(_ sent:SentText)->String{names[sent.device] ?? "A device"}
+            return ["sent":answers.filter{$0.state == .received}.map(name),"problems":answers.compactMap{$0.problem(name($0))}]
         case "create_code":
             let text=try value("text")
             guard canShare else{throw LocalError.message("SendCopy shows another one-time code or is busy. Try again in a minute.")}
             busy=true;defer{busy=false}
-            let share=try await createShare(ClipEntry(parts:[ClipPart(format:"text",data:Data(text.utf8))]))
+            let share=try await createShare(ClipEntry(parts:[ClipPart(format:"text",data:Data(text.utf8))]),forAgent:true)
             return ["code":share.code,"seconds":max(0,Int(share.expires.timeIntervalSinceNow.rounded()))]
         case "send_file":
             let path=try value("path"),device=try value("device"),folders=agentFolders
             guard !folders.isEmpty else{throw LocalError.message("The user has not allowed a folder for files yet. They can add one in the settings of SendCopy, under AI agents.")}
-            guard canSend,let peer=peers.first(where:{$0.id==device && $0.online}) else{throw LocalError.message("The device is offline.")}
+            _=try onlinePeer(device)
             // On its own thread, because a network drive can answer slowly.
             let file=try await Task.detached{let file=try AgentFiles.allowed(path,in:folders);_=try FileRules.check(file);return file}.value
+            // The user can have changed their mind meanwhile.
+            guard agentsAllowed,folders.allSatisfy(agentFolders.contains) else{throw LocalError.message("The user has just changed what AI agents may send.")}
+            let peer=try onlinePeer(device)
             let job=TransferJob(id:UUID().uuidString.lowercased(),server:activeServer,direction:.send,path:file.path,name:file.lastPathComponent,target:peer.id,peer:peer.name,bundle:false)
             try enqueue([job]);return try agentTransfer(job.id)
         default:throw LocalError.message("This version of SendCopy does not know this question.")
         }
+    }
+    private func onlinePeer(_ id:String)throws->Peer{
+        guard canSend,let peer=peers.first(where:{$0.id==id && $0.online}) else{throw LocalError.message("The device is offline.")}
+        return peer
     }
     private func agentTransfer(_ id:String)throws->[String:Any]{
         func answer(_ title:String,_ device:String,_ state:String,_ percent:Int?,_ note:String?)->[String:Any]{

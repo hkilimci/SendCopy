@@ -276,7 +276,7 @@ struct Smoke{
         let server=AgentServer(path:socket){request in
             if request["op"] as? String=="devices"{return [["id":"p","name":"Phone","platform":"ios","online":true]]}
             guard request["text"] as? String==String(repeating:"✓",count:200_000),request["device"] as? String=="p" else{throw LocalError.message("Wrong question.")}
-            return NSNull()
+            return ["sent":["Phone"],"problems":["PC is offline."]]
         }
         try server.start();try server.start()
         let rights=try manager.attributesOfItem(atPath:socket)[.posixPermissions] as? Int
@@ -293,7 +293,7 @@ struct Smoke{
         }
         func says(_ result:[String:Any]?)->String?{(result?["content"] as? [[String:Any]])?.first?["text"] as? String}
         let sent=try ask(String(repeating:"✓",count:200_000)),refused=try ask("x")
-        try check(says(sent)=="Sent to Phone.","an agent sends a long text")
+        try check(says(sent)=="Sent to Phone. PC is offline.","an agent sends a long text")
         try check(says(refused)=="Wrong question." && refused?["isError"] as? Bool==true,"an agent hears why not")
         server.stop();let alone=try ask("x")
         try check(!manager.fileExists(atPath:socket) && says(alone)?.contains("open the SendCopy app")==true,"nobody answers when it is off")
