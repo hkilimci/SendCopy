@@ -323,6 +323,32 @@ async fn a_new_member_types_the_words_and_the_number() {
 }
 
 #[tokio::test]
+async fn a_verification_code_arrives_only_where_the_user_wants_it() {
+    let Some(relay) = Backend::start().await else { return };
+    let (mut mac, phone) = group(&relay).await;
+    let (phone_id, mac_id) = (phone.id(), mac.id());
+    let send = || phone.send_code(&mac_id, "482913", "Banka", "Messages");
+    assert!(phone.send_code(&mac_id, "rm -rf /", "", "").await.is_err() && phone.send_code("nobody", "482913", "", "").await.is_err());
+    // Nobody has allowed it yet, so the phone hears nothing. It does not have to wait for the end of that here.
+    assert!(tokio::time::timeout(Duration::from_secs(2), send()).await.is_err());
+    mac.allow_codes(&phone_id, true).await.unwrap();
+    assert_eq!(mac.devices()["group"]["members"][0]["sendsCodes"], true);
+    assert_eq!(send().await.unwrap().state, Delivery::Received);
+    let code = mac.event("code").await;
+    assert_eq!((&code["code"], &code["source"], &code["app"], &code["deviceName"]), (&json!("482913"), &json!("Banka"), &json!("Messages"), &json!("Phone")));
+    // It counts for one direction, and until the device leaves the group.
+    assert_eq!(phone.devices()["group"]["members"][0]["sendsCodes"], false);
+    mac.restart().await;
+    mac.sees(&phone).await;
+    assert_eq!(mac.devices()["group"]["members"][0]["sendsCodes"], true);
+    phone.sees(&mac).await;
+    assert_eq!(phone.send_code(&mac_id, "7359", &"x".repeat(5_000), "").await.unwrap().state, Delivery::Received);
+    assert_eq!(mac.event("code").await["source"].as_str().unwrap().len(), 60);
+    mac.allow_codes(&phone_id, false).await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(2), send()).await.is_err());
+}
+
+#[tokio::test]
 async fn removing_undoing_and_leaving() {
     let Some(relay) = Backend::start().await else { return };
     let (a, mut b) = group(&relay).await;

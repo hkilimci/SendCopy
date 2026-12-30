@@ -4,6 +4,7 @@
 mod error;
 mod events;
 pub mod clipboard_bundle;
+pub mod codes;
 pub mod e2e;
 mod disk;
 pub mod ffi;

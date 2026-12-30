@@ -337,6 +337,8 @@ impl Trust {
         self.is_changed = true;
     }
 
+    pub fn allows_codes(&self, key: &DeviceKey) -> bool { self.code_senders.contains(key) }
+
     fn drop_strangers(&mut self) {
         let known: HashSet<DeviceKey> = self.cards.keys().chain(self.announcements.keys()).filter(|key| self.knows(key)).copied().collect();
         self.cards.retain(|key, _| known.contains(key));

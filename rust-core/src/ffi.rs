@@ -254,6 +254,7 @@ async fn dispatch(engine: &Engine, request: Value) -> Result<Value> {
     if op == "lan_addresses" {
         return to_json(available_lan_ipv4()?.into_iter().map(|ip|ip.to_string()).collect::<Vec<_>>());
     }
+    if op == "find_code" { return Ok(json!({"code":crate::codes::find_code(string(&request,"text")?)})); }
     if op == "pack_clipboard_bundle" {
         let parts: Vec<crate::clipboard_bundle::ClipboardPart> = serde_json::from_value(request["parts"].clone())
             .map_err(|_| Error::Invalid("invalid clipboard parts".into()))?;
@@ -305,6 +306,12 @@ async fn dispatch(engine: &Engine, request: Value) -> Result<Value> {
         // Texts
         "send_text" => to_json(client.send_text(string(&request,"deviceId")?,string(&request,"text")?).await?),
         "send_text_to_group" => to_json(client.send_text_to_group(string(&request,"text")?).await?),
+        // Verification codes
+        "send_code" => to_json(client.send_code(string(&request,"deviceId")?,string(&request,"code")?,request["source"].as_str().unwrap_or(""),request["app"].as_str().unwrap_or("")).await?),
+        "allow_codes" => {
+            let allow = request["allow"].as_bool().ok_or_else(|| Error::Invalid("missing allow".into()))?;
+            client.allow_codes(string(&request,"deviceId")?,allow).await.map(done)
+        }
         "answer_text" => {
             let accept = request["accept"].as_bool().ok_or_else(|| Error::Invalid("missing accept".into()))?;
             Ok(json!({"text":client.answer_text(string(&request,"messageId")?,accept).await?}))

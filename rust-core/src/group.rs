@@ -1,5 +1,5 @@
 //! The group of this device, the devices that it saved, and who of them is connected.
-use crate::e2e::{codec::Hash, keys::DeviceKey, log::{Action, Record}, meeting::Met, trust::{Rule, Warning}};
+use crate::e2e::{codec::Hash, keys::DeviceKey, log::{Action, Record}, meeting::Met, trust::{Rule, Trust, Warning}};
 use crate::{b64, bytes_of, lock, needs_reconnect, transport::Session, Client, Error, Result, COMMAND_TIMEOUT};
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc, time::{Duration, Instant}};
@@ -17,6 +17,10 @@ const NAME_TIMEOUT: Duration = Duration::from_secs(10);
 struct Page { records: Vec<Vec<u8>>, length: u64, words: Option<String> }
 
 fn not_changed() -> Error { Error::rejected("not_changed", "The group has changed meanwhile, and the device was not removed. Please look at it and try again.") }
+
+pub(crate) fn member(trust: &Trust, device_id: &str) -> Result<DeviceKey> {
+    trust.others().into_iter().find(|key| key.device_id() == device_id).ok_or_else(|| Error::rejected("unknown_device", "This device is not in the group."))
+}
 
 impl Client {
     // ---- Peers
@@ -291,8 +295,7 @@ impl Client {
     async fn remove(&self, device_id: &str, action: impl FnOnce(Option<Hash>) -> Result<Action>) -> Result<()> {
         let (key, record) = {
             let trust = self.trust();
-            let key = trust.others().into_iter().find(|key| key.device_id() == device_id)
-                .ok_or_else(|| Error::rejected("unknown_device", "This device is not in the group."))?;
+            let key = member(&trust, device_id)?;
             let meeting = trust.group().and_then(|log| log.added_by(&key)).map(|(_, meeting)| meeting);
             (key, trust.change(action(meeting)?, &key)?)
         };
@@ -380,6 +383,7 @@ impl Client {
             }),
             "members": trust.others().iter().map(|key| with(describe(key), json!({
                 "addedBy": log.added_by(key).map(|(actor, _)| actor.device_id()),
+                "sendsCodes": trust.allows_codes(key),
             }))).collect::<Vec<_>>(),
         }));
         let me = trust.card();

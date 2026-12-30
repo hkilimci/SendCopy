@@ -1,6 +1,6 @@
 //! Texts and their receipts. The relay passes each sealed message on once and keeps nothing.
-use crate::e2e::{keys::DeviceKey, seal::{Body, MessageId, Outcome}, trust::{offline, Arrival, Message, Outgoing, Way}};
-use crate::{b64, bytes_of, events::Event, lock, needs_reconnect, transport::Session, Client, Error, Result};
+use crate::e2e::{keys::DeviceKey, seal::{is_code, Body, MessageId, Outcome}, trust::{offline, Arrival, Message, Outgoing, Way}};
+use crate::{b64, bytes_of, events::Event, group::member, lock, needs_reconnect, transport::Session, Client, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::future::join_all;
 use serde::Serialize;
@@ -14,6 +14,9 @@ const RECEIPT_TIMEOUT: Duration = Duration::from_secs(15);
 const MOST_WAITING: usize = 16;
 /// Answers that go out again if the same message comes again.
 const MOST_ANSWERS: usize = 500;
+/// Bytes of the names that come with a verification code. The message is then as long as a receipt, so the relay
+/// cannot tell that it has a code.
+pub(crate) const LONGEST_NAME: usize = 60;
 
 #[derive(Default)]
 pub(crate) struct Texts {
@@ -64,6 +67,27 @@ impl Client {
                 result => result,
             }
         })).await.into_iter().collect()
+    }
+
+    /// Sends a verification code to a member of the group. `source` and `app` say where it comes from. It only arrives if
+    /// the user of the other device wants codes from this one; otherwise no receipt comes.
+    pub async fn send_code(&self, device_id: &str, code: &str, source: &str, app: &str) -> Result<SentText> {
+        if !is_code(code) { return Err(Error::Invalid("this is no verification code".into())); }
+        let key = member(&self.trust(), device_id)?;
+        let short = |name: &str| {
+            let mut name: String = name.chars().filter(|c| !c.is_control()).take(LONGEST_NAME).collect();
+            while name.len() > LONGEST_NAME { name.pop(); }
+            name.trim().to_owned()
+        };
+        self.deliver(key, Body::Code { code: code.into(), source: short(source), app: short(app) }).await
+    }
+
+    /// Whether verification codes from this member of the group reach the host.
+    pub async fn allow_codes(&self, device_id: &str, is_allowed: bool) -> Result<()> {
+        let key = member(&self.trust(), device_id)?;
+        self.trust().allow_codes(&key, is_allowed);
+        self.changed();
+        self.save().await
     }
 
     async fn deliver(&self, receiver: DeviceKey, body: Body) -> Result<SentText> {

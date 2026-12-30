@@ -13,7 +13,7 @@ Bridges: `rust-core/native/swift`, `rust-core/native/android`, `rust-core/native
 
 ## Host contract
 
-This is ABI version 4, for the end-to-end encryption. The apps still use the commands of version 3; [the plan](auto-send-plani.md) says when each of them changes.
+This is ABI version 4. Everything that devices send each other is encrypted end to end in the core.
 
 ### Engine and threads
 
@@ -50,6 +50,7 @@ These events carry content. The core keeps up to 64 of them; it refuses more, an
 | `text` | `{messageId, deviceId, deviceName, text}` |
 | `text-waiting` | The same, but the user has to agree first: `answer_text`. The last 16 wait until the app ends |
 | `text-answered` | `{messageId, deviceId, deviceName, accepted}` for a text of this device that was `waiting` |
+| `code` | `{messageId, deviceId, deviceName, code, source, app}`: a verification code from a phone. See [Verification codes](#verification-codes) |
 
 ### Meetings
 
@@ -68,6 +69,15 @@ After typed codes the event `meeting` (and the command of the same name) has `{s
 | `failed` | `{reason, message}` |
 
 A member sees typed requests in `join_requests` without any name, because nothing is known about the device yet. `open_request` starts the meeting, `decline_request` ends it. `cancel_meeting` works in every stage but `finishing`, where the reason is `too_late` once both devices have agreed: `done` or `failed` follows in a moment, and `undo_join` takes it back. After three failures within ten minutes the core refuses new meetings with `retry_later`.
+
+### Verification codes
+
+A phone sends the code of a message to a computer of its group. The rest of the message stays on the phone.
+
+- `find_code` (text) returns `{code}` or `{code: null}`. It works without a connection. Give it the text of the notification and never the title, because the number of a sender can look like a code.
+- `send_code` (deviceId, code, optional source and app: names for people) works only between members of a group and answers like `send_text`. If the other device does not want codes from this one, the state is `unconfirmed` after 15 seconds.
+- `allow_codes` (deviceId, allow) on the computer decides which phones may send codes. Each member in `devices` has `sendsCodes`. It is off until the user turns it on, and off again for a device that has left the group.
+- On the event `code` the computer puts the code on the clipboard, marked as private and only for this computer, and shows the code and where it comes from. It keeps the code out of the history, and clears the clipboard after 60 seconds if nothing else was copied meanwhile.
 
 ### Transfers
 

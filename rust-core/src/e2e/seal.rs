@@ -280,6 +280,8 @@ mod tests {
         let code = Body::Code { code: "482913".into(), source: "Banka".into(), app: "Messages".into() };
         assert_eq!(length(&code), length(&hello()));
         assert_eq!(length(&code), length(&Body::Receipt { message: [1; 16], outcome: Outcome::Received }));
+        let name = "x".repeat(crate::text::LONGEST_NAME);
+        assert_eq!(length(&code), length(&Body::Code { code: "48291357".into(), source: name.clone(), app: name }), "the longest names");
     }
 
     #[test]
