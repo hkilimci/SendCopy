@@ -2,7 +2,7 @@
 //! has to judge signatures and the member log in exactly the same way. After a wanted change of the protocol, write the
 //! file again with `UPDATE_VECTORS=1 cargo test --lib vectors`.
 use super::codec::encode;
-use super::keys::{Card, DeviceKey, DeviceSecret};
+use super::keys::{Card, DeviceKey, DeviceSecret, SessionKeys};
 use super::log::{Action, MemberLog};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use curve25519_dalek::{edwards::{CompressedEdwardsY, EdwardsPoint}, scalar::Scalar, traits::Identity};
@@ -40,6 +40,18 @@ fn signatures() -> Vec<Value> {
             "name": name, "key": b64(key), "message": b64(message), "signature": b64(&signature),
             "valid": DeviceKey::parse(&key).and_then(|key| key.verify(message, &signature)).is_ok(),
         })).collect()
+}
+
+/// Bytes that are a usable key and bytes that are none: small and large y, with both signs. Among them are all encodings
+/// of the points of small order, and numbers that belong to no point.
+fn keys() -> Vec<Value> {
+    let small = (0..24u8).map(|y| { let mut key = [0; 32]; key[0] = y; key });
+    let large = (0..24u8).map(|y| { let mut key = [0xff; 32]; (key[0], key[31]) = (0xe0 + y, 0x7f); key });
+    // Two of order 8.
+    let eighth = ["26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"]
+        .map(|hex| std::array::from_fn(|at| u8::from_str_radix(&hex[2 * at..2 * at + 2], 16).unwrap()));
+    small.chain(large).chain(eighth).flat_map(|key: [u8; 32]| { let mut other = key; other[31] ^= 0x80; [key, other] })
+        .map(|key| json!({"key": b64(key), "valid": DeviceKey::parse(&key).is_ok()})).collect()
 }
 
 /// Each case is a log and a record that comes next. The members are those afterwards, or null if the record is refused.
@@ -87,6 +99,8 @@ fn vectors() -> Value {
         "encoding": {"name": "sample", "fields": [b64("ab"), b64(""), b64("c")], "bytes": b64(encode("sample", &[b"ab", b"", b"c"]))},
         "device": {"seed": b64([1; 32]), "publicKey": b64(secret.public().bytes()), "deviceId": secret.public().device_id(), "card": b64(card.bytes())},
         "login": {"origin": "wss://relay.example", "challenge": "challenge", "publicKey": b64(secret.public().bytes()), "signature": b64(secret.login("wss://relay.example", "challenge"))},
+        "session": b64(SessionKeys::announce_as(&secret, [9; 32], 7).bytes()),
+        "keys": keys(),
         "signatures": signatures(),
         "logs": logs(),
     })

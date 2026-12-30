@@ -1,16 +1,17 @@
-//! V2 is the only file protocol: a windowed relay transfer with a durable
-//! receiver cursor, an authenticated direct path that shares this cursor, and
-//! idempotent commands.
-//! The relay parks status and pull requests, so nothing here polls it.
-use crate::lan::{self, LanOffer, LanPreference, LanServer};
+//! Files over the relay and directly: a windowed transfer with a durable
+//! receiver cursor, a direct path that shares this cursor, and idempotent
+//! commands. The relay carries encrypted chunks and sealed offers. It parks
+//! status and pull requests, so nothing here polls it.
+use crate::e2e::{codec::{array, decode, encode, text, Hash}, files::{Content, FileResult, LanOffer, Offer}, keys::DeviceKey, seal::Body, trust::{Arrival, Way}};
+use crate::lan::{self, LanPreference, LanServer};
 use crate::transport::Reply;
-use crate::{needs_reconnect, Client, Confirmation, Error, FileRoute, ReceivedFile, Result, SentFile, TransferTransport, CHUNK_SIZE, MAX_FILE_SIZE};
+use crate::{b64, bytes_of, lock, needs_reconnect, Client, Error, Result, CHUNK_SIZE, MAX_FILE_SIZE};
 use bytes::Bytes;
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, PoisonError, Weak}, time::{Duration, SystemTime}};
+use std::{collections::{BTreeMap, HashMap}, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, PoisonError, Weak}, time::{Duration, SystemTime}};
 use tokio::{
     fs::{self, File, OpenOptions},
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom},
@@ -18,6 +19,7 @@ use tokio::{
     time::{self, Instant},
 };
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 /// Longest time the relay parks a request.
 const MAX_WAIT: Duration = Duration::from_secs(25);
@@ -35,6 +37,8 @@ const LAN_PAUSE: Duration = Duration::from_secs(3);
 const VERIFY_RATE: u64 = 20 * 1024 * 1024;
 /// A host that cancelled does not wait longer than this for the relay.
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(15);
+/// Opened offers that the core remembers. The relay lists 16 at once.
+const MOST_OPENED: usize = 200;
 /// The most chunks in flight in one direction. The relay sets the real limit.
 const MAX_WINDOW: usize = 16;
 
@@ -60,11 +64,11 @@ impl TransferControl {
 /// Decides how long a run may go on without progress.
 struct Patience<'a> {
     moved: Instant,
-    options: &'a ResumableOptions,
+    options: &'a TransferOptions,
     control: &'a TransferControl,
 }
 impl<'a> Patience<'a> {
-    fn new(options: &'a ResumableOptions, control: &'a TransferControl) -> Self {
+    fn new(options: &'a TransferOptions, control: &'a TransferControl) -> Self {
         Self { moved: Instant::now(), options, control }
     }
 
@@ -73,7 +77,7 @@ impl<'a> Patience<'a> {
         self.control.set_waiting(None);
     }
 
-    fn deadline(&self, state: &ResumableOffer) -> Instant {
+    fn deadline(&self, state: &TransferState) -> Instant {
         self.moved + if state.blocked.is_some() { self.options.direct_timeout }
             // The receiver reads the whole file again before it confirms.
             else if state.is_complete() { self.options.inactivity_timeout + Duration::from_secs(state.file_size / VERIFY_RATE) }
@@ -82,13 +86,13 @@ impl<'a> Patience<'a> {
 
     /// Fails once nothing has moved for too long. Until then it shows what
     /// the transfer waits for.
-    fn check(&self, state: &ResumableOffer) -> Result<()> {
+    fn check(&self, state: &TransferState) -> Result<()> {
         if Instant::now() >= self.deadline(state) { return Err(self.over(state)); }
         if self.moved.elapsed() > LAN_PAUSE { self.control.set_waiting(state.blocked_text.clone()); }
         Ok(())
     }
 
-    fn over(&self, state: &ResumableOffer) -> Error {
+    fn over(&self, state: &TransferState) -> Error {
         match (&state.blocked, &state.blocked_text) {
             (Some(reason), Some(text)) => Error::rejected(reason, format!("{text} Retry on both devices continues where it stopped.")),
             _ => Error::DeliveryUnknown(state.transfer_id.clone()),
@@ -97,7 +101,7 @@ impl<'a> Patience<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct ResumableOptions {
+pub struct TransferOptions {
     /// How long a sender waits for the receiver's answer. Afterwards the offer
     /// is withdrawn. The relay itself drops unanswered offers after 2 minutes.
     pub approval_timeout: Duration,
@@ -114,7 +118,7 @@ pub struct ResumableOptions {
     /// the copy in its final place.
     pub spare_space: u64,
 }
-impl Default for ResumableOptions {
+impl Default for TransferOptions {
     fn default() -> Self {
         Self {
             approval_timeout: Duration::from_secs(115),
@@ -128,28 +132,19 @@ impl Default for ResumableOptions {
     }
 }
 
-fn needs_approval() -> bool { true }
+/// A direct offer that only the receiver can read.
+#[derive(Clone, Debug, Deserialize)]
+struct Announcement { lease: String, sealed: String }
 
-/// The sender's direct offer. It holds a secret, so it is never printed.
-#[derive(Clone, Deserialize)]
-#[serde(transparent)]
-struct Announcement(Value);
-impl std::fmt::Debug for Announcement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Announcement") }
-}
-
-/// A snapshot of one transfer. Only the identity fields stay constant.
+/// How the relay sees a transfer. It knows neither the name nor the content.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ResumableOffer {
+pub struct TransferState {
     pub transfer_id: String,
     pub phase: String,
     pub sender_device_id: String,
-    pub sender_device_name: String,
     pub receiver_device_id: String,
-    pub file_name: String,
     pub file_size: u64,
-    pub sha256: String,
     pub next_chunk: u64,
     pub route: String,
     pub transport: String,
@@ -160,17 +155,18 @@ pub struct ResumableOffer {
     pub expires_at: i64,
     #[serde(default)]
     pub lan_active: bool,
-    /// False when the user already allowed this sender: a device of the same
-    /// group, or a known device that is always allowed. Only `pending_offers`
-    /// reports it; without the answer of the relay the user has to be asked.
-    #[serde(default = "needs_approval")]
-    pub needs_approval: bool,
     /// Why the relay does not carry this file, as a code and as a sentence for
     /// people. It then waits for a direct connection.
     #[serde(default)]
     pub blocked: Option<String>,
     #[serde(default)]
     pub blocked_text: Option<String>,
+    /// The receiver has a new key and cannot open the offer.
+    #[serde(default, skip_serializing)]
+    stale: bool,
+    /// The signed word of the receiver, only for the sender.
+    #[serde(default, skip_serializing)]
+    receipt: Option<String>,
     #[serde(default, skip_serializing)]
     lan: Option<Announcement>,
     #[serde(default, skip_serializing)]
@@ -179,14 +175,13 @@ pub struct ResumableOffer {
     version: String,
 }
 
-impl ResumableOffer {
+impl TransferState {
     fn parse(value: &Value) -> Result<Self> {
         let state = Self::deserialize(value).map_err(|_| Error::Protocol("invalid transfer snapshot".into()))?;
         validate_id(&state.transfer_id)?;
-        if state.file_size == 0 || state.file_size > MAX_FILE_SIZE || !valid_hash(&state.sha256)
-            || state.next_chunk > count(state.file_size)
+        if state.file_size == 0 || state.file_size > MAX_FILE_SIZE || state.next_chunk > count(state.file_size)
             || !matches!(state.phase.as_str(), "offered" | "accepted" | "completed" | "cancelled" | "rejected" | "expired")
-            || !matches!(state.route.as_str(), "paired" | "known" | "one-time")
+            || way_of(&state.route).is_none()
             || !matches!(state.transport.as_str(), "relay" | "lan")
         {
             return Err(Error::Protocol("invalid transfer state".into()));
@@ -194,12 +189,59 @@ impl ResumableOffer {
         Ok(state)
     }
 
-    /// Checks that `next` is the same immutable transfer and still running.
-    fn follow(&self, next: &Self) -> Result<()> {
-        if self.transfer_id != next.transfer_id || self.file_size != next.file_size
-            || self.sha256 != next.sha256 || self.sender_device_id != next.sender_device_id
-            || self.receiver_device_id != next.receiver_device_id || self.file_name != next.file_name
-            || self.route != next.route
+    /// Whether the receiver has every byte of the file.
+    fn is_complete(&self) -> bool { self.next_chunk == count(self.file_size) }
+
+    fn lease(&self) -> Option<&str> { Some(&self.lan.as_ref()?.lease) }
+
+    fn transport(&self) -> TransferTransport {
+        if self.transport == "lan" { TransferTransport::Lan } else { TransferTransport::Relay }
+    }
+}
+
+/// The relay calls the way through the group "paired".
+fn way_name(way: Way) -> &'static str { match way { Way::Group => "paired", Way::Known => "known", Way::OneTime => "one-time" } }
+
+fn way_of(name: &str) -> Option<Way> { [Way::Group, Way::Known, Way::OneTime].into_iter().find(|way| way_name(*way) == name) }
+
+/// Everything that a device needs to go on with a transfer after a restart. It
+/// holds the key of the file, so it is only in the encrypted storage.
+#[derive(Clone)]
+struct Ticket {
+    is_sender: bool,
+    way: Way,
+    peer: DeviceKey,
+    /// See [`crate::e2e::trust::Trust::standing`].
+    standing: Hash,
+    /// The one-time code, for the relay.
+    code: String,
+    offer: Offer,
+}
+
+impl Ticket {
+    fn name(id: &str) -> Result<String> { validate_id(id).map(|()| format!("transfer-{id}")) }
+
+    fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let side: &[u8] = if self.is_sender { b"sender" } else { b"receiver" };
+        Zeroizing::new(encode("ticket", &[side, way_name(self.way).as_bytes(), self.peer.bytes(), &self.standing, self.code.as_bytes(), &self.offer.body()]))
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let [side, way, peer, standing, code, body] = decode("ticket", bytes)?;
+        Ok(Self {
+            is_sender: side == b"sender", way: way_of(text(way)?).ok_or_else(|| Error::Protocol("unknown route".into()))?,
+            peer: DeviceKey::parse(peer)?, standing: array(standing)?, code: text(code)?.into(), offer: Offer::open(body)?,
+        })
+    }
+
+    fn id(&self) -> &str { &self.offer.transfer }
+
+    /// Checks that `next` is this transfer and still running. The relay cannot
+    /// give it another size, another way or other devices.
+    fn follow(&self, me: &DeviceKey, next: &TransferState) -> Result<()> {
+        let (sender, receiver) = if self.is_sender { (me, &self.peer) } else { (&self.peer, me) };
+        if self.id() != next.transfer_id || self.offer.size != next.file_size || way_name(self.way) != next.route
+            || sender.device_id() != next.sender_device_id || receiver.device_id() != next.receiver_device_id
         {
             return Err(Error::Integrity("transfer metadata changed".into()));
         }
@@ -211,37 +253,101 @@ impl ResumableOffer {
         }
     }
 
-    /// Whether the receiver has every byte of the file.
-    fn is_complete(&self) -> bool { self.next_chunk == count(self.file_size) }
-
-    fn lease(&self) -> Option<&str> { self.lan.as_ref()?.0["lease"].as_str() }
-
-    fn transport(&self) -> TransferTransport {
-        if self.transport == "lan" { TransferTransport::Lan } else { TransferTransport::Relay }
-    }
-
     fn received(&self, path: &Path, confirmation: Confirmation, transport: TransferTransport) -> ReceivedFile {
         ReceivedFile {
-            transfer_id: self.transfer_id.clone(), path: path.into(), file_size: self.file_size,
-            sha256: self.sha256.clone(), confirmation, transport,
+            transfer_id: self.id().into(), path: path.into(), file_name: self.offer.name.clone(), file_size: self.offer.size,
+            sha256: hex(&self.offer.sha256), confirmation, transport,
         }
     }
 }
+
+/// Offers that this device has opened. The first body of a transfer counts, so
+/// nobody can change it between the question to the user and the answer.
+#[derive(Default)]
+pub(crate) struct Offers(HashMap<String, Ticket>);
+
+/// A file that another device wants to send. Everything in it comes from the
+/// sender and is verified; the relay sees none of it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingFile {
+    pub transfer_id: String,
+    pub sender_device_id: String,
+    pub sender_device_name: Option<String>,
+    /// A name for people. The host must not use it as a path.
+    pub file_name: String,
+    pub media_type: String,
+    /// `file` or `clipboard`.
+    pub content: &'static str,
+    pub file_size: u64,
+    pub route: &'static str,
+    /// False if the user already allowed this sender: a device of the group, or a saved one with the rule `allow`.
+    pub needs_approval: bool,
+    /// Unix milliseconds.
+    pub expires_at: i64,
+}
+
+/// A file to send. The host keeps the ID and repeats the call with the same
+/// values after an interruption.
+#[derive(Clone, Copy, Debug)]
+pub struct FileToSend<'a> {
+    pub transfer_id: &'a str,
+    pub device_id: &'a str,
+    pub path: &'a Path,
+    pub name: &'a str,
+    pub media_type: &'a str,
+    pub content: Content,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferTransport { Relay, Lan }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentFile {
+    pub transfer_id: String,
+    pub file_size: u64,
+    pub sha256: String,
+    pub transport: TransferTransport,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Confirmation {
+    Confirmed,
+    /// The sender does not know yet. Repeat the call later.
+    SavedUnconfirmed,
+    /// The relay has closed the transfer, so nobody can confirm it any more.
+    SavedClosed,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceivedFile {
+    pub transfer_id: String,
+    pub path: PathBuf,
+    pub file_name: String,
+    pub file_size: u64,
+    pub sha256: String,
+    pub confirmation: Confirmation,
+    pub transport: TransferTransport,
+}
+
+fn hex(hash: &Hash) -> String { hash.iter().map(|byte| format!("{byte:02x}")).collect() }
 
 fn validate_id(id: &str) -> Result<()> {
     if Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id) { Ok(()) }
     else { Err(Error::Invalid("canonical UUID transferId required".into())) }
 }
-fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
 fn count(size: u64) -> u64 { size.div_ceil(CHUNK_SIZE as u64) }
 fn offset(size: u64, index: u64) -> u64 { size.min(index.saturating_mul(CHUNK_SIZE as u64)) }
 fn chunk_len(size: u64, index: u64) -> usize { (offset(size, index + 1) - offset(size, index)) as usize }
+fn hex_id(lease: &[u8; 16]) -> String { lease.iter().map(|byte| format!("{byte:02x}")).collect() }
 fn cancelled() -> Error { Error::rejected("cancelled", "Transfer cancelled.") }
 /// The transfer can never continue, so its partial file is useless.
 fn is_over(error: &Error) -> bool {
-    matches!(error.reason(), Some("cancelled" | "peer_cancelled" | "declined" | "expired" | "unavailable"))
+    matches!(error.reason(), Some("cancelled" | "peer_cancelled" | "declined" | "expired" | "unavailable" | "not_accepted" | "removed"))
 }
 
 /// The partial file of a transfer. It is next to the destination, so that
@@ -282,7 +388,7 @@ pub async fn remove_partial(id: &str, destination: &Path) -> Result<()> {
     }
 }
 
-async fn file_hash(file: &mut File, size: u64) -> Result<String> {
+async fn file_hash(file: &mut File, size: u64) -> Result<Hash> {
     let changed = || Error::Integrity("file length changed".into());
     if file.metadata().await?.len() != size { return Err(changed()); }
     file.seek(SeekFrom::Start(0)).await?;
@@ -296,22 +402,22 @@ async fn file_hash(file: &mut File, size: u64) -> Result<String> {
         left -= n as u64;
     }
     if file.metadata().await?.len() != size { return Err(changed()); }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hash.finalize().into())
 }
 
 /// Hashes a file that this device sends. Repeating a transfer after an
 /// interruption does not read an unchanged file again.
-async fn source_hash(path: &Path, file: &mut File, size: u64) -> Result<String> {
-    type Known = BTreeMap<PathBuf, (u64, SystemTime, String)>;
+async fn source_hash(path: &Path, file: &mut File, size: u64) -> Result<Hash> {
+    type Known = BTreeMap<PathBuf, (u64, SystemTime, Hash)>;
     static KNOWN: Mutex<Known> = Mutex::new(BTreeMap::new());
     let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let modified = file.metadata().await?.modified()?;
-    if let Some((_, _, hash)) = known().get(path).filter(|known| known.0 == size && known.1 == modified) { return Ok(hash.clone()); }
+    if let Some((_, _, hash)) = known().get(path).filter(|known| known.0 == size && known.1 == modified) { return Ok(*hash); }
     let hash = file_hash(file, size).await?;
     if size >= lan::LAN_THRESHOLD && file.metadata().await?.modified()? == modified {
         let mut known = known();
         if known.len() >= 64 { known.pop_first(); }
-        known.insert(path.into(), (size, modified, hash.clone()));
+        known.insert(path.into(), (size, modified, hash));
     }
     Ok(hash)
 }
@@ -324,20 +430,20 @@ fn check_space(folder: &Path, needed: u64) -> Result<()> {
 }
 
 /// Whether the destination holds the complete file of this offer.
-async fn is_saved(offer: &ResumableOffer, destination: &Path) -> bool {
+async fn is_saved(offer: &Offer, destination: &Path) -> bool {
     if !fs::symlink_metadata(destination).await.is_ok_and(|found| found.is_file()) { return false; }
     let Ok(mut file) = File::open(destination).await else { return false };
-    file_hash(&mut file, offer.file_size).await.is_ok_and(|hash| hash == offer.sha256)
+    file_hash(&mut file, offer.size).await.is_ok_and(|hash| hash == offer.sha256)
 }
 
-async fn read_chunk(file: &mut File, size: u64, index: u64) -> Result<Bytes> {
+async fn read_chunk(file: &mut File, size: u64, index: u64) -> Result<Vec<u8>> {
     file.seek(SeekFrom::Start(offset(size, index))).await?;
     let mut bytes = vec![0; chunk_len(size, index)];
     file.read_exact(&mut bytes).await.map_err(|error| match error.kind() {
         std::io::ErrorKind::UnexpectedEof => Error::Integrity("source file changed during the transfer".into()),
         _ => error.into(),
     })?;
-    Ok(bytes.into())
+    Ok(bytes)
 }
 
 /// Moves the verified partial to its final name without replacing any other
@@ -352,10 +458,16 @@ async fn publish(partial: &Path, destination: &Path, reserved: bool) -> Result<(
     Ok(())
 }
 
+/// Only the signature of the receiver says that it has the file.
+fn check_receipt(ticket: &Ticket, state: &TransferState) -> Result<FileResult> {
+    let receipt = state.receipt.as_ref().ok_or_else(|| Error::DeliveryUnknown(ticket.id().into()))?;
+    ticket.offer.check_receipt(&ticket.peer, &bytes_of(&json!({"receipt": receipt}), "receipt")?)
+}
+
 impl Client {
     /// Runs a transfer command until it has an answer. Every V2 command is
     /// idempotent, so repeating it after a lost answer is safe.
-    async fn v2_request(&self, op: &str, payload: Value, chunk: Option<Bytes>, timeout: Duration, options: &ResumableOptions) -> Result<Reply> {
+    async fn v2_request(&self, op: &str, payload: Value, chunk: Option<Bytes>, timeout: Duration, options: &TransferOptions) -> Result<Reply> {
         let name = format!("transfer-v2-{op}");
         let mut outage: Option<Instant> = None;
         let mut refused: Option<Instant> = None;
@@ -381,45 +493,111 @@ impl Client {
         }
     }
 
-    async fn v2_state(&self, op: &str, payload: Value, options: &ResumableOptions) -> Result<ResumableOffer> {
+    async fn v2_state(&self, op: &str, payload: Value, options: &TransferOptions) -> Result<TransferState> {
         let id = payload["transferId"].clone();
-        let state = ResumableOffer::parse(&self.v2_request(op, payload, None, REPLY_TIMEOUT, options).await?.data)?;
+        let state = TransferState::parse(&self.v2_request(op, payload, None, REPLY_TIMEOUT, options).await?.data)?;
         if id != state.transfer_id.as_str() { return Err(Error::Protocol("wrong transfer ID".into())); }
         Ok(state)
     }
 
     /// Returns as soon as the transfer differs from `version`, or its current
     /// state after `wait`.
-    async fn v2_changed(&self, id: String, version: String, wait: Duration, options: ResumableOptions) -> Result<ResumableOffer> {
+    async fn v2_changed(&self, id: String, version: String, wait: Duration, options: TransferOptions) -> Result<TransferState> {
         let wait = wait.min(MAX_WAIT);
         let payload = json!({"transferId":id,"version":version,"waitMs":wait.as_millis() as u64});
-        ResumableOffer::parse(&self.v2_request("status", payload, None, wait + REPLY_TIMEOUT, &options).await?.data)
+        TransferState::parse(&self.v2_request("status", payload, None, wait + REPLY_TIMEOUT, &options).await?.data)
     }
 
-    pub async fn resumable_status(&self, id: &str, options: ResumableOptions) -> Result<ResumableOffer> {
+    pub async fn transfer_status(&self, id: &str, options: TransferOptions) -> Result<TransferState> {
         validate_id(id)?;
         self.v2_state("status", json!({"transferId":id}), &options).await
     }
 
+    fn follow_state(&self, ticket: &Ticket, next: &TransferState) -> Result<()> { let me = self.trust().key(); ticket.follow(&me, next) }
+
+    // ---- Tickets
+
+    async fn ticket(&self, id: &str) -> Result<Option<Ticket>> {
+        self.0.store.read(&Ticket::name(id)?)?.map(|bytes| Ticket::decode(&bytes)).transpose()
+    }
+
+    async fn keep_ticket(&self, ticket: &Ticket) -> Result<()> { self.write(&Ticket::name(ticket.id())?, ticket.encode()).await }
+
+    /// The key of the file is deleted with it.
+    async fn drop_ticket(&self, id: &str) -> Result<()> {
+        self.0.offers.lock().await.0.remove(id);
+        self.0.store.remove(&Ticket::name(id)?)
+    }
+
+    /// Ends when the two devices may no longer exchange this file: one was
+    /// removed from the group, or the receiver has deleted the sender.
+    async fn removed(&self, ticket: &Ticket) -> Error {
+        let mut changes = self.0.trusted.subscribe();
+        loop {
+            if self.trust().standing(&ticket.peer, ticket.way, ticket.is_sender) != Some(ticket.standing) {
+                return Error::rejected("removed", "The transfer ended because the devices are no longer connected to each other.");
+            }
+            // The sender lives in the client, so it is still there.
+            let _ = changes.changed().await;
+        }
+    }
+
+    // ---- Offers
+
     /// Every offer that waits for this device's answer, oldest first. The host
-    /// calls it after connecting and after each `transfer-v2-offers` or
+    /// calls it after connecting and after each `offers-changed` or
     /// `core-resync` event, and replaces its list with the result.
-    pub async fn pending_offers(&self, options: ResumableOptions) -> Result<Vec<ResumableOffer>> {
+    pub async fn pending_offers(&self, options: TransferOptions) -> Result<Vec<IncomingFile>> {
         let reply = self.v2_request("list", json!({}), None, REPLY_TIMEOUT, &options).await?.data;
-        let me = self.device().device_id;
-        reply["offers"].as_array().ok_or_else(|| Error::Protocol("missing offers".into()))?.iter().map(|value| {
-            let offer = ResumableOffer::parse(value)?;
-            if offer.receiver_device_id != me || offer.phase != "offered" { return Err(Error::Protocol("wrong recipient".into())); }
-            Ok(offer)
-        }).collect()
+        let me = self.trust().key();
+        let mut offers = self.0.offers.lock().await;
+        let mut files = Vec::new();
+        let listed = reply["offers"].as_array().ok_or_else(|| Error::Protocol("missing offers".into()))?;
+        // An offer that vanishes for a moment comes back as it was, so its sender cannot change it in between.
+        if offers.0.len() > MOST_OPENED { offers.0.retain(|id, _| listed.iter().any(|offer| offer["transferId"] == id.as_str())); }
+        for value in listed {
+            let Ok(state) = TransferState::parse(value) else { continue };
+            let id = &state.transfer_id;
+            // A file that has arrived already. Somebody shows its offer again.
+            if self.trust().is_finished(id) { continue; }
+            if !offers.0.contains_key(id) {
+                // Not for this device, or from somebody who may not send. The user hears nothing of it.
+                let Ok(Some(ticket)) = self.open_offer(value, &state).await else { continue };
+                offers.0.insert(id.clone(), ticket);
+            }
+            let ticket = &offers.0[id];
+            if ticket.follow(&me, &state).is_err() || state.phase != "offered" { continue; }
+            let trust = self.trust();
+            if trust.standing(&ticket.peer, ticket.way, ticket.is_sender) != Some(ticket.standing) { continue; }
+            files.push(IncomingFile {
+                transfer_id: id.clone(), sender_device_id: state.sender_device_id.clone(), sender_device_name: trust.name(&ticket.peer).map(str::to_owned),
+                file_name: ticket.offer.name.clone(), media_type: ticket.offer.media_type.clone(), content: ticket.offer.content.name(),
+                file_size: ticket.offer.size, route: way_name(ticket.way), needs_approval: trust.asks(&ticket.peer, ticket.way), expires_at: state.expires_at,
+            });
+        }
+        Ok(files)
+    }
+
+    /// Opens a sealed offer. The core decides whether its sender may send.
+    async fn open_offer(&self, value: &Value, state: &TransferState) -> Result<Option<Ticket>> {
+        // An earlier start of the app has opened this offer, and the user agreed.
+        if let Some(ticket) = self.ticket(&state.transfer_id).await?.filter(|ticket| !ticket.is_sender) { return Ok(Some(ticket)); }
+        let _ = bytes_of(value, "card").and_then(|card| self.trust().learn_card(&card));
+        let Arrival::New(message) = self.open_message(&self.session(), &bytes_of(value, "sealed")?).await? else { return Ok(None) };
+        let Body::Offer(body) = message.body else { return Ok(None) };
+        let (offer, way) = (Offer::open(&body)?, message.way);
+        // The way decides whether the user is asked, so only the one that the sender has signed counts.
+        if offer.transfer != state.transfer_id || way_name(way) != state.route { return Ok(None); }
+        let standing = self.trust().standing(&message.sender, way, false);
+        Ok(standing.map(|standing| Ticket { is_sender: false, way, peer: message.sender, standing, code: String::new(), offer }))
     }
 
     /// Waits for one offer. For hosts without an event loop.
-    pub async fn next_resumable_offer(&self, wait: Duration, options: ResumableOptions) -> Result<ResumableOffer> {
+    pub async fn next_offer(&self, wait: Duration, options: TransferOptions) -> Result<IncomingFile> {
         let deadline = Instant::now() + wait;
         let search = async {
             loop {
-                let changed = self.0.events.offers.notified();
+                let changed = self.0.offers_changed.notified();
                 tokio::pin!(changed);
                 changed.as_mut().enable();
                 if let Some(offer) = self.pending_offers(options).await?.into_iter().next() { return Ok(offer); }
@@ -434,103 +612,188 @@ impl Client {
         time::timeout_at(deadline, search).await.unwrap_or_else(|_| Err(Error::Timeout("offer".into())))
     }
 
-    pub async fn reject_resumable(&self, id: &str, options: ResumableOptions) -> Result<()> {
+    pub async fn reject_transfer(&self, id: &str, options: TransferOptions) -> Result<()> {
         validate_id(id)?;
         self.v2_state("reject", json!({"transferId":id}), &options).await?;
-        Ok(())
+        self.trust().end_one_time(id);
+        self.drop_ticket(id).await
     }
 
     /// Ends the transfer for both devices.
-    pub async fn cancel_resumable(&self, id: &str, options: ResumableOptions) -> Result<()> {
+    pub async fn cancel_transfer(&self, id: &str, options: TransferOptions) -> Result<()> {
         validate_id(id)?;
         self.v2_state("cancel", json!({"transferId":id}), &options).await?;
-        Ok(())
+        self.drop_ticket(id).await
     }
 
     /// Gives up an interrupted transfer: ends it for both devices and deletes
-    /// the partial file. `destination` is the one given to
-    /// `receive_resumable_file`; a sender passes `None`.
-    pub async fn discard_resumable(&self, id: &str, destination: Option<&Path>, options: ResumableOptions) -> Result<()> {
+    /// the partial file. `destination` is the one given to `receive_file`; a
+    /// sender passes `None`.
+    pub async fn discard_transfer(&self, id: &str, destination: Option<&Path>, options: TransferOptions) -> Result<()> {
         if let Some(destination) = destination { remove_partial(id, destination).await?; }
-        match self.cancel_resumable(id, options).await {
+        match self.cancel_transfer(id, options).await {
             // Nothing is left to cancel.
-            Err(error) if matches!(error.reason(), Some("unavailable" | "state")) => Ok(()),
+            Err(error) if matches!(error.reason(), Some("unavailable" | "state")) => self.drop_ticket(id).await,
             result => result,
         }
     }
 
-    /// The caller generates and keeps the UUID. After an interruption repeat
-    /// the call with the same UUID, source and target. A lost answer is never a
-    /// reason for a new UUID.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn send_resumable_file(&self, path: &Path, name: &str, target: &str, id: &str, options: ResumableOptions, control: &TransferControl, progress: impl FnMut(u64, u64)) -> Result<SentFile> {
-        self.send_resumable_file_on_route(path, name, FileRoute::Paired { target_device_id: target.into() }, id, options, control, progress).await
+    /// The host cancelled. Returns the state only if the transfer had already
+    /// completed.
+    async fn stop(&self, id: &str, options: TransferOptions) -> Result<TransferState> {
+        let options = TransferOptions { reconnect_timeout: CANCEL_TIMEOUT, inactivity_timeout: CANCEL_TIMEOUT, ..options };
+        match self.cancel_transfer(id, options).await {
+            Ok(()) => Err(cancelled()),
+            Err(error) if error.reason() == Some("unavailable") => Err(cancelled()),
+            Err(error) if error.reason() == Some("state") => self.transfer_status(id, options).await,
+            Err(_) => Err(Error::DeliveryUnknown(id.into())),
+        }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn send_resumable_file_on_route(&self, path: &Path, name: &str, route: FileRoute, id: &str, options: ResumableOptions, control: &TransferControl, mut progress: impl FnMut(u64, u64)) -> Result<SentFile> {
+    // ---- Sending
+
+    /// Sends a file to a device of the group, to a saved device, or to the
+    /// other side of a one-time code. After an interruption repeat the call with
+    /// the same ID, file and device. A lost answer is never a reason for a new ID.
+    pub async fn send_file(&self, file: FileToSend<'_>, options: TransferOptions, control: &TransferControl, mut progress: impl FnMut(u64, u64)) -> Result<SentFile> {
+        let id = file.transfer_id;
         validate_id(id)?;
-        if name.is_empty() || name.len() > 255 || route.target().is_empty() { return Err(Error::Invalid("invalid offer".into())); }
-        let mut file = File::open(path).await?;
-        let meta = file.metadata().await?;
+        let mut source = File::open(file.path).await?;
+        let meta = source.metadata().await?;
         let size = meta.len();
         if !meta.is_file() || size == 0 || size > MAX_FILE_SIZE { return Err(Error::Invalid("unsupported source size or type".into())); }
         let sha = tokio::select! {
             biased;
             _ = control.cancelled() => return Err(cancelled()),
-            result = source_hash(path, &mut file, size) => result?,
+            result = source_hash(file.path, &mut source, size) => result?,
         };
-        let state = tokio::select! {
+        // The app ended before it heard of the receipt.
+        if self.trust().is_finished(id) {
+            if self.0.store.read(&Ticket::name(id)?).is_ok_and(|ticket| ticket.is_some()) {
+                self.confirm_receipt(id, &options).await;
+                self.drop_ticket(id).await?;
+            }
+            return Ok(SentFile { transfer_id: id.into(), file_size: size, sha256: hex(&sha), transport: TransferTransport::Relay });
+        }
+        let ticket = self.ticket_to_send(&file, size, sha).await?;
+        let result = tokio::select! {
             biased;
-            _ = control.cancelled() => None,
-            result = self.send(path, &mut file, name, size, &sha, &route, id, &options, control, &mut progress) => Some(result?),
+            _ = control.cancelled() => self.stop(id, options).await,
+            error = self.removed(&ticket) => {
+                let _ = self.stop(id, options).await;
+                Err(error)
+            }
+            result = self.send(file.path, &mut source, &ticket, &options, control, &mut progress) => match result {
+                // The receiver may have ended it because the file is damaged. Its receipt says so.
+                Err(error) if error.reason() == Some("peer_cancelled") => match self.transfer_status(id, options).await {
+                    Ok(state) if state.receipt.is_some() => Ok(state),
+                    _ => Err(error),
+                },
+                result => result,
+            },
         };
-        let state = match state {
-            Some(state) => state,
-            None => self.stop(id, options).await?,
-        };
-        Ok(SentFile { transfer_id: id.into(), file_size: size, sha256: sha, transport: state.transport() })
-    }
-
-    /// The host cancelled. Returns the state only if the transfer had already
-    /// completed.
-    async fn stop(&self, id: &str, options: ResumableOptions) -> Result<ResumableOffer> {
-        let options = ResumableOptions { reconnect_timeout: CANCEL_TIMEOUT, inactivity_timeout: CANCEL_TIMEOUT, ..options };
-        match self.cancel_resumable(id, options).await {
-            Ok(()) => Err(cancelled()),
-            Err(error) if error.reason() == Some("unavailable") => Err(cancelled()),
-            Err(error) if error.reason() == Some("state") => self.resumable_status(id, options).await,
-            Err(_) => Err(Error::DeliveryUnknown(id.into())),
+        let result = result.and_then(|state| check_receipt(&ticket, &state).map(|result| (state, result)));
+        match result {
+            Ok((_, FileResult::Failed)) => {
+                self.confirm_receipt(id, &options).await;
+                self.end_one_time_with(&ticket);
+                self.drop_ticket(id).await?;
+                Err(Error::Integrity("the other device received a damaged file".into()))
+            }
+            Ok((state, FileResult::Received)) => {
+                self.trust().finish(id);
+                self.save().await?;
+                // Only now, because the relay deletes the only proof.
+                self.confirm_receipt(id, &options).await;
+                self.drop_ticket(id).await?;
+                Ok(SentFile { transfer_id: id.into(), file_size: size, sha256: hex(&sha), transport: state.transport() })
+            }
+            Err(error) => {
+                if is_over(&error) || matches!(error, Error::Integrity(_)) {
+                    self.end_one_time_with(&ticket);
+                    self.drop_ticket(id).await?;
+                }
+                Err(error)
+            }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn send(&self, path: &Path, file: &mut File, name: &str, size: u64, sha: &str, route: &FileRoute, id: &str, options: &ResumableOptions, control: &TransferControl, progress: &mut impl FnMut(u64, u64)) -> Result<ResumableOffer> {
-        let mut payload = json!({"transferId":id,"fileName":name,"fileSize":size,"sha256":sha});
-        route.add_fields(&mut payload);
-        let offer = self.v2_state("offer", payload, options).await?;
-        if offer.sender_device_id != self.device().device_id || offer.receiver_device_id != route.target()
-            || offer.file_size != size || offer.sha256 != sha || offer.file_name != name || offer.route != route.name()
-        {
-            return Err(Error::Integrity("offer response mismatch".into()));
+    /// The ticket of an earlier run, or a new one. It is on the disk before the
+    /// other device hears of the file.
+    async fn ticket_to_send(&self, file: &FileToSend<'_>, size: u64, sha: Hash) -> Result<Ticket> {
+        let peer = self.trust().find(file.device_id);
+        if let Some(ticket) = self.ticket(file.transfer_id).await? {
+            let is_same = ticket.is_sender && ticket.peer.device_id() == file.device_id && ticket.offer.size == size && ticket.offer.sha256 == sha;
+            return if is_same { Ok(ticket) } else { Err(Error::Integrity("the file is no longer the one that was offered".into())) };
         }
-        let mut state = offer.clone();
-        offer.follow(&state)?;
+        let peer = peer.ok_or_else(|| Error::rejected("unknown_device", "This device does not know the other one."))?;
+        let ticket = {
+            let mut trust = self.trust();
+            let way = trust.way_for_file(&peer, file.transfer_id)?;
+            let standing = trust.standing(&peer, way, true).ok_or_else(|| Error::rejected("not_authorized", "This device cannot send files to the other one."))?;
+            let code = if way == Way::OneTime { lock(&self.0.one_time_code).clone().unwrap_or_default() } else { String::new() };
+            Ticket { is_sender: true, way, peer, standing, code, offer: Offer::with_id(file.transfer_id, file.name, file.media_type, file.content, size, sha)? }
+        };
+        self.keep_ticket(&ticket).await?;
+        Ok(ticket)
+    }
+
+    /// Seals the offer for the key that the receiver has now.
+    async fn offer(&self, ticket: &Ticket, options: &TransferOptions) -> Result<TransferState> {
+        for is_last in [false, true] {
+            let message = self.trust().seal_on(&ticket.peer, ticket.way, &Body::Offer(ticket.offer.body()))?;
+            let payload = json!({
+                "transferId": ticket.id(), "targetDeviceId": ticket.peer.device_id(), "route": way_name(ticket.way), "oneTimeCode": ticket.code,
+                "fileSize": ticket.offer.size, "session": b64(message.session), "sealed": b64(&message.bytes),
+            });
+            match self.v2_state("offer", payload, options).await {
+                Err(error) if error.reason() == Some("stale_session") && !is_last => self.read_peers(&self.session()).await?,
+                result => return result,
+            }
+        }
+        unreachable!("the last attempt returns")
+    }
+
+    /// The relay deletes the receipt. If this gets lost, it deletes it later.
+    async fn confirm_receipt(&self, id: &str, options: &TransferOptions) { let _ = self.v2_state("receipt-ack", json!({"transferId": id}), options).await; }
+
+    /// The one-time relationship ends with its only transfer.
+    fn end_one_time_with(&self, ticket: &Ticket) {
+        if ticket.way != Way::OneTime { return; }
+        self.trust().end_one_time(ticket.id());
+        self.changed();
+    }
+
+    async fn send(&self, path: &Path, file: &mut File, offer: &Ticket, options: &TransferOptions, control: &TransferControl, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
+        let id = offer.id();
+        // An earlier run may have come further than the offer. Then no key of the receiver is needed.
+        let mut state = match self.transfer_status(id, *options).await {
+            Err(error) if error.reason() == Some("unavailable") => self.offer(offer, options).await?,
+            state => state?,
+        };
+        if state.phase == "cancelled" && state.receipt.is_some() { return Ok(state); }
+        self.follow_state(offer, &state)?;
         let approval = Instant::now() + options.approval_timeout;
         while state.phase == "offered" {
             let left = approval.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 // Withdraw the offer, or the receiver could accept it later.
-                self.cancel_resumable(id, *options).await?;
+                self.v2_state("cancel", json!({"transferId":id}), options).await?;
                 return Err(Error::rejected("not_accepted", "The other device did not answer in time."));
             }
-            state = self.v2_changed(id.into(), state.version, left, *options).await?;
-            offer.follow(&state)?;
+            state = if state.stale {
+                // The receiver has started again and lost the key of the offer.
+                self.read_peers(&self.session()).await?;
+                self.offer(offer, options).await?
+            } else { self.v2_changed(id.into(), state.version, left, *options).await? };
+            self.follow_state(offer, &state)?;
         }
+        // Both devices have the file in their lists now.
+        self.end_one_time_with(offer);
         let mut patience = Patience::new(options, control);
         while state.phase == "accepted" && !state.is_complete() {
             let before = state.next_chunk;
-            state = self.send_over_lan(path, &offer, state, options, &mut patience, progress).await?;
+            state = self.send_over_lan(path, offer, state, options, &mut patience, progress).await?;
             // It broke off, but the devices do reach each other.
             if state.next_chunk > before { continue; }
             match self.v2_state("relay-start", json!({"transferId":id}), options).await {
@@ -542,37 +805,37 @@ impl Client {
                 Err(Error::Rejected { reason, .. }) if matches!(reason.as_str(), "state" | "too_large" | "quota_exceeded" | "relay_full") => {}
                 Err(error) => return Err(error),
             }
-            state = self.resumable_status(id, *options).await?;
-            offer.follow(&state)?;
+            state = self.transfer_status(id, *options).await?;
+            self.follow_state(offer, &state)?;
             patience.check(&state)?;
             time::sleep(LAN_PAUSE).await;
         }
-        offer.follow(&state)?;
-        self.send_over_relay(file, &offer, state, options, &mut patience, progress).await
+        self.follow_state(offer, &state)?;
+        self.send_over_relay(file, offer, state, options, &mut patience, progress).await
     }
 
     /// Offers a direct download from the receiver's cursor on, and waits until
     /// the file is complete or the attempt ends. If the relay does not carry
     /// the file, the offer stands until the devices reach each other.
-    async fn send_over_lan(&self, path: &Path, offer: &ResumableOffer, mut state: ResumableOffer, options: &ResumableOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<ResumableOffer> {
-        let (id, size) = (&offer.transfer_id, offer.file_size);
+    async fn send_over_lan(&self, path: &Path, offer: &Ticket, mut state: TransferState, options: &TransferOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
+        let (id, size) = (offer.id(), offer.offer.size);
         let blocked = state.blocked.is_some();
         let addresses = lan::select_binds(options.lan_preference, size, blocked);
         if addresses.is_empty() { return Ok(state); }
-        let Ok(server) = LanServer::start(&addresses, id, path, size, &offer.sha256).await else { return Ok(state) };
-        let mut announcement = server.announcement(id);
-        announcement["lease"] = json!(Uuid::new_v4().to_string());
-        state = match self.v2_state("lan-start", announcement, options).await {
+        let Ok(server) = LanServer::start(&addresses, path, &offer.offer).await else { return Ok(state) };
+        let announcement = server.offer();
+        let payload = json!({"transferId":id, "lease":hex_id(&announcement.lease), "sealed":b64(offer.offer.seal_lan(announcement)?)});
+        state = match self.v2_state("lan-start", payload, options).await {
             Ok(state) => state,
-            Err(Error::Rejected { .. }) => return self.resumable_status(id, *options).await,
+            Err(Error::Rejected { .. }) => return self.transfer_status(id, *options).await,
             Err(error) => return Err(error),
         };
         progress(offset(size, state.next_chunk), size);
         while state.lan_active {
-            offer.follow(&state)?;
+            self.follow_state(offer, &state)?;
             patience.check(&state)?;
             let cursor = state.next_chunk;
-            state = self.v2_changed(id.clone(), state.version, LAN_PAUSE, *options).await?;
+            state = self.v2_changed(id.to_owned(), state.version, LAN_PAUSE, *options).await?;
             if state.next_chunk > cursor {
                 patience.progress();
                 progress(offset(size, state.next_chunk), size);
@@ -581,37 +844,38 @@ impl Client {
                 break;
             }
         }
-        offer.follow(&state)?;
+        self.follow_state(offer, &state)?;
         Ok(state)
     }
 
-    async fn put_chunk(&self, id: &str, index: u64, chunk: Bytes, options: &ResumableOptions) -> (Instant, Result<Reply>) {
+    async fn put_chunk(&self, id: &str, index: u64, chunk: Bytes, options: &TransferOptions) -> (Instant, Result<Reply>) {
         let started = Instant::now();
         (started, self.v2_request("put", json!({"transferId":id,"chunkIndex":index}), Some(chunk), CHUNK_TIMEOUT, options).await)
     }
 
     /// Keeps a window of chunks staged at the relay until the receiver has all
     /// of them and confirmed the file.
-    async fn send_over_relay(&self, file: &mut File, offer: &ResumableOffer, mut state: ResumableOffer, options: &ResumableOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<ResumableOffer> {
-        let (id, size) = (&offer.transfer_id, offer.file_size);
+    async fn send_over_relay(&self, file: &mut File, offer: &Ticket, mut state: TransferState, options: &TransferOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
+        let (id, size) = (offer.id(), offer.offer.size);
         let total = count(size);
         let mut next = state.next_chunk;
         // Starts small and grows with short answer times: a slow uplink must
         // not queue so much that heartbeats and cancellation get stuck.
         let mut window = 2;
         let mut puts = FuturesUnordered::new();
-        let mut change = Box::pin(self.v2_changed(id.clone(), state.version.clone(), MAX_WAIT, *options));
+        let chunks = offer.offer.chunks();
+        let mut change = Box::pin(self.v2_changed(id.to_owned(), state.version.clone(), MAX_WAIT, *options));
         patience.progress();
         progress(offset(size, state.next_chunk), size);
         while state.phase != "completed" {
             while puts.len() < window && next < total.min(state.next_chunk + state.window) {
-                let chunk = read_chunk(file, size, next).await?;
+                let chunk = chunks.seal(next, &read_chunk(file, size, next).await?)?.into();
                 puts.push(self.put_chunk(id, next, chunk, options));
                 next += 1;
             }
             let update = tokio::select! {
                 Some((started, result)) = puts.next() => {
-                    let update = ResumableOffer::parse(&result?.data)?;
+                    let update = TransferState::parse(&result?.data)?;
                     let latency = started.elapsed();
                     if latency < Duration::from_millis(1500) { window = (window + 1).min(MAX_WINDOW); }
                     if latency > Duration::from_secs(3) { window = (window - 1).max(1); }
@@ -619,12 +883,12 @@ impl Client {
                 }
                 result = &mut change => {
                     let update = result?;
-                    change = Box::pin(self.v2_changed(id.clone(), update.version.clone(), MAX_WAIT, *options));
+                    change = Box::pin(self.v2_changed(id.to_owned(), update.version.clone(), MAX_WAIT, *options));
                     update
                 }
                 _ = time::sleep_until(patience.deadline(&state)) => return Err(patience.over(&state)),
             };
-            offer.follow(&update)?;
+            self.follow_state(offer, &update)?;
             let cursor = update.next_chunk.max(state.next_chunk);
             // The relay lost staged chunks: send everything after the cursor again.
             next = if update.epoch == state.epoch { next.max(cursor) } else { cursor };
@@ -632,18 +896,29 @@ impl Client {
                 patience.progress();
                 progress(offset(size, cursor), size);
             }
-            state = ResumableOffer { next_chunk: cursor, ..update };
+            state = TransferState { next_chunk: cursor, ..update };
         }
         if state.next_chunk != total { return Err(Error::Integrity("premature completion".into())); }
         Ok(state)
     }
 
-    /// The user selects the destination, never the remote name. To resume,
-    /// repeat the call with the same offer and destination.
-    pub async fn receive_resumable_file(&self, offer: ResumableOffer, destination: &Path, options: ResumableOptions, control: &TransferControl, mut progress: impl FnMut(u64, u64)) -> Result<ReceivedFile> {
-        let id = &offer.transfer_id;
-        validate_id(id)?;
+    // ---- Receiving
+
+    /// Takes a file of `pending_offers`. The user selects the destination, never
+    /// the remote name. To resume, repeat the call with the same ID and
+    /// destination.
+    pub async fn receive_file(&self, id: &str, destination: &Path, options: TransferOptions, control: &TransferControl, mut progress: impl FnMut(u64, u64)) -> Result<ReceivedFile> {
         let partial = partial_path(id, destination)?;
+        let ticket = match self.ticket(id).await?.filter(|ticket| !ticket.is_sender) {
+            Some(ticket) => ticket,
+            None => {
+                let offered = self.0.offers.lock().await.0.get(id).cloned();
+                let Some(ticket) = offered else { return self.received_before(id, destination).await };
+                // Before the sender hears the yes. From then on no session key is needed.
+                self.keep_ticket(&ticket).await?;
+                ticket
+            }
+        };
         // Kept until this run no longer needs the file.
         let mut running = None;
         let result = tokio::select! {
@@ -652,9 +927,13 @@ impl Client {
                 Ok(_) => Err(cancelled()),
                 Err(error) => Err(error),
             },
+            error = self.removed(&ticket) => {
+                let _ = self.stop(id, options).await;
+                Err(error)
+            }
             result = async {
                 running = Some(lock_partial(&partial).await);
-                self.fetch(&offer, destination, &partial, &options, control, &mut progress).await
+                self.fetch(&ticket, destination, &partial, &options, control, &mut progress).await
             } => result,
         };
         let (state, reserved) = match result {
@@ -662,34 +941,55 @@ impl Client {
             Err(error) => {
                 if !is_over(&error) { return Err(error); }
                 let _ = fs::remove_file(&partial).await;
+                self.drop_ticket(id).await?;
                 // An earlier run can have saved the file before the relay closed the
                 // transfer. The host still has to hear that the file is complete.
-                if error.reason() == Some("cancelled") || !is_saved(&offer, destination).await { return Err(error); }
-                progress(offer.file_size, offer.file_size);
-                return Ok(offer.received(destination, Confirmation::SavedClosed, offer.transport()));
+                if error.reason() == Some("cancelled") || !is_saved(&ticket.offer, destination).await { return Err(error); }
+                progress(ticket.offer.size, ticket.offer.size);
+                return Ok(ticket.received(destination, Confirmation::SavedClosed, TransferTransport::Relay));
             }
         };
         // From here on the file is complete, so cancelling has no effect.
         if let Some(reserved) = reserved { publish(&partial, destination, reserved).await?; }
-        // The file is safe even if this confirmation gets lost. Repeating the
-        // whole call then only repeats the confirmation.
-        let confirmation = match self.v2_state("finish", json!({"transferId":id,"sha256":offer.sha256}), &options).await {
+        self.trust().finish(id);
+        self.save().await?;
+        // The file is safe even if this receipt gets lost. Repeating the whole
+        // call then only repeats the receipt.
+        let confirmation = match self.finish(&ticket, FileResult::Received, &options).await {
             Ok(done) if done.phase == "completed" => Confirmation::Confirmed,
             Err(error) if matches!(error.reason(), Some("unavailable" | "state")) => Confirmation::SavedClosed,
             _ => Confirmation::SavedUnconfirmed,
         };
-        Ok(offer.received(destination, confirmation, state.transport()))
+        if confirmation != Confirmation::SavedUnconfirmed { self.drop_ticket(id).await?; }
+        Ok(ticket.received(destination, confirmation, state.transport()))
+    }
+
+    /// The transfer is over, but the host did not hear it because the app ended
+    /// in that moment.
+    async fn received_before(&self, id: &str, destination: &Path) -> Result<ReceivedFile> {
+        let unavailable = || Error::rejected("unavailable", "This transfer is over.");
+        if !self.trust().is_finished(id) { return Err(unavailable()); }
+        let Ok(mut file) = File::open(destination).await else { return Err(unavailable()) };
+        let size = file.metadata().await?.len();
+        let sha256 = hex(&file_hash(&mut file, size).await?);
+        let file_name = destination.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        Ok(ReceivedFile { transfer_id: id.into(), path: destination.into(), file_name, file_size: size, sha256, confirmation: Confirmation::SavedClosed, transport: TransferTransport::Relay })
+    }
+
+    /// Signs what became of the file. The relay keeps it for the sender.
+    async fn finish(&self, ticket: &Ticket, result: FileResult, options: &TransferOptions) -> Result<TransferState> {
+        let receipt = self.trust().sign_receipt(&ticket.offer, result);
+        self.v2_state("finish", json!({"transferId": ticket.id(), "receipt": b64(receipt), "failed": result == FileResult::Failed}), options).await
     }
 
     /// Downloads and verifies the partial file. The second value is `None` if
     /// an earlier run already published it, or tells whether an earlier run
     /// already reserved the destination name.
     #[allow(clippy::too_many_arguments)]
-    async fn fetch(&self, offer: &ResumableOffer, destination: &Path, partial: &Path, options: &ResumableOptions, control: &TransferControl, progress: &mut impl FnMut(u64, u64)) -> Result<(ResumableOffer, Option<bool>)> {
-        let id = &offer.transfer_id;
-        let mut state = self.resumable_status(id, *options).await?;
-        offer.follow(&state)?;
-        if state.receiver_device_id != self.device().device_id { return Err(Error::Invalid("wrong receiver".into())); }
+    async fn fetch(&self, offer: &Ticket, destination: &Path, partial: &Path, options: &TransferOptions, control: &TransferControl, progress: &mut impl FnMut(u64, u64)) -> Result<(TransferState, Option<bool>)> {
+        let id = offer.id();
+        let mut state = self.transfer_status(id, *options).await?;
+        self.follow_state(offer, &state)?;
         let size = state.file_size;
         let total = count(size);
         let mut reserved = false;
@@ -701,7 +1001,7 @@ impl Client {
                 let taken = || Error::rejected("destination_exists", "A file with this name already exists.");
                 if state.next_chunk != total || !found.is_file() { return Err(taken()); }
                 if found.len() > 0 {
-                    if found.len() != size || file_hash(&mut File::open(destination).await?, size).await? != state.sha256 { return Err(taken()); }
+                    if found.len() != size || file_hash(&mut File::open(destination).await?, size).await? != offer.offer.sha256 { return Err(taken()); }
                     progress(size, size);
                     return Ok((state, None));
                 }
@@ -719,7 +1019,7 @@ impl Client {
         };
         let acknowledged = offset(size, state.next_chunk);
         if file.metadata().await?.len() < acknowledged {
-            return Err(self.abandon(id, partial, options, "the partial file lost data").await);
+            return Err(self.abandon(offer, partial, options, "the partial file lost data").await);
         }
         // Everything after the cursor was never confirmed as durable.
         file.set_len(acknowledged).await?;
@@ -729,43 +1029,49 @@ impl Client {
         }
         if state.phase == "offered" {
             state = self.v2_state("accept", json!({"transferId":id}), options).await?;
-            offer.follow(&state)?;
+            self.follow_state(offer, &state)?;
         }
+        // Both devices have the file in their lists now.
+        self.end_one_time_with(offer);
         progress(acknowledged, size);
         let mut patience = Patience::new(options, control);
         while !state.is_complete() {
             state = if state.lan.is_some() { self.receive_over_lan(&mut file, offer, state, options, &mut patience, progress).await? }
                 else { self.receive_chunks(&mut file, offer, state, options, &mut patience, progress).await? };
         }
-        if file_hash(&mut file, size).await? != offer.sha256 {
-            return Err(self.abandon(id, partial, options, "the received file differs from the original").await);
+        if file_hash(&mut file, size).await? != offer.offer.sha256 {
+            return Err(self.abandon(offer, partial, options, "the received file differs from the original").await);
         }
         file.sync_all().await?;
         drop(file);
         // The sender may have cancelled while the file was being verified.
-        state = self.resumable_status(id, *options).await?;
-        offer.follow(&state)?;
+        state = self.transfer_status(id, *options).await?;
+        self.follow_state(offer, &state)?;
         Ok((state, Some(reserved)))
     }
 
     /// Repeating this transfer cannot succeed: tell the sender and clean up.
-    async fn abandon(&self, id: &str, partial: &Path, options: &ResumableOptions, reason: &str) -> Error {
-        let _ = self.cancel_resumable(id, ResumableOptions { reconnect_timeout: CANCEL_TIMEOUT, ..*options }).await;
+    async fn abandon(&self, ticket: &Ticket, partial: &Path, options: &TransferOptions, reason: &str) -> Error {
+        let options = TransferOptions { reconnect_timeout: CANCEL_TIMEOUT, ..*options };
+        if self.finish(ticket, FileResult::Failed, &options).await.is_err() {
+            let _ = self.v2_state("cancel", json!({"transferId": ticket.id()}), &options).await;
+        }
         let _ = fs::remove_file(partial).await;
+        let _ = self.drop_ticket(ticket.id()).await;
         Error::Integrity(reason.into())
     }
 
-    async fn pull_chunk(&self, id: &str, index: u64, options: &ResumableOptions) -> (u64, Result<Reply>) {
+    async fn pull_chunk(&self, id: &str, index: u64, options: &TransferOptions) -> (u64, Result<Reply>) {
         let payload = json!({"transferId":id,"chunkIndex":index,"waitMs":MAX_WAIT.as_millis() as u64});
         (index, self.v2_request("pull", payload, None, MAX_WAIT + CHUNK_TIMEOUT, options).await)
     }
 
     /// Syncs the file and then confirms its first `cursor` chunks: a crash in
     /// between only repeats them.
-    async fn confirm(&self, op: &str, file: &File, cursor: u64, offer: &ResumableOffer, options: &ResumableOptions) -> Result<ResumableOffer> {
+    async fn confirm(&self, op: &str, file: &File, cursor: u64, offer: &Ticket, options: &TransferOptions) -> Result<TransferState> {
         file.sync_data().await?;
-        let state = self.v2_state(op, json!({"transferId":offer.transfer_id,"nextChunk":cursor}), options).await?;
-        offer.follow(&state)?;
+        let state = self.v2_state(op, json!({"transferId":offer.id(),"nextChunk":cursor}), options).await?;
+        self.follow_state(offer, &state)?;
         if state.next_chunk < cursor { return Err(Error::Protocol("receipt was not recorded".into())); }
         Ok(state)
     }
@@ -773,8 +1079,8 @@ impl Client {
     /// Writes chunks in order and confirms them in batches: while one batch is
     /// being synced to disk, the next one arrives. Returns when the file is
     /// complete or the sender offers a direct connection.
-    async fn receive_chunks(&self, file: &mut File, offer: &ResumableOffer, mut state: ResumableOffer, options: &ResumableOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<ResumableOffer> {
-        let (id, size) = (&offer.transfer_id, offer.file_size);
+    async fn receive_chunks(&self, file: &mut File, offer: &Ticket, mut state: TransferState, options: &TransferOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
+        let (id, size) = (offer.id(), offer.offer.size);
         let total = count(size);
         // A direct download that broke off leaves a part of a chunk behind.
         let start = offset(size, state.next_chunk);
@@ -783,8 +1089,9 @@ impl Client {
         let mut written = state.next_chunk;
         let mut requested = written;
         let mut early = BTreeMap::new();
+        let chunks = offer.offer.chunks();
         let mut pulls = FuturesUnordered::new();
-        let mut receipt: Option<BoxFuture<'_, Result<ResumableOffer>>> = None;
+        let mut receipt: Option<BoxFuture<'_, Result<TransferState>>> = None;
         // Seconds per chunk. Requests cover about three seconds of data, so a
         // slow downlink does not delay heartbeats and other answers.
         let mut pace = 0.75_f64;
@@ -802,16 +1109,15 @@ impl Client {
             tokio::select! {
                 Some((index, result)) = pulls.next() => {
                     let reply = result?;
-                    let update = ResumableOffer::parse(&reply.data)?;
-                    offer.follow(&update)?;
+                    let update = TransferState::parse(&reply.data)?;
+                    self.follow_state(offer, &update)?;
                     if update.next_chunk > written || update.phase == "completed" {
                         return Err(Error::Integrity("another receiver is running this transfer".into()));
                     }
                     if let Some(chunk) = reply.chunk {
-                        if reply.data["chunkIndex"].as_u64() != Some(index) || chunk.len() != chunk_len(size, index) {
-                            return Err(Error::Protocol("wrong chunk".into()));
-                        }
-                        early.insert(index, chunk);
+                        if reply.data["chunkIndex"].as_u64() != Some(index) { return Err(Error::Protocol("wrong chunk".into())); }
+                        // Nothing that the sender did not encrypt reaches the disk.
+                        early.insert(index, chunks.open(index, &chunk)?);
                         while let Some(chunk) = early.remove(&written) {
                             file.write_all(&chunk).await?;
                             written += 1;
@@ -827,7 +1133,7 @@ impl Client {
                             file.flush().await?;
                             self.confirm("ack", file, written, offer, options).await?;
                         }
-                        return Ok(ResumableOffer { next_chunk: written, ..update });
+                        return Ok(TransferState { next_chunk: written, ..update });
                     }
                     (state.blocked, state.blocked_text) = (update.blocked, update.blocked_text);
                     patience.check(&state)?;
@@ -848,26 +1154,28 @@ impl Client {
     /// Downloads directly from the cursor on, as often as it takes while the
     /// devices reach each other. Returns when the file is complete, when the
     /// sender ended its offer, or to continue over the relay.
-    async fn receive_over_lan(&self, file: &mut File, offer: &ResumableOffer, mut state: ResumableOffer, options: &ResumableOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<ResumableOffer> {
-        let id = &offer.transfer_id;
+    async fn receive_over_lan(&self, file: &mut File, offer: &Ticket, mut state: TransferState, options: &TransferOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
+        let id = offer.id();
         while let Some(announcement) = state.lan.clone() {
             let before = state.next_chunk;
-            let lan = LanOffer::parse(&announcement.0, id, &offer.sha256).ok().filter(|_| options.allow_lan_download);
+            let sealed = json!({"sealed": announcement.sealed});
+            let lan = bytes_of(&sealed, "sealed").and_then(|sealed| offer.offer.open_lan(&sealed)).ok()
+                .filter(|lan| options.allow_lan_download && hex_id(&lan.lease) == announcement.lease);
             if let Some(lan) = &lan {
                 state = self.download_directly(lan, file, offer, state, options, patience, progress).await?;
                 if state.is_complete() { return Ok(state); }
                 if state.next_chunk > before { continue; }
             }
             if lan.is_none() || state.blocked.is_none() {
-                let payload = json!({"transferId":id,"lease":announcement.0["lease"]});
+                let payload = json!({"transferId":id,"lease":announcement.lease});
                 state = self.v2_state("lan-fallback", payload, options).await?;
-                offer.follow(&state)?;
+                self.follow_state(offer, &state)?;
                 return Ok(state);
             }
             patience.check(&state)?;
             time::sleep(LAN_PAUSE).await;
-            state = self.resumable_status(id, *options).await?;
-            offer.follow(&state)?;
+            state = self.transfer_status(id, *options).await?;
+            self.follow_state(offer, &state)?;
         }
         Ok(state)
     }
@@ -875,9 +1183,9 @@ impl Client {
     /// One direct connection. An interruption is not an error: the returned
     /// state tells how far it came.
     #[allow(clippy::too_many_arguments)]
-    async fn download_directly(&self, lan: &LanOffer, file: &mut File, offer: &ResumableOffer, mut state: ResumableOffer, options: &ResumableOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<ResumableOffer> {
-        let size = offer.file_size;
-        let start = offset(size, state.next_chunk);
+    async fn download_directly(&self, lan: &LanOffer, file: &mut File, offer: &Ticket, mut state: TransferState, options: &TransferOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
+        let (size, first) = (offer.offer.size, state.next_chunk);
+        let start = offset(size, first);
         file.set_len(start).await?;
         file.seek(SeekFrom::Start(start)).await?;
         progress(start, size);
@@ -911,7 +1219,7 @@ impl Client {
                 biased;
                 ended = self.watch_lan(offer, lease, options) => ended,
                 error = confirm => Err(error),
-                result = lan.download(file, start, size, LAN_READ_TIMEOUT, &mut report) => match result {
+                result = lan::download(lan, &offer.offer, file, first, LAN_READ_TIMEOUT, &mut report) => match result {
                     // This device cannot write the file.
                     Err(error @ Error::Io(_)) => Err(error),
                     _ => Ok(()),
@@ -928,11 +1236,11 @@ impl Client {
 
     /// Returns when the sender ended this direct offer, and fails when the
     /// transfer is over.
-    async fn watch_lan(&self, offer: &ResumableOffer, lease: Option<String>, options: &ResumableOptions) -> Result<()> {
+    async fn watch_lan(&self, offer: &Ticket, lease: Option<String>, options: &TransferOptions) -> Result<()> {
         let mut version = String::new();
         loop {
-            let state = self.v2_changed(offer.transfer_id.clone(), version, MAX_WAIT, *options).await?;
-            offer.follow(&state)?;
+            let state = self.v2_changed(offer.id().to_owned(), version, MAX_WAIT, *options).await?;
+            self.follow_state(offer, &state)?;
             if state.lease() != lease.as_deref() { return Ok(()); }
             version = state.version;
         }

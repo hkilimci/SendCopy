@@ -5,12 +5,13 @@ import (
 	"time"
 
 	"sendcopy-backend/internal/config"
+	"sendcopy-backend/internal/e2e"
 )
 
 // relayed sends a whole file through the relay.
 func (p *v2Pair) relayed(from, to *testClient, data []byte) {
 	p.t.Helper()
-	offer := v2OfferFor(to.deviceID, data)
+	offer := v2OfferFor(to, data)
 	id := v2ID(offer)
 	p.ok(from.emitAck("transfer-v2-offer", offer))
 	p.ok(to.emitAck("transfer-v2-accept", id))
@@ -20,7 +21,7 @@ func (p *v2Pair) relayed(from, to *testClient, data []byte) {
 		p.ok(to.emitAck("transfer-v2-pull", with(id, "chunkIndex", i)))
 		p.ok(to.emitAck("transfer-v2-ack", with(id, "nextChunk", i+1)))
 	}
-	p.ok(to.emitAck("transfer-v2-finish", with(id, "sha256", offer["sha256"])))
+	p.ok(to.emitAck("transfer-v2-finish", v2Finish(id)))
 }
 
 func (p *v2Pair) setQuota(q relayQuota) {
@@ -62,7 +63,8 @@ func TestQuotaCountsRelayedFilesOfTheSendersGroup(t *testing.T) {
 	p := newV2Pair(t)
 	warnings := p.b.on("relay-usage-warning")
 	data := v2Data(2, 9)
-	size := int64(len(data))
+	// What the relay carries for this file.
+	size := int64(len(data)) + 3*config.ChunkOverhead
 	p.setQuota(relayQuota{group: 2*size + 10, total: 10 * size, resetDay: 1})
 
 	p.relayed(p.a, p.b, data)
@@ -81,7 +83,7 @@ func TestQuotaCountsRelayedFilesOfTheSendersGroup(t *testing.T) {
 
 	// The next file does not fit. It waits for a direct connection and says
 	// why, to both sides.
-	offer := v2OfferFor("v2-b", data)
+	offer := v2OfferFor(p.b, data)
 	id := v2ID(offer)
 	p.ok(p.a.emitAck("transfer-v2-offer", offer))
 	p.ok(p.b.emitAck("transfer-v2-accept", id))
@@ -95,13 +97,13 @@ func TestQuotaCountsRelayedFilesOfTheSendersGroup(t *testing.T) {
 		t.Fatalf("a waiting transfer expires in %s", left)
 	}
 	p.ok(p.b.emitAck("transfer-v2-lan-ack", with(id, "nextChunk", 3)))
-	p.ok(p.b.emitAck("transfer-v2-finish", with(id, "sha256", offer["sha256"])))
+	p.ok(p.b.emitAck("transfer-v2-finish", v2Finish(id)))
 	if got := p.usage(p.a); got["groupBytes"] != float64(2*size) {
 		t.Fatalf("a direct transfer counted: %#v", got)
 	}
 
 	// The usage belongs to the devices, so a new group does not reset it.
-	p.ok(p.a.emitAck("leave-group", nil))
+	p.group.change(p.a, "leave", p.a, e2e.Hash{})
 	if got := p.usage(p.a); got["groupBytes"] != float64(size) {
 		t.Fatalf("wrong usage without a group: %#v", got)
 	}
@@ -110,10 +112,11 @@ func TestQuotaCountsRelayedFilesOfTheSendersGroup(t *testing.T) {
 func TestQuotaReservesAdmittedFiles(t *testing.T) {
 	p := newV2Pair(t)
 	data := v2Data(2, 9)
-	size := int64(len(data))
+	// What the relay carries for this file.
+	size := int64(len(data)) + 3*config.ChunkOverhead
 	p.setQuota(relayQuota{total: 2*size - 1, resetDay: 1})
 	open := func() map[string]any {
-		offer := v2OfferFor("v2-b", data)
+		offer := v2OfferFor(p.b, data)
 		p.ok(p.a.emitAck("transfer-v2-offer", offer))
 		p.ok(p.b.emitAck("transfer-v2-accept", v2ID(offer)))
 		return v2ID(offer)
@@ -136,24 +139,24 @@ func TestQuotaReservesAdmittedFiles(t *testing.T) {
 
 func TestLargeFilesNeverUseTheRelay(t *testing.T) {
 	p := newV2Pair(t)
-	offer := with(v2OfferFor("v2-b", v2Data(1, 0)), "fileSize", config.MaxRelayFileSize+1)
+	offer := with(v2OfferFor(p.b, v2Data(1, 0)), "fileSize", config.MaxRelayFileSize+1)
 	id := v2ID(offer)
 	p.ok(p.a.emitAck("transfer-v2-offer", offer))
 	if got := p.ok(p.b.emitAck("transfer-v2-accept", id)); got["blocked"] != "too_large" {
 		t.Fatalf("a large file may use the relay: %#v", got)
 	}
 	p.bad("too_large", p.a.emitAck("transfer-v2-relay-start", id))
-	p.bad("invalid", p.a.emitAck("transfer-v2-offer", with(v2OfferFor("v2-b", v2Data(1, 0)), "fileSize", config.MaxFileSize+1)))
+	p.bad("invalid", p.a.emitAck("transfer-v2-offer", with(v2OfferFor(p.b, v2Data(1, 0)), "fileSize", config.MaxFileSize+1)))
 }
 
 func TestRepeatedPullsAreLimited(t *testing.T) {
 	p := newV2Pair(t)
 	data := v2Data(1, 0)
-	offer := v2OfferFor("v2-b", data)
+	offer := v2OfferFor(p.b, data)
 	id := v2ID(offer)
 	p.ok(p.a.emitAck("transfer-v2-offer", offer))
 	p.ok(p.b.emitAck("transfer-v2-accept", id))
-	p.ok(p.a.emitAck("transfer-v2-put", with(id, "chunkIndex", 0, "chunk", data)))
+	p.ok(p.a.emitAck("transfer-v2-put", with(id, "chunkIndex", 0, "chunk", v2ChunkOf(data, 0))))
 	for i := 0; i < config.TransferWindow+2; i++ {
 		p.ok(p.b.emitAck("transfer-v2-pull", with(id, "chunkIndex", 0)))
 	}

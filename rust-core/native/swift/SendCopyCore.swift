@@ -10,7 +10,7 @@ public final class SendCopyCore: @unchecked Sendable {
     public let handle: UInt64
 
     public init?() {
-        guard sc_abi_version() == 3 else { return nil }
+        guard sc_abi_version() == 4 else { return nil }
         let engine = sc_engine_create()
         guard engine != 0 else { return nil }
         handle = engine

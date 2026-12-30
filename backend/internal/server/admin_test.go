@@ -4,13 +4,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"sendcopy-backend/internal/config"
+	"sendcopy-backend/internal/e2e"
 	"sendcopy-backend/internal/store"
 )
 
@@ -110,34 +109,36 @@ func TestAdminSeesTransfersButNoSecrets(t *testing.T) {
 	// One file over the relay, one directly, one that stops halfway, and one
 	// that is declined.
 	p.relayed(p.a, p.b, data)
-	open := func(name string) (map[string]any, map[string]any) {
-		offer := with(v2OfferFor("v2-b", data), "fileName", name)
+	open := func() (map[string]any, map[string]any) {
+		offer := v2OfferFor(p.b, data)
 		p.ok(p.a.emitAck("transfer-v2-offer", offer))
 		return offer, v2ID(offer)
 	}
-	offer, id := open("sendcopy-clipboard.scclip")
+	offer, id := open()
 	p.ok(p.b.emitAck("transfer-v2-accept", id))
 	p.ok(p.b.emitAck("transfer-v2-lan-ack", with(id, "nextChunk", 3)))
-	p.ok(p.b.emitAck("transfer-v2-finish", with(id, "sha256", offer["sha256"])))
-	_, id = open("secret-name.pdf")
+	p.ok(p.b.emitAck("transfer-v2-finish", v2Finish(id)))
+	_, id = open()
 	p.ok(p.b.emitAck("transfer-v2-accept", id))
 	p.ok(p.b.emitAck("transfer-v2-lan-ack", with(id, "nextChunk", 1)))
 	p.ok(p.a.emitAck("transfer-v2-cancel", id))
 	// The direct connection ends after one part, and the relay carries the rest.
-	offer, id = open("secret-name.pdf")
+	offer, id = open()
 	p.ok(p.b.emitAck("transfer-v2-accept", id))
 	p.ok(p.b.emitAck("transfer-v2-lan-ack", with(id, "nextChunk", 1)))
 	for i := 1; i < 3; i++ {
 		p.ok(p.a.emitAck("transfer-v2-put", with(id, "chunkIndex", i, "chunk", v2ChunkOf(data, i))))
 		p.ok(p.b.emitAck("transfer-v2-ack", with(id, "nextChunk", i+1)))
 	}
-	p.ok(p.b.emitAck("transfer-v2-finish", with(id, "sha256", offer["sha256"])))
-	_, id = open("secret-name.pdf")
+	p.ok(p.b.emitAck("transfer-v2-finish", v2Finish(id)))
+	_, id = open()
 	p.ok(p.b.emitAck("transfer-v2-reject", id))
 	// Repeating an answer adds nothing.
 	p.ok(p.b.emitAck("transfer-v2-reject", id))
-	p.ok(p.a.emitAck("sync-clipboard", map[string]any{"id": "1", "text": "secret text", "timestamp": isoNow()}))
-	_, running := open("secret-name.pdf")
+	p.ok(p.a.emitAck("message", map[string]any{"to": p.b.deviceID, "session": b64(p.b.session[:]), "chunk": []byte("secret text")}))
+	// An answer is no text.
+	p.ok(p.b.emitAck("message", map[string]any{"to": p.a.deviceID, "session": b64(p.a.session[:]), "chunk": []byte("answer"), "answer": true}))
+	_, running := open()
 	p.ok(p.b.emitAck("transfer-v2-accept", running))
 	p.ok(p.b.emitAck("transfer-v2-lan-ack", with(running, "nextChunk", 2)))
 
@@ -152,7 +153,7 @@ func TestAdminSeesTransfersButNoSecrets(t *testing.T) {
 		{"file", "", "rejected", 0},
 		{"file", "mixed", "completed", size},
 		{"file", "lan", "cancelled", config.ChunkSize},
-		{"clipboard", "lan", "completed", size},
+		{"file", "lan", "completed", size},
 		{"file", "relay", "completed", size},
 	}
 	if len(log.Transfers) != len(want) || log.More {
@@ -162,7 +163,7 @@ func TestAdminSeesTransfersButNoSecrets(t *testing.T) {
 		if (row{got.Kind, got.Transport, got.Outcome, got.Moved}) != want[i] {
 			t.Errorf("transfer %d: %+v instead of %+v", i, got, want[i])
 		}
-		if got.Sender != (store.Party{ID: "v2-a", Name: "Sender", Platform: "macos"}) || got.Receiver != (store.Party{ID: "v2-b", Name: "Receiver", Platform: "windows"}) ||
+		if got.Sender != (store.Party{ID: p.a.deviceID, Name: "Sender", Platform: "macos"}) || got.Receiver != (store.Party{ID: p.b.deviceID, Name: "Receiver", Platform: "windows"}) ||
 			got.Route != "paired" || got.GroupID == 0 || got.StartedAt < started || got.EndedAt < got.StartedAt {
 			t.Errorf("transfer %d: %+v", i, got)
 		}
@@ -184,11 +185,10 @@ func TestAdminSeesTransfersButNoSecrets(t *testing.T) {
 	if len(stats.Running) != 1 || stats.Running[0].Moved != 2*config.ChunkSize || stats.Running[0].Outcome != "accepted" || stats.Running[0].Receiver.Name != "Receiver" {
 		t.Fatalf("wrong running transfers: %+v", stats.Running)
 	}
-	if stats.Traffic["bytes"] != size || stats.Traffic["resetsAt"] == 0 {
+	if stats.Traffic["bytes"] != size+3*config.ChunkOverhead || stats.Traffic["resetsAt"] == 0 {
 		t.Fatalf("wrong traffic: %+v", stats.Traffic)
 	}
-	code := p.code.(string)
-	for _, secret := range []string{code, "secret", offer["sha256"].(string), running["transferId"].(string)} {
+	for _, secret := range []string{p.code, "secret", offer["sealed"].(string), running["transferId"].(string)} {
 		if strings.Contains(statsBody+logBody, secret) {
 			t.Errorf("the admin API shows %q", secret)
 		}
@@ -198,39 +198,10 @@ func TestAdminSeesTransfersButNoSecrets(t *testing.T) {
 func TestTransfersOfADeviceThatLeavesKeepItsName(t *testing.T) {
 	t.Setenv("ADMIN_TOKEN", testAdminToken)
 	p := newV2Pair(t)
-	p.ok(p.a.emitAck("transfer-v2-offer", v2OfferFor("v2-b", v2Data(1, 0))))
-	p.ok(p.b.emitAck("leave-group", nil))
+	p.ok(p.a.emitAck("transfer-v2-offer", v2OfferFor(p.b, v2Data(1, 0))))
+	p.group.change(p.b, "leave", p.b, e2e.Hash{})
 	log := p.env.waitForTransfers("transfers")
-	if len(log.Transfers) != 1 || log.Transfers[0].Outcome != "cancelled" || log.Transfers[0].Receiver != (store.Party{ID: "v2-b", Name: "Receiver", Platform: "windows"}) {
+	if len(log.Transfers) != 1 || log.Transfers[0].Outcome != "cancelled" || log.Transfers[0].Receiver != (store.Party{ID: p.b.deviceID, Name: "Receiver", Platform: "windows"}) {
 		t.Fatalf("wrong log: %+v", log)
-	}
-}
-
-func TestAdminSeesOtherWaysOfText(t *testing.T) {
-	t.Setenv("ADMIN_TOKEN", testAdminToken)
-	env := newTestEnv(t)
-	a, b := env.connectDevice("a", "Phone", "ios"), env.connectDevice("b", "Laptop", "linux")
-	p := &v2Pair{t: t, env: env, a: a, b: b}
-	code := p.ok(a.emitAck("create-one-time-file", map[string]any{"fileName": "a.txt", "fileSize": 1}))["code"]
-	p.ok(b.emitAck("claim-one-time-transfer", map[string]any{"code": code}))
-	// Both devices know each other from the code now.
-	p.ok(b.emitAck("add-known-device", map[string]any{"knownDeviceInfo": map[string]any{"deviceId": "a", "deviceName": "Phone", "platform": "ios"}, "settings": map[string]any{"action": "ask"}}))
-	p.code = p.b.emitAck("generate-pairing-code", nil)["pairingCode"]
-	p.join(b, p.code)
-	incoming := b.on("clipboard-incoming")
-	for _, answer := range []string{"clipboard-accept", "clipboard-reject"} {
-		p.ok(a.emitAck("sync-clipboard", map[string]any{"id": "1", "text": "hello", "targetDeviceId": "b", "knownDeviceTransfer": true}))
-		offer := waitChan(t, incoming, "text offer")
-		p.ok(b.emitAck(answer, map[string]any{"clipboardTransferId": offer["clipboardTransferId"]}))
-	}
-
-	// An offer also ends when its sender goes away.
-	p.ok(a.emitAck("sync-clipboard", map[string]any{"id": "1", "text": "hello", "targetDeviceId": "b", "knownDeviceTransfer": true}))
-	waitChan(t, incoming, "text offer")
-	a.close()
-	log := env.waitForTransfers("transfers?outcome=cancelled")
-	env.admin(testAdminToken, "transfers?"+url.Values{"device": {"a"}, "limit": {"2"}, "before": {strconv.FormatInt(log.Transfers[0].ID, 10)}}.Encode(), &log)
-	if len(log.Transfers) != 2 || log.More || log.Transfers[0].Outcome != "rejected" || log.Transfers[1].Outcome != "completed" || log.Transfers[1].Route != "known" {
-		t.Fatalf("wrong texts of a known device: %+v", log)
 	}
 }

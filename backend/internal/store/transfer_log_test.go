@@ -2,7 +2,6 @@ package store
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -14,8 +13,14 @@ func openLog(t *testing.T) *DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	if _, err := db.db.Exec(`INSERT INTO device_groups (id, hash, code, created_at, changed_at) VALUES (1, x'00', 'one-two-three-four', 5, 5)`); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{"a", "b", "c"} {
-		if _, err := db.AddDevice("one-two-three-four", DeviceInfoInput{DeviceID: id, DeviceName: "Device " + id, Platform: "macos", SocketID: "socket-" + id}); err != nil {
+		if _, err := db.db.Exec(`INSERT INTO devices (group_id, device_id, paired_at, active) VALUES (1, ?1, 6, 1)`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.Exec(`INSERT INTO identities (device_id, card, version, name, platform, seen_at) VALUES (?1, x'00', 1, 'Device ' || ?1, 'macos', 7)`, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -35,9 +40,10 @@ func entries(t *testing.T, db *DB, f LogFilter, limit int) []LoggedTransfer {
 func TestTransferLogKeepsNamesAndLeavesOutOthers(t *testing.T) {
 	db := openLog(t)
 	started := time.Now().Add(-time.Minute)
-	db.LogText("paired", PhaseCompleted, "a", []string{"b", "c"}, 10, started)
-	db.LogText("known", PhaseRejected, "a", []string{"stranger"}, 5, started)
-	if _, err := db.RemoveDeviceByDeviceID("b", "one-two-three-four"); err != nil {
+	db.LogText("paired", "a", "b", 10)
+	db.LogText("paired", "a", "c", 10)
+	db.LogText("known", "a", "stranger", 5)
+	if _, err := db.db.Exec("DELETE FROM devices WHERE device_id='b'"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -45,11 +51,11 @@ func TestTransferLogKeepsNamesAndLeavesOutOthers(t *testing.T) {
 	if len(all) != 3 {
 		t.Fatalf("wrong log: %+v", all)
 	}
-	refused, toB := all[0], all[2]
-	if refused.Receiver != (Party{ID: "stranger"}) || refused.GroupID != 0 || refused.Moved != 0 || refused.Transport != "" || refused.Size != 5 {
-		t.Fatalf("wrong refused text: %+v", refused)
+	other, toB := all[0], all[2]
+	if other.Receiver != (Party{ID: "stranger"}) || other.GroupID != 0 || other.Moved != 5 {
+		t.Fatalf("wrong text without a group: %+v", other)
 	}
-	if toB.Receiver.Name != "Device b" || toB.GroupID == 0 || toB.Moved != 10 || toB.Transport != "relay" || toB.StartedAt != started.UnixMilli() {
+	if toB.Receiver.Name != "Device b" || toB.GroupID != 1 || toB.Moved != 10 || toB.Transport != "relay" || toB.Outcome != PhaseCompleted {
 		t.Fatalf("wrong text: %+v", toB)
 	}
 
@@ -57,11 +63,10 @@ func TestTransferLogKeepsNamesAndLeavesOutOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A refused text is no link between two devices.
-	if len(stats.Groups) != 1 || len(stats.Devices) != 2 || len(stats.Links) != 2 || len(stats.Hours) != 2 || !stats.Devices[0].Online || stats.Devices[0].PairedAt == 0 {
+	if len(stats.Groups) != 1 || stats.Groups[0].CreatedAt != 5 || len(stats.Devices) != 2 || len(stats.Links) != 3 || len(stats.Hours) != 2 || stats.Devices[0].PairedAt != 6 || stats.Devices[0].Name != "Device a" {
 		t.Fatalf("wrong statistics: %+v", stats)
 	}
-	if other, err := db.GetStats(started, toB.GroupID+1, 0); err != nil || len(other.Links) != 0 || len(other.Hours) != 0 || len(other.Groups) != 1 {
+	if other, err := db.GetStats(started, 2, 0); err != nil || len(other.Links) != 0 || len(other.Hours) != 0 || len(other.Groups) != 1 {
 		t.Fatalf("wrong statistics of another group: %+v %v", other, err)
 	}
 	if later, err := db.GetStats(time.Now().Add(time.Minute), 0, 0); err != nil || len(later.Hours) != 0 || later.LoggedSince == 0 {
@@ -72,11 +77,11 @@ func TestTransferLogKeepsNamesAndLeavesOutOthers(t *testing.T) {
 func TestTransferLogFiltersAndPages(t *testing.T) {
 	db := openLog(t)
 	for range 5 {
-		db.LogText("paired", PhaseCompleted, "a", []string{"b"}, 1, time.Now())
+		db.LogText("paired", "a", "b", 1)
 	}
-	db.LogText("known", PhaseExpired, "c", []string{"a"}, 1, time.Now())
-	first := entries(t, db, LogFilter{Outcome: PhaseCompleted}, 2)
-	second := entries(t, db, LogFilter{Outcome: PhaseCompleted, Before: first[1].ID}, 10)
+	db.LogText("known", "c", "a", 1)
+	first := entries(t, db, LogFilter{Route: "paired"}, 2)
+	second := entries(t, db, LogFilter{Route: "paired", Before: first[1].ID}, 10)
 	if len(first) != 2 || len(second) != 3 || second[0].ID >= first[1].ID {
 		t.Fatalf("wrong pages: %+v %+v", first, second)
 	}
@@ -85,7 +90,7 @@ func TestTransferLogFiltersAndPages(t *testing.T) {
 		want   int
 	}{
 		{LogFilter{Device: "a"}, 6}, {LogFilter{Device: "c"}, 1}, {LogFilter{Kind: KindFile}, 0},
-		{LogFilter{Route: "known"}, 1}, {LogFilter{Transport: "relay"}, 5}, {LogFilter{Group: first[0].GroupID}, 5},
+		{LogFilter{Route: "known"}, 1}, {LogFilter{Transport: "relay"}, 6}, {LogFilter{Outcome: PhaseExpired}, 0}, {LogFilter{Group: first[0].GroupID}, 5},
 		{LogFilter{Since: time.Now().Add(time.Hour).UnixMilli()}, 0},
 	} {
 		if got := entries(t, db, c.filter, 10); len(got) != c.want {
@@ -97,13 +102,13 @@ func TestTransferLogFiltersAndPages(t *testing.T) {
 func TestTransferLogIsOptionalAndLimited(t *testing.T) {
 	db := openLog(t)
 	db.logsTransfers = false
-	db.LogText("paired", PhaseCompleted, "a", []string{"b"}, 1, time.Now())
+	db.LogText("paired", "a", "b", 1)
 	if got := entries(t, db, LogFilter{}, 10); len(got) != 0 {
 		t.Fatalf("a relay without the log keeps %+v", got)
 	}
 	db.logsTransfers = true
 	for range 6 {
-		db.LogText("paired", PhaseCompleted, "a", []string{"b"}, 1, time.Now())
+		db.LogText("paired", "a", "b", 1)
 	}
 	if err := db.CleanupTransferLog(time.Now().Add(-time.Hour), 4); err != nil {
 		t.Fatal(err)
@@ -121,9 +126,9 @@ func TestTransferLogIsOptionalAndLimited(t *testing.T) {
 
 func TestAFloodDoesNotPushOutOtherSenders(t *testing.T) {
 	db := openLog(t)
-	db.LogText("paired", PhaseCompleted, "a", []string{"b"}, 1, time.Now())
+	db.LogText("paired", "a", "b", 1)
 	for range 9 {
-		db.LogText("paired", PhaseCompleted, "c", []string{"b"}, 1, time.Now())
+		db.LogText("paired", "c", "b", 1)
 	}
 	if err := db.CleanupTransferLog(time.Now().Add(-time.Hour), 5); err != nil {
 		t.Fatal(err)
@@ -133,21 +138,9 @@ func TestAFloodDoesNotPushOutOtherSenders(t *testing.T) {
 	}
 }
 
-func TestLoggedNamesAreShort(t *testing.T) {
-	db := openLog(t)
-	if _, err := db.AddKnownDevice("a", KnownDeviceInfoInput{DeviceID: "stranger", DeviceName: strings.Repeat("ş", 100000), Platform: strings.Repeat("x", 100000)}, "both", "ask", nil); err != nil {
-		t.Fatal(err)
-	}
-	db.LogText("known", PhaseCompleted, "stranger", []string{"a"}, 1, time.Now())
-	got := entries(t, db, LogFilter{}, 1)[0].Sender
-	if got.Name != strings.Repeat("ş", 127) || len(got.Platform) != 64 {
-		t.Fatalf("%d bytes of name and %d of platform", len(got.Name), len(got.Platform))
-	}
-}
-
 func TestHoursStartWithTheHoursOfTheClient(t *testing.T) {
 	db := openLog(t)
-	db.LogText("paired", PhaseCompleted, "a", []string{"b"}, 1, time.Now())
+	db.LogText("paired", "a", "b", 1)
 	// 18:40 UTC is 00:10 in India, so its hour starts at 18:30 UTC.
 	at := time.Date(2026, 12, 24, 18, 40, 0, 0, time.UTC)
 	if _, err := db.db.Exec("UPDATE transfer_log SET ended_at=?", at.UnixMilli()); err != nil {
@@ -161,29 +154,5 @@ func TestHoursStartWithTheHoursOfTheClient(t *testing.T) {
 		if got := time.UnixMilli(stats.Hours[0].StartedAt).UTC().Format("15:04"); got != want {
 			t.Errorf("shift %s: hour starts at %s instead of %s", shift, got, want)
 		}
-	}
-}
-
-func TestOpenTransfersSurviveTheUpdateOfTheRelay(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "old.db")
-	db, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if _, err := db.CreateResumableTransfer(ResumableTransfer{ID: "1", SenderID: "a", ReceiverID: "b", Size: 5, Phase: PhaseOffered, Route: "known", Transport: "relay",
-		CreatedAt: now.UnixMilli(), ExpiresAt: now.Add(time.Hour).UnixMilli()}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.db.Exec("ALTER TABLE resumable_transfers DROP COLUMN direct_bytes"); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	if db, err = Open(path); err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if got, err := db.GetResumableTransfer("1"); err != nil || got == nil || got.Size != 5 || got.Direct != 0 {
-		t.Fatalf("the open transfer is gone: %+v %v", got, err)
 	}
 }

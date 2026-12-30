@@ -1,291 +1,214 @@
 package store
 
 import (
-	"database/sql"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"sendcopy-backend/internal/config"
+	"sendcopy-backend/internal/e2e"
+	"sendcopy-backend/internal/e2e/e2etest"
 )
 
-func TestMigrationsFromLegacySchema(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "legacy.db")
-	legacy, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = legacy.Exec(`
-		CREATE TABLE device_groups (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			code TEXT UNIQUE NOT NULL,
-			created_at TEXT NOT NULL
-		);
-		CREATE TABLE devices (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			group_id INTEGER NOT NULL,
-			socket_id TEXT,
-			device_id TEXT NOT NULL,
-			device_name TEXT NOT NULL,
-			platform TEXT NOT NULL,
-			paired_at TEXT NOT NULL,
-			FOREIGN KEY (group_id) REFERENCES device_groups(id) ON DELETE CASCADE
-		);
-		CREATE TABLE one_time_transfer_codes (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			code TEXT UNIQUE NOT NULL,
-			creator_device_id TEXT NOT NULL,
-			transfer_type TEXT NOT NULL CHECK (transfer_type IN ('CLIPBOARD', 'FILE')),
-			file_name TEXT,
-			file_size INTEGER,
-			file_mime_type TEXT,
-			status TEXT NOT NULL DEFAULT 'READY' CHECK (status IN ('READY', 'CLAIMED', 'COMPLETED', 'EXPIRED')),
-			created_at TEXT NOT NULL,
-			expires_at TEXT NOT NULL,
-			claimed_by_device_id TEXT,
-			claimed_at TEXT,
-			completed_at TEXT
-		);
-		CREATE TABLE known_devices (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			owner_device_id TEXT NOT NULL,
-			known_device_id TEXT NOT NULL,
-			known_device_name TEXT NOT NULL,
-			known_device_platform TEXT NOT NULL,
-			known_device_fingerprint TEXT,
-			transfer_type TEXT NOT NULL DEFAULT 'both' CHECK (transfer_type IN ('clipboard', 'file', 'both')),
-			action TEXT NOT NULL DEFAULT 'ask' CHECK (action IN ('ask', 'allow', 'deny')),
-			linked_at TEXT NOT NULL,
-			last_transfer_at TEXT,
-			total_transfers INTEGER NOT NULL DEFAULT 0,
-			UNIQUE(owner_device_id, known_device_id)
-		);
-		CREATE TABLE api_keys (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			key TEXT UNIQUE NOT NULL,
-			device_id TEXT NOT NULL,
-			group_id INTEGER NOT NULL,
-			name TEXT NOT NULL DEFAULT 'MCP',
-			created_at TEXT NOT NULL,
-			last_used_at TEXT,
-			FOREIGN KEY (group_id) REFERENCES device_groups(id) ON DELETE CASCADE
-		);
-		INSERT INTO device_groups (code, created_at) VALUES ('a-b-c-d', '2026-01-01T00:00:00.000Z');
-		INSERT INTO devices (group_id, device_id, device_name, platform, paired_at)
-			VALUES (1, 'device-1', 'Laptop', 'macos', '2026-01-01T00:00:00.000Z');
-		INSERT INTO api_keys (key, device_id, group_id, name, created_at)
-			VALUES ('legacy-key', 'device-1', 1, 'MCP', '2026-01-01T00:00:00.000Z');
-		INSERT INTO known_devices (owner_device_id, known_device_id, known_device_name, known_device_platform, linked_at)
-			VALUES ('device-1', 'device-2', 'Phone', 'ios', '2026-01-01T00:00:00.000Z');
-	`)
-	if err != nil {
-		t.Fatalf("create legacy schema: %v", err)
-	}
-	legacy.Close()
-
+func open(t *testing.T, path string) *DB {
+	t.Helper()
 	db, err := Open(path)
 	if err != nil {
-		t.Fatalf("open legacy db: %v", err)
+		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
+	return db
+}
 
-	var version int
-	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+func exec(t *testing.T, db *DB, statement string, args ...any) {
+	t.Helper()
+	if _, err := db.db.Exec(statement, args...); err != nil {
 		t.Fatal(err)
-	}
-	if version != 8 {
-		t.Fatalf("expected user_version 8, got %d", version)
-	}
-	columns, err := db.tableColumns("one_time_transfer_codes")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, col := range []string{"failed_claim_attempts", "locked_until", "content"} {
-		if !columns[col] {
-			t.Fatalf("missing migrated column %s", col)
-		}
-	}
-	deviceCols, err := db.tableColumns("devices")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !deviceCols["public_key"] || !deviceCols["fingerprint"] {
-		t.Fatalf("missing device columns: %#v", deviceCols)
-	}
-	knownCols, err := db.tableColumns("known_devices")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !knownCols["tag"] {
-		t.Fatalf("missing tag column")
-	}
-
-	// Legacy action 'oneTimeCode' should now be accepted by the CHECK constraint.
-	_, err = db.AddKnownDevice("device-1", KnownDeviceInfoInput{
-		DeviceID: "device-3", DeviceName: "Tablet", Platform: "android",
-	}, "both", "oneTimeCode", nil)
-	if err != nil {
-		t.Fatalf("insert oneTimeCode known device: %v", err)
-	}
-
-	// Nothing uses API keys any more.
-	if columns, err := db.tableColumns("api_keys"); err != nil || len(columns) != 0 {
-		t.Fatalf("the API keys are still there: %v %v", columns, err)
 	}
 }
 
-func TestOneTimeClaimLockout(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+func saveCard(t *testing.T, db *DB, device *e2etest.Device, name string, version uint64) {
+	t.Helper()
+	card, err := e2e.OpenCard(device.Card(name, "macos", version))
+	if err == nil {
+		err = db.SaveCard(card)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+}
 
-	if _, err := db.CreateGroup("group-one"); err != nil {
+// Devices and groups from before the encryption cannot go on. The numbers of
+// the operator can.
+func TestAnOldDatabaseKeepsOnlyItsNumbers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db := open(t, path)
+	db.EnableTransferLog()
+	db.LogText("known", "a", "b", 5)
+	if err := db.AddRelayUsage("2026-12-01", "a", 7); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateGroup("group-two"); err != nil {
+	exec(t, db, "DROP TABLE devices")
+	exec(t, db, "DROP TABLE group_records")
+	exec(t, db, "DROP TABLE device_groups")
+	exec(t, db, "CREATE TABLE device_groups (id INTEGER PRIMARY KEY, code TEXT)")
+	exec(t, db, "CREATE TABLE devices (id INTEGER PRIMARY KEY, group_id INTEGER, device_id TEXT, socket_id TEXT, FOREIGN KEY (group_id) REFERENCES device_groups(id))")
+	exec(t, db, "CREATE TABLE one_time_transfer_codes (code TEXT)")
+	exec(t, db, "INSERT INTO device_groups VALUES (1, 'one-two-three-four')")
+	exec(t, db, "INSERT INTO devices VALUES (1, 1, 'a', NULL)")
+	exec(t, db, "PRAGMA user_version = 8")
+	db.Close()
+
+	db = open(t, path)
+	if members, err := db.GroupMembers(1); err != nil || len(members) != 0 {
+		t.Fatalf("old members: %v %v", members, err)
+	}
+	if got := entries(t, db, LogFilter{}, 10); len(got) != 1 {
+		t.Fatalf("the statistics are gone: %+v", got)
+	}
+	if got, err := db.GetRelayUsage("2026-12-01", "a"); err != nil || got.Total != 7 {
+		t.Fatalf("the traffic is gone: %+v %v", got, err)
+	}
+	exec(t, db, "PRAGMA user_version = 10")
+	db.Close()
+	if _, err := Open(path); err == nil {
+		t.Fatal("a relay opened a database that it does not know")
+	}
+}
+
+func TestTheNewestCardCounts(t *testing.T) {
+	db := open(t, filepath.Join(t.TempDir(), "cards.db"))
+	a, b := e2etest.New(), e2etest.New()
+	saveCard(t, db, a, "New", 2)
+	saveCard(t, db, a, "Old", 1)
+	saveCard(t, db, b, "B", 1)
+	if _, err := db.SetAllowedSenders(a.Key.DeviceID(), []string{b.Key.DeviceID()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.AddDevice("group-one", DeviceInfoInput{SocketID: "s-a", DeviceID: "dev-a", DeviceName: "A", Platform: "macos"}); err != nil {
-		t.Fatal(err)
+	peers, err := db.Peers(b.Key.DeviceID(), []string{a.Key.DeviceID()})
+	if err != nil || len(peers) != 1 {
+		t.Fatalf("%+v %v", peers, err)
 	}
-	if _, err := db.AddDevice("group-two", DeviceInfoInput{SocketID: "s-b", DeviceID: "dev-b", DeviceName: "B", Platform: "ios"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.AddDevice("group-one", DeviceInfoInput{SocketID: "s-c", DeviceID: "dev-c", DeviceName: "C", Platform: "linux"}); err != nil {
-		t.Fatal(err)
+	if card, err := e2e.OpenCard(peers[0].Card); err != nil || card.Name != "New" {
+		t.Fatalf("%+v %v", card, err)
 	}
 
-	// Same-group claim is rejected.
-	sameGroupCode := "same-group"
-	if createdSame, err := db.CreateOneTimeFileTransfer("dev-a", "a.txt", 1, nil); err != nil {
+	// Who does not come back is forgotten, with the devices that it allowed.
+	exec(t, db, "UPDATE identities SET seen_at = 5 WHERE device_id = ?", a.Key.DeviceID())
+	if err := db.ForgetDevices(time.UnixMilli(6)); err != nil {
 		t.Fatal(err)
-	} else {
-		sameGroupCode = createdSame.Code
-		res, err := db.ClaimOneTimeTransfer(sameGroupCode, "dev-c")
+	}
+	if peers, err := db.Peers(b.Key.DeviceID(), []string{a.Key.DeviceID()}); err != nil || len(peers) != 0 {
+		t.Fatalf("%+v %v", peers, err)
+	}
+	if route, err := db.Route(b.Key.DeviceID(), a.Key.DeviceID()); err != nil || route != "" {
+		t.Fatalf("%q %v", route, err)
+	}
+}
+
+func TestAReturningMemberIsANewEntry(t *testing.T) {
+	db := open(t, filepath.Join(t.TempDir(), "groups.db"))
+	a, b := e2etest.New(), e2etest.New()
+	g := e2etest.NewGroup(a)
+	add := func(action string) {
+		t.Helper()
+		meeting := e2e.Hash{}
+		if action == "add" {
+			meeting = e2etest.Meeting()
+		}
+		record := g.Next(a, action, b, meeting)
+		g.Add(record)
+	}
+	add("add")
+	saveCard(t, db, a, "A", 1)
+	mayAdd := func(int64) bool { return true }
+	upload := func(from int) (*AppendResult, error) {
+		result, err := db.AppendRecords(g.ID, a.Key, uint64(from), g.Records[from:], mayAdd)
+		if err == nil && result.IsMember {
+			_, err = db.ReadGroup(g.ID, b.Key, 0)
+		}
+		return result, err
+	}
+	group, err := upload(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := group.Code
+	entry := func() int64 {
+		t.Helper()
+		_, _, id, err := db.SharedGroup(a.Key.DeviceID(), b.Key.DeviceID())
+		if err != nil || id == 0 {
+			t.Fatalf("not in one group: %v", err)
+		}
+		return id
+	}
+	before := entry()
+	// Meeting again keeps the membership.
+	add("add")
+	if result, err := upload(2); err != nil || result.Code != words || entry() != before {
+		t.Fatalf("%d instead of %d: %+v %v", entry(), before, result, err)
+	}
+	// Both changes arrive at once, and the membership is still another one.
+	add("remove")
+	add("add")
+	if result, err := upload(3); err != nil || entry() == before || result.Code == words {
+		t.Fatalf("the old membership goes on: %+v %v", result, err)
+	}
+
+	// A refused batch leaves nothing behind.
+	add("remove")
+	good := len(g.Records)
+	add("remove")
+	if _, err := upload(good - 1); err != e2e.ErrRule {
+		t.Fatal(err)
+	}
+	if page, err := db.ReadGroup(g.ID, a.Key, 0); err != nil || page.Length != uint64(good-1) {
+		t.Fatalf("%+v %v", page, err)
+	}
+	if members, err := db.GroupMembers(group.ID); err != nil || len(members) != 2 {
+		t.Fatal(members, err)
+	}
+
+	// The group stays as long as one of its devices. Its removals do not get
+	// lost earlier, also if nobody is left in it.
+	exec(t, db, "UPDATE device_groups SET changed_at = 5")
+	forget := func() *GroupPage {
+		t.Helper()
+		if err := db.ForgetDevices(time.UnixMilli(6)); err != nil {
+			t.Fatal(err)
+		}
+		page, err := db.ReadGroup(g.ID, a.Key, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Success || !strings.Contains(res.Error, "Cannot claim from devices in your own group") {
-			t.Fatalf("unexpected same-group claim: %#v", res)
-		}
+		return page
 	}
-
-	created, err := db.CreateOneTimeFileTransfer("dev-a", "a.txt", 1, nil)
-	if err != nil {
-		t.Fatal(err)
+	if forget() == nil {
+		t.Fatal("a living group was deleted")
 	}
-	// Self-claim failure increments attempts.
-	res, err := db.ClaimOneTimeTransfer(created.Code, "dev-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Success || res.Error != "Cannot claim your own transfer" {
-		t.Fatalf("unexpected self-claim result: %#v", res)
-	}
-	// Failure attempts eventually lock the code.
-	var last *ClaimResult
-	for i := 0; i < 4; i++ {
-		last, err = db.ClaimOneTimeTransfer(created.Code, "dev-a")
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if last == nil || last.Success || !strings.Contains(last.Error, "temporarily locked") {
-		t.Fatalf("expected locked result, got %#v", last)
-	}
-
-	// A device of another group claims a new code, also twice.
-	created2, err := db.CreateOneTimeFileTransfer("dev-a", "a.txt", 1, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed, err := db.ClaimOneTimeTransfer(created2.Code, "dev-b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !claimed.Success || claimed.Transfer.Status != "CLAIMED" || claimed.Transfer.ClaimedByDeviceID == nil || *claimed.Transfer.ClaimedByDeviceID != "dev-b" {
-		t.Fatalf("unexpected claim: %#v", claimed)
-	}
-	again, err := db.ClaimOneTimeTransfer(created2.Code, "dev-b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !again.Success {
-		t.Fatalf("a repeated claim should succeed: %#v", again)
-	}
-
-	// Expired rows are cleaned up.
-	expiredAt := time.Now().UTC().Add(-2 * time.Hour).Format(isoLayout)
-	if _, err := db.db.Exec(
-		"INSERT INTO one_time_transfer_codes (code, creator_device_id, transfer_type, status, created_at, expires_at) VALUES (?, ?, 'CLIPBOARD', 'READY', ?, ?)",
-		"999999", "dev-a", expiredAt, expiredAt,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.CleanupExpiredOneTimeTransfers(); err != nil {
-		t.Fatal(err)
-	}
-	var status string
-	if err := db.db.QueryRow("SELECT status FROM one_time_transfer_codes WHERE code = '999999'").Scan(&status); err == nil {
-		// Row is purged if older than 24h; with 2h it should be marked EXPIRED.
-		if status != "EXPIRED" {
-			t.Fatalf("expected EXPIRED, got %s", status)
-		}
+	exec(t, db, "UPDATE identities SET seen_at = 5")
+	if forget() != nil {
+		t.Fatal("a dead group is still there")
 	}
 }
 
-func TestKnownDeviceCRUD(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
+func TestFinishedTransfersNeverStopNewOnes(t *testing.T) {
+	db := open(t, filepath.Join(t.TempDir(), "rows.db"))
+	exec(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+		INSERT INTO resumable_transfers (`+resumableColumns+`)
+		SELECT 'old-'||i, CASE WHEN i <= 5 THEN 'honest' ELSE 'flood' END, 'b', 0, 0, 0, 1, 1, i, ?2, 'completed', 'known', 'lan', 0, 0, 0, x'', '', x'01' FROM n`,
+		config.TransferMaxRows+10, time.Now().Add(time.Hour).UnixMilli())
+	now := time.Now().UnixMilli()
+	result, err := db.CreateResumableTransfer(ResumableTransfer{ID: "new", SenderID: "a", ReceiverID: "b", Size: 1,
+		CreatedAt: now, ExpiresAt: now + 60000, Phase: PhaseOffered, Route: "known", Transport: "relay", Sealed: []byte("x")})
+	if err != nil || result != OfferCreated {
+		t.Fatalf("%q %v", result, err)
+	}
+	if _, err := db.SweepResumableTransfers(); err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	if _, err := db.CreateGroup("group-one"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.AddDevice("group-one", DeviceInfoInput{SocketID: "s-a", DeviceID: "dev-a", DeviceName: "A", Platform: "macos"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.DisconnectDevice("s-a"); err != nil {
-		t.Fatal(err)
-	}
-	devices, err := db.GetDevicesByGroup("group-one")
-	if err != nil || len(devices) != 1 || devices[0].SocketID != nil {
-		t.Fatalf("expected disconnected device with nil socket: %#v err=%v", devices, err)
-	}
-	tag := " Family "
-	added, err := db.AddKnownDevice("dev-a", KnownDeviceInfoInput{
-		DeviceID: "dev-b", DeviceName: "B", Platform: "ios",
-	}, "both", "allow", &tag)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if added.Tag == nil || *added.Tag != "Family" {
-		t.Fatalf("unexpected added: %#v", added)
-	}
-	// Upsert keeps existing row but updates settings.
-	upd, err := db.UpdateKnownDeviceSettings("dev-a", "dev-b", KnownDeviceSettingsUpdate{
-		Action: NullableStringField{Set: true, Value: stringPtrForTest("ask")},
-		Tag:    NullableStringField{Set: true, Value: nil},
-	})
-	if err != nil || !upd {
-		t.Fatalf("update failed: %v %v", upd, err)
-	}
-	kd, err := db.GetKnownDevice("dev-a", "dev-b")
-	if err != nil || kd == nil || kd.Action != "ask" || kd.Tag != nil {
-		t.Fatalf("unexpected known device: %#v err=%v", kd, err)
-	}
-	all, err := db.GetKnownDevicesWithRemoteAction("dev-a")
-	if err != nil || len(all) != 1 || all[0].RemoteAction != nil {
-		t.Fatalf("unexpected list: %#v err=%v", all, err)
-	}
-	deleted, err := db.DeleteKnownDevice("dev-a", "dev-b")
-	if err != nil || !deleted {
-		t.Fatalf("delete known failed: %v %v", deleted, err)
+	var rows, honest int
+	if err := db.db.QueryRow("SELECT COUNT(*), SUM(sender_id = 'honest') FROM resumable_transfers").Scan(&rows, &honest); err != nil || rows != config.TransferMaxRows || honest != 5 {
+		t.Fatalf("%d rows, %d of the honest device: %v", rows, honest, err)
 	}
 }
-
-func stringPtrForTest(s string) *string { return &s }

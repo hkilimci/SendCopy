@@ -22,7 +22,7 @@ public sealed class SendCopyCore : IDisposable
 
     public SendCopyCore()
     {
-        if (sc_abi_version() != 3) throw new InvalidOperationException("Unsupported SendCopy ABI");
+        if (sc_abi_version() != 4) throw new InvalidOperationException("Unsupported SendCopy ABI");
         _handle = unchecked((long)sc_engine_create());
         if (_handle == 0) throw new InvalidOperationException("Cannot create SendCopy engine");
     }

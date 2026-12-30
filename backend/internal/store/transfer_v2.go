@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 
 	"sendcopy-backend/internal/config"
@@ -23,15 +22,21 @@ const (
 // ResumableTransfer stores metadata and receiver-acknowledged progress only.
 // File contents are never persisted by the relay.
 type ResumableTransfer struct {
-	ID, SenderID, ReceiverID, SenderName, FileName, SHA256 string
-	GroupID, SenderMembershipID, ReceiverMembershipID      int64
-	Size, NextChunk, CreatedAt, ExpiresAt                  int64
-	Phase, Route, Transport                                string
-	AuthorizationID                                        int64
+	ID, SenderID, ReceiverID                          string
+	GroupID, SenderMembershipID, ReceiverMembershipID int64
+	Size, NextChunk, CreatedAt, ExpiresAt             int64
+	Phase, Route, Transport                           string
+	AuthorizationID                                   int64
 	// Admitted transfers may use the relay for the whole rest of the file.
 	Admitted bool
 	// Direct is how many of the confirmed bytes did not use the relay.
 	Direct int64
+	// Sealed is the offer that only the receiver can read, and Session names the
+	// key of the receiver that opens it.
+	Sealed  []byte
+	Session string
+	// Receipt is the signed word of the receiver about the whole file.
+	Receipt []byte
 }
 
 // Confirmed is how many bytes the receiver has saved.
@@ -53,77 +58,16 @@ const (
 	OfferClaimInvalid OfferResult = "claim_unavailable"
 )
 
-const resumableColumns = "id,sender_id,receiver_id,sender_name,file_name,sha256,group_id,sender_membership_id,receiver_membership_id,file_size,next_chunk,created_at,expires_at,phase,route,transport,authorization_id,admitted,direct_bytes"
-
-func (d *DB) createResumableSchema() error {
-	// Transfers are short-lived. A table from another protocol version is
-	// dropped rather than migrated.
-	rows, err := d.db.Query("SELECT name FROM pragma_table_info('resumable_transfers') ORDER BY cid")
-	if err != nil {
-		return err
-	}
-	var existing []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return err
-		}
-		existing = append(existing, name)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	// An update of the relay must not end the open transfers.
-	if strings.Join(existing, ",")+",direct_bytes" == resumableColumns {
-		if _, err := d.db.Exec("ALTER TABLE resumable_transfers ADD COLUMN direct_bytes INTEGER NOT NULL DEFAULT 0"); err != nil {
-			return err
-		}
-		existing = append(existing, "direct_bytes")
-	}
-	if len(existing) > 0 && strings.Join(existing, ",") != resumableColumns {
-		if _, err := d.db.Exec("DROP TABLE resumable_transfers"); err != nil {
-			return err
-		}
-	}
-	_, err = d.db.Exec(`
-	CREATE TABLE IF NOT EXISTS resumable_transfers (
-	  id TEXT PRIMARY KEY,
-	  sender_id TEXT NOT NULL,
-	  receiver_id TEXT NOT NULL,
-	  sender_name TEXT NOT NULL,
-	  file_name TEXT NOT NULL,
-	  sha256 TEXT NOT NULL,
-	  group_id INTEGER NOT NULL,
-	  sender_membership_id INTEGER NOT NULL,
-	  receiver_membership_id INTEGER NOT NULL,
-	  file_size INTEGER NOT NULL CHECK(file_size > 0),
-	  next_chunk INTEGER NOT NULL DEFAULT 0 CHECK(next_chunk >= 0),
-	  created_at INTEGER NOT NULL,
-	  expires_at INTEGER NOT NULL,
-	  phase TEXT NOT NULL CHECK(phase IN ('offered','accepted','completed','cancelled','rejected','expired')),
-	  route TEXT NOT NULL,
-	  transport TEXT NOT NULL,
-	  authorization_id INTEGER NOT NULL,
-	  admitted INTEGER NOT NULL DEFAULT 0,
-	  direct_bytes INTEGER NOT NULL DEFAULT 0
-	);
-	CREATE INDEX IF NOT EXISTS idx_resumable_expiry ON resumable_transfers(expires_at);
-	CREATE INDEX IF NOT EXISTS idx_resumable_receiver ON resumable_transfers(receiver_id,phase);
-	CREATE INDEX IF NOT EXISTS idx_resumable_sender ON resumable_transfers(sender_id,phase);
-	`)
-	return err
-}
+const resumableColumns = "id,sender_id,receiver_id,group_id,sender_membership_id,receiver_membership_id,file_size,next_chunk,created_at,expires_at,phase,route,transport,authorization_id,admitted,direct_bytes,sealed,session,receipt"
 
 type rowScanner interface{ Scan(...any) error }
 
 func scanResumable(row rowScanner) (*ResumableTransfer, error) {
 	var t ResumableTransfer
-	err := row.Scan(&t.ID, &t.SenderID, &t.ReceiverID, &t.SenderName, &t.FileName, &t.SHA256,
+	err := row.Scan(&t.ID, &t.SenderID, &t.ReceiverID,
 		&t.GroupID, &t.SenderMembershipID, &t.ReceiverMembershipID, &t.Size, &t.NextChunk,
-		&t.CreatedAt, &t.ExpiresAt, &t.Phase, &t.Route, &t.Transport, &t.AuthorizationID, &t.Admitted, &t.Direct)
+		&t.CreatedAt, &t.ExpiresAt, &t.Phase, &t.Route, &t.Transport, &t.AuthorizationID, &t.Admitted, &t.Direct,
+		&t.Sealed, &t.Session, &t.Receipt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -181,9 +125,6 @@ func (d *DB) CreateResumableTransfer(t ResumableTransfer) (OfferResult, error) {
 		return n, err
 	}
 	const open = "phase IN ('offered','accepted') AND expires_at>?"
-	if n, err := count("1=1"); err != nil || n >= config.TransferMaxRows {
-		return OfferNoCapacity, err
-	}
 	if n, err := count(open, now); err != nil || n >= config.TransferMaxOpen {
 		return OfferNoCapacity, err
 	}
@@ -201,11 +142,10 @@ func (d *DB) CreateResumableTransfer(t ResumableTransfer) (OfferResult, error) {
 	// A claimed one-time code authorizes exactly one transfer ID. Its lifetime
 	// follows the transfer from here on.
 	if t.Route == "one-time" {
-		res, err := tx.Exec(`UPDATE one_time_transfer_codes SET expires_at=?
-			WHERE id=? AND transfer_type='FILE' AND status='CLAIMED' AND creator_device_id=?
-			AND claimed_by_device_id=? AND file_name=? AND file_size=? AND expires_at>?
+		res, err := tx.Exec(`UPDATE one_time_codes SET expires_at=?
+			WHERE id=? AND status='claimed' AND creator_id=? AND claimer_id=? AND expires_at>?
 			AND NOT EXISTS(SELECT 1 FROM resumable_transfers WHERE route='one-time' AND authorization_id=?)`,
-			formatISO(time.UnixMilli(t.ExpiresAt)), t.AuthorizationID, t.SenderID, t.ReceiverID, t.FileName, t.Size, isoNow(), t.AuthorizationID)
+			t.ExpiresAt, t.AuthorizationID, t.SenderID, t.ReceiverID, now, t.AuthorizationID)
 		if err != nil {
 			return OfferClaimInvalid, err
 		}
@@ -214,12 +154,25 @@ func (d *DB) CreateResumableTransfer(t ResumableTransfer) (OfferResult, error) {
 		}
 	}
 	if _, err := tx.Exec("INSERT INTO resumable_transfers ("+resumableColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-		t.ID, t.SenderID, t.ReceiverID, t.SenderName, t.FileName, t.SHA256,
+		t.ID, t.SenderID, t.ReceiverID,
 		t.GroupID, t.SenderMembershipID, t.ReceiverMembershipID, t.Size, t.NextChunk,
-		t.CreatedAt, t.ExpiresAt, t.Phase, t.Route, t.Transport, t.AuthorizationID, t.Admitted, t.Direct); err != nil {
+		t.CreatedAt, t.ExpiresAt, t.Phase, t.Route, t.Transport, t.AuthorizationID, t.Admitted, t.Direct, t.Sealed, t.Session, []byte{}); err != nil {
 		return OfferNoCapacity, err
 	}
 	return OfferCreated, tx.Commit()
+}
+
+// ResealOffer replaces the sealed offer after its receiver has got a new key.
+// It reports false if the offer has been answered meanwhile.
+func (d *DB) ResealOffer(id string, sealed []byte, session string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	res, err := d.db.Exec("UPDATE resumable_transfers SET sealed=?,session=? WHERE id=? AND phase='offered' AND expires_at>?", sealed, session, id, nowMs())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // PendingResumableOffers lists the receiver's unanswered offers, oldest first.
@@ -239,9 +192,9 @@ func (d *DB) UpdateResumableTransfer(old, next ResumableTransfer) (bool, error) 
 		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE resumable_transfers SET phase=?,next_chunk=?,expires_at=?,transport=?,admitted=?,direct_bytes=?
+	res, err := tx.Exec(`UPDATE resumable_transfers SET phase=?,next_chunk=?,expires_at=?,transport=?,admitted=?,direct_bytes=?,receipt=?,sealed=CASE WHEN ?='offered' THEN sealed ELSE x'' END
 		WHERE id=? AND phase=? AND next_chunk=? AND transport=? AND expires_at>?`,
-		next.Phase, next.NextChunk, next.ExpiresAt, next.Transport, next.Admitted, next.Direct,
+		next.Phase, next.NextChunk, next.ExpiresAt, next.Transport, next.Admitted, next.Direct, next.Receipt, next.Phase,
 		old.ID, old.Phase, old.NextChunk, old.Transport, time.Now().UnixMilli())
 	if err != nil {
 		return false, err
@@ -250,15 +203,12 @@ func (d *DB) UpdateResumableTransfer(old, next ResumableTransfer) (bool, error) 
 		return false, err
 	}
 	if old.Route == "one-time" && old.Open() {
-		status, completed := "CLAIMED", any(nil)
-		if next.Phase == PhaseCompleted {
-			status, completed = "COMPLETED", isoNow()
-		} else if !next.Open() {
-			status, completed = "EXPIRED", isoNow()
+		status := "claimed"
+		if !next.Open() {
+			status = "over"
 		}
-		res, err := tx.Exec(`UPDATE one_time_transfer_codes SET status=?,completed_at=?,expires_at=?
-			WHERE id=? AND status='CLAIMED' AND creator_device_id=? AND claimed_by_device_id=? AND transfer_type='FILE'`,
-			status, completed, formatISO(time.UnixMilli(next.ExpiresAt)), old.AuthorizationID, old.SenderID, old.ReceiverID)
+		res, err := tx.Exec("UPDATE one_time_codes SET status=?,expires_at=? WHERE id=? AND status='claimed' AND creator_id=? AND claimer_id=?",
+			status, next.ExpiresAt, old.AuthorizationID, old.SenderID, old.ReceiverID)
 		if err != nil {
 			return false, err
 		}
@@ -275,17 +225,17 @@ func (d *DB) UpdateResumableTransfer(old, next ResumableTransfer) (bool, error) 
 	return true, nil
 }
 
-// A removed membership, known-device record or one-time claim cancels its open
-// transfers. A known-device record has no effect inside a group. Explicit
+// A removed membership, known device or one-time claim cancels its open
+// transfers. A known device has no effect inside a group. Explicit
 // removal invalidates the original membership generation even if that device
 // later joins the same group again.
 const revokedResumable = `phase IN ('offered','accepted') AND (
 	 (route='paired' AND (
-	  NOT EXISTS(SELECT 1 FROM devices WHERE id=sender_membership_id AND group_id=resumable_transfers.group_id AND device_id=sender_id)
-	  OR NOT EXISTS(SELECT 1 FROM devices WHERE id=receiver_membership_id AND group_id=resumable_transfers.group_id AND device_id=receiver_id)
+	  NOT EXISTS(SELECT 1 FROM devices WHERE id=sender_membership_id AND group_id=resumable_transfers.group_id AND device_id=sender_id AND active=1)
+	  OR NOT EXISTS(SELECT 1 FROM devices WHERE id=receiver_membership_id AND group_id=resumable_transfers.group_id AND device_id=receiver_id AND active=1)
 	 ))
-	 OR (route='known' AND NOT EXISTS(SELECT 1 FROM known_devices WHERE id=authorization_id AND owner_device_id=receiver_id AND known_device_id=sender_id AND action IN ('allow','ask') AND transfer_type IN ('file','both')))
-	 OR (route='one-time' AND NOT EXISTS(SELECT 1 FROM one_time_transfer_codes WHERE id=authorization_id AND creator_device_id=sender_id AND claimed_by_device_id=receiver_id AND transfer_type='FILE' AND status='CLAIMED' AND expires_at>?))
+	 OR (route='known' AND NOT EXISTS(SELECT 1 FROM allowed_senders WHERE id=authorization_id AND owner_id=receiver_id AND sender_id=resumable_transfers.sender_id))
+	 OR (route='one-time' AND NOT EXISTS(SELECT 1 FROM one_time_codes WHERE id=authorization_id AND creator_id=sender_id AND claimer_id=receiver_id AND status='claimed' AND expires_at>?))
 	)`
 
 // SweepResumableTransfers expires overdue transfers, cancels revoked ones and
@@ -294,10 +244,22 @@ const revokedResumable = `phase IN ('offered','accepted') AND (
 func (d *DB) SweepResumableTransfers() ([]ResumableTransfer, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	defer clear(d.departed)
 	now := time.Now().UnixMilli()
 	if _, err := d.db.Exec("DELETE FROM resumable_transfers WHERE phase NOT IN ('offered','accepted') AND expires_at<=?", now); err != nil {
 		return nil, err
+	}
+	// Finished transfers never stop new ones. Above the limit the busiest sender
+	// loses its oldest ones.
+	var rows int64
+	if err := d.db.QueryRow("SELECT COUNT(*) FROM resumable_transfers").Scan(&rows); err != nil {
+		return nil, err
+	}
+	if rows > config.TransferMaxRows {
+		if _, err := d.db.Exec(`DELETE FROM resumable_transfers WHERE id IN (SELECT id FROM resumable_transfers WHERE phase NOT IN ('offered','accepted') AND sender_id=
+			(SELECT sender_id FROM resumable_transfers WHERE phase NOT IN ('offered','accepted') GROUP BY sender_id ORDER BY COUNT(*) DESC LIMIT 1)
+			ORDER BY created_at LIMIT ?)`, rows-config.TransferMaxRows); err != nil {
+			return nil, err
+		}
 	}
 	overdue, err := d.queryResumableLocked("phase IN ('offered','accepted') AND expires_at<=?", now)
 	if err != nil {
@@ -312,12 +274,12 @@ func (d *DB) SweepResumableTransfers() ([]ResumableTransfer, error) {
 			d.logFileLocked(t, PhaseExpired)
 		}
 	}
-	revoked, err := d.queryResumableLocked(revokedResumable, isoNow())
+	revoked, err := d.queryResumableLocked(revokedResumable, now)
 	if err != nil {
 		return overdue, err
 	}
 	if len(revoked) > 0 {
-		if _, err := d.db.Exec("UPDATE resumable_transfers SET phase='cancelled',expires_at=? WHERE "+revokedResumable, keep, isoNow()); err != nil {
+		if _, err := d.db.Exec("UPDATE resumable_transfers SET phase='cancelled',expires_at=? WHERE "+revokedResumable, keep, now); err != nil {
 			return overdue, err
 		}
 		for _, t := range revoked {
@@ -327,39 +289,38 @@ func (d *DB) SweepResumableTransfers() ([]ResumableTransfer, error) {
 	return append(overdue, revoked...), nil
 }
 
-// KnownFileAuthorization returns the known-device registration that lets the
-// sender reach the receiver: a separate, revocable authorization generation.
-func (d *DB) KnownFileAuthorization(sender, receiver string) (int64, error) {
+// KnownAuthorization returns the entry that lets the sender reach the
+// receiver, or 0. An entry that was deleted and made again is another one.
+func (d *DB) KnownAuthorization(sender, receiver string) (int64, error) {
+	return d.authorization("SELECT id FROM allowed_senders WHERE owner_id=? AND sender_id=?", receiver, sender)
+}
+
+// OneTimeAuthorization reports whether the claimed code still authorizes a
+// transfer between these two devices.
+func (d *DB) OneTimeAuthorization(id int64, sender, receiver string) (bool, error) {
+	found, err := d.authorization("SELECT id FROM one_time_codes WHERE id=? AND creator_id=? AND claimer_id=? AND status='claimed' AND expires_at>?", id, sender, receiver, nowMs())
+	return found == id, err
+}
+
+func (d *DB) authorization(statement string, args ...any) (id int64, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var id int64
-	err := d.db.QueryRow(`SELECT id FROM known_devices WHERE owner_device_id=? AND known_device_id=? AND action IN ('allow','ask') AND transfer_type IN ('file','both')`, receiver, sender).Scan(&id)
+	err = d.db.QueryRow(statement, args...).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
 	return id, err
 }
 
-// OneTimeFileAuthorization reports whether the claimed code still authorizes
-// a transfer between these two devices.
-func (d *DB) OneTimeFileAuthorization(id int64, sender, receiver string) (bool, error) {
+// SharedGroup returns the group that both devices take part in and the entries
+// of their memberships. A group of 0 means that there is none.
+func (d *DB) SharedGroup(sender, receiver string) (group, senderEntry, receiverEntry int64, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var valid bool
-	err := d.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM one_time_transfer_codes WHERE id=? AND creator_device_id=? AND claimed_by_device_id=? AND transfer_type='FILE' AND status='CLAIMED' AND expires_at>?)`, id, sender, receiver, isoNow()).Scan(&valid)
-	return valid, err
-}
-
-// ReattachResumableMembership updates only the exact existing membership. It
-// cannot create a group or a replacement device if removal raced the read.
-func (d *DB) ReattachResumableMembership(record DeviceRecord, socketID, publicKey string) (bool, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	res, err := d.db.Exec("UPDATE devices SET socket_id=? WHERE id=? AND group_id=? AND device_id=? AND public_key=?",
-		socketID, record.ID, record.GroupID, record.DeviceID, publicKey)
-	if err != nil {
-		return false, err
+	err = d.db.QueryRow(`SELECT a.group_id, a.id, b.id FROM devices a JOIN devices b ON a.group_id=b.group_id
+		WHERE a.device_id=? AND b.device_id=? AND a.id!=b.id AND a.active=1 AND b.active=1`, sender, receiver).Scan(&group, &senderEntry, &receiverEntry)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, 0, nil
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	return group, senderEntry, receiverEntry, err
 }

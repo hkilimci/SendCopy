@@ -1,9 +1,12 @@
-use sendcopy_core::{Client, Confirmation, DeviceAction, DeviceInfo, FileRoute, Identity, TransferTransport, LanPreference, available_lan_ipv4, ResumableOptions, TransferControl, CHUNK_SIZE};
-use std::{net::TcpStream, path::Path, process::{Child, Command, Stdio}, time::{Duration, Instant}};
+//! The core against a real relay: `SENDCOPY_TEST_BACKEND` names its program. Without it these tests do nothing.
+use sendcopy_core::{available_lan_ipv4, Client, Confirmation, Content, Delivery, Error, FileToSend, LanPreference, Result, Rule, SentFile, Settings, TransferControl, TransferOptions, TransferTransport, CHUNK_SIZE};
+use serde_json::{json, Value};
+use std::{net::TcpStream, path::{Path, PathBuf}, process::{Child, Command, Stdio}, time::{Duration, Instant}};
 use tempfile::TempDir;
 use uuid::Uuid;
 
 struct Backend {
+    binary: String,
     child: Child,
     address: String,
     _root: TempDir,
@@ -22,12 +25,17 @@ fn free_port() -> u16 {
 }
 
 impl Backend {
-    async fn start(binary: &str) -> Self { Self::start_with(binary, &[]).await }
+    /// None if there is no relay program to test with.
+    async fn start() -> Option<Self> { Self::start_with(&[]).await }
 
-    async fn start_with(binary: &str, settings: &[(&str, &str)]) -> Self {
+    async fn start_with(settings: &[(&str, &str)]) -> Option<Self> {
+        let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else {
+            eprintln!("skipped: set SENDCOPY_TEST_BACKEND");
+            return None;
+        };
         let root = tempfile::tempdir().unwrap();
         let port = free_port();
-        let child = Command::new(binary)
+        let child = Command::new(&binary)
             .current_dir(root.path())
             .env("HOST", "127.0.0.1")
             .env("PORT", port.to_string())
@@ -37,7 +45,7 @@ impl Backend {
             .stderr(Stdio::inherit())
             .spawn().expect("start Go backend");
         let mut backend = Self {
-            child,
+            binary, child,
             address: format!("http://127.0.0.1:{port}"),
             _root: root,
         };
@@ -52,16 +60,23 @@ impl Backend {
             assert!(Instant::now() < deadline, "Go backend did not start");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        backend
+        Some(backend)
     }
 
-    async fn restart(&mut self,binary:&str) {
+    fn stop(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+
+    fn database(&self) -> PathBuf { self._root.path().join("sendcopy.db") }
+
+    async fn restart(&mut self) {
         if self.child.try_wait().unwrap().is_none() {
             self.child.kill().unwrap();
             self.child.wait().unwrap();
         }
         let port=self.address.rsplit(':').next().unwrap().to_owned();
-        self.child=Command::new(binary).current_dir(self._root.path()).env("HOST","127.0.0.1")
+        self.child=Command::new(&self.binary).current_dir(self._root.path()).env("HOST","127.0.0.1")
             .env("PORT",&port).env("DB_PATH",self._root.path().join("sendcopy.db"))
             .stdout(Stdio::inherit()).stderr(Stdio::inherit()).spawn().unwrap();
         let deadline=Instant::now()+Duration::from_secs(20);
@@ -81,131 +96,424 @@ impl Drop for Backend {
     }
 }
 
-fn identity(platform: &str) -> Identity {
-    Identity::from_seed(
-        DeviceInfo::new(Uuid::new_v4().to_string(), format!("integration-{platform}"), platform).unwrap(),
-        &Identity::generate_seed(),
-    ).unwrap()
+/// A device with its state on the disk, as an app has it.
+struct Device { client: Client, folder: TempDir, server: String, name: String, key: [u8; 32] }
+
+impl std::ops::Deref for Device {
+    type Target = Client;
+    fn deref(&self) -> &Client { &self.client }
 }
 
-async fn send_and_receive(sender: &Client, receiver: &Client, route: FileRoute, root: &Path, suffix: &str, lan: LanPreference, allow_lan: bool, expected: TransferTransport) {
-    // Binary, non-UTF-8 payload crossing a chunk boundary.
-    let data: Vec<u8> = (0..CHUNK_SIZE + 37).map(|index| (index % 256) as u8).collect();
-    let source = root.join(format!("source-{suffix}.bin"));
-    let destination = root.join(format!("received-{suffix}.bin"));
-    tokio::fs::write(&source, &data).await.unwrap();
+impl Device {
+    async fn new(relay: &Backend, name: &str) -> Self { Self::at(&relay.address, name).await }
 
-    let options = ResumableOptions {
-        reconnect_timeout: Duration::from_secs(15),
-        approval_timeout: Duration::from_secs(15),
-        inactivity_timeout: Duration::from_secs(15),
-        lan_preference: lan,
-        allow_lan_download: allow_lan,
-        ..Default::default()
-    };
-    let transfer_id=Uuid::new_v4().to_string();
-    let send_control=TransferControl::default();
-    let receive_control=TransferControl::default();
+    async fn at(server: &str, name: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let key = *Uuid::new_v4().as_bytes();
+        let key = [key, key].concat().try_into().unwrap();
+        let client = Self::open(server, folder.path(), name, &key).await.unwrap();
+        Self { client, folder, server: server.into(), name: name.into(), key }
+    }
+
+    async fn open(server: &str, folder: &Path, name: &str, key: &[u8; 32]) -> Result<Client> {
+        Client::connect(&Settings { server: server.into(), folder: folder.join("state"), name: name.into(), platform: "test".into(), reset: false }, key).await
+    }
+
+    /// The app ends and starts again.
+    async fn restart(&mut self) {
+        self.client.close();
+        self.client = Self::open(&self.server, self.folder.path(), &self.name, &self.key).await.unwrap();
+    }
+
+    fn id(&self) -> String { self.device().device_id }
+
+    async fn event(&self, name: &str) -> Value {
+        loop {
+            match self.next_event(Duration::from_secs(20)).await {
+                Ok(event) if event.name == name => return event.data,
+                Ok(_) => {}
+                Err(error) => panic!("{}: no event {name}: {error}", self.name),
+            }
+        }
+    }
+
+    /// Waits until the user has something to do or the meeting is over.
+    async fn stage(&self, stage: &str) -> Value {
+        loop {
+            let data = self.event("meeting").await;
+            if data["stage"] == stage { return data; }
+            assert_ne!(data["stage"], "failed", "{}: {data}", self.name);
+        }
+    }
+
+    /// Everything that the relay tells takes a moment.
+    async fn until(&self, what: &str, check: impl Fn(&Value) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !check(&self.devices()) {
+            assert!(Instant::now() < deadline, "{}: not {what}: {}", self.name, self.devices());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn sees(&self, other: &Device) {
+        let id = other.id();
+        self.until("connected", |devices| ["/group/members", "/saved"].iter().any(|list| devices.pointer(list).and_then(Value::as_array)
+            .is_some_and(|list| list.iter().any(|device| device["deviceId"] == id.as_str() && device["isConnected"] == true)))).await;
+    }
+}
+
+/// The guest scans the QR code of the host. Nobody has to answer a question.
+async fn join(host: &Device, guest: &Device) {
+    let code = host.show_group_code().await.unwrap();
+    guest.enter_code(code["qr"].as_str().unwrap()).await.unwrap();
+    let (added, joined) = tokio::join!(host.stage("done"), guest.stage("done"));
+    assert_eq!((&added["deviceName"], &joined["deviceName"]), (&json!(guest.name), &json!(host.name)));
+    host.sees(guest).await;
+    guest.sees(host).await;
+}
+
+async fn group(relay: &Backend) -> (Device, Device) {
+    let (a, b) = (Device::new(relay, "Mac").await, Device::new(relay, "Phone").await);
+    a.create_group().await.unwrap();
+    join(&a, &b).await;
+    (a, b)
+}
+
+/// The sender of a one-time code types the number that the other device shows.
+async fn meet_for_a_file(host: &Device, guest: &Device, with_qr: bool) {
+    let code = host.create_one_time_code().await.unwrap();
+    guest.enter_code(code[if with_qr { "qr" } else { "code" }].as_str().unwrap()).await.unwrap();
+    if !with_qr {
+        let number = guest.stage("show-number").await["number"].as_str().unwrap().to_owned();
+        assert_eq!(host.stage("enter-number").await["deviceName"], json!(guest.name));
+        host.enter_number(&number).await.unwrap();
+        guest.stage("confirm").await;
+        guest.confirm_number().await.unwrap();
+    }
+    tokio::join!(host.stage("done"), guest.stage("done"));
+}
+
+const RELAY_ONLY: LanPreference = LanPreference::Disabled;
+
+fn over(lan: LanPreference) -> TransferOptions {
+    TransferOptions {
+        reconnect_timeout: Duration::from_secs(15), approval_timeout: Duration::from_secs(15), inactivity_timeout: Duration::from_secs(15),
+        lan_preference: lan, ..Default::default()
+    }
+}
+
+fn file<'a>(id: &'a str, device: &'a str, path: &'a Path) -> FileToSend<'a> {
+    FileToSend { transfer_id: id, device_id: device, path, name: "Gehaltsliste.pdf", media_type: "application/pdf", content: Content::File }
+}
+
+fn new_id() -> String { Uuid::new_v4().to_string() }
+
+/// Content that crosses a chunk boundary and is no text.
+fn data(chunks: usize, extra: usize) -> Vec<u8> { (0..chunks * CHUNK_SIZE + extra).map(|i| (i / 7 % 253) as u8).collect() }
+
+async fn exchange(sender: &Device, receiver: &Device, root: &Path, options: TransferOptions, expected: TransferTransport) -> SentFile {
+    let (id, target, data) = (new_id(), receiver.id(), data(1, 37));
+    let (source, destination) = (root.join(format!("source-{id}")), root.join(format!("received-{id}")));
+    tokio::fs::write(&source, &data).await.unwrap();
+    let (send, receive) = (TransferControl::default(), TransferControl::default());
     let (sent, received) = tokio::join!(
-        sender.send_resumable_file_on_route(&source, "payload.bin", route, &transfer_id, options, &send_control, |_, _| {}),
+        async { sender.send_file(file(&id, &target, &source), options, &send, |_, _| {}).await.inspect_err(|error| eprintln!("the sender failed: {error}")) },
         async {
-            let offer = receiver.next_resumable_offer(Duration::from_secs(15),options).await.unwrap();
-            assert_eq!(offer.file_size, data.len() as u64);
-            receiver.receive_resumable_file(offer, &destination, options,&receive_control, |_, _| {}).await
+            let offer = receiver.next_offer(Duration::from_secs(15), options).await.unwrap();
+            assert_eq!((offer.file_name.as_str(), offer.media_type.as_str(), offer.content, offer.file_size), ("Gehaltsliste.pdf", "application/pdf", "file", data.len() as u64));
+            assert_eq!((offer.sender_device_id, offer.sender_device_name), (sender.id(), Some(sender.name.clone())));
+            receiver.receive_file(&offer.transfer_id, &destination, options, &receive, |_, _| {}).await
         }
     );
-    let sent = sent.expect("sender receives receiver completion");
-    let received = received.expect("receiver saves a verified file");
-    assert_eq!(received.confirmation, Confirmation::Confirmed);
-    assert_eq!(sent.transport, expected);
-    assert_eq!(received.transport, expected);
-    assert_eq!(received.sha256, sent.sha256);
-    assert_eq!(received.transfer_id, sent.transfer_id);
+    let (sent, received) = (sent.expect("the sender has the receipt"), received.expect("the receiver has the file"));
+    assert_eq!((received.confirmation, sent.transport, received.transport), (Confirmation::Confirmed, expected, expected));
+    assert_eq!((&received.sha256, &received.transfer_id), (&sent.sha256, &sent.transfer_id));
     assert_eq!(tokio::fs::read(&destination).await.unwrap(), data);
-    eprintln!("verified transfer {suffix}: {expected:?}");
+    sent
 }
 
-/// CI always supplies the actual compiled Go backend. Local cargo test
-/// without the binary runs unit tests; set SENDCOPY_TEST_BACKEND to run
-/// this integration suite against a fresh temporary server/database.
 #[tokio::test]
-async fn authenticate_pair_send_clipboard_and_transfer_in_both_directions() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else {
-        eprintln!("Go integration skipped: set SENDCOPY_TEST_BACKEND");
-        return;
-    };
-    let backend = Backend::start(&binary).await;
-    let a_identity = identity("macos");
-    let b_identity = identity("windows");
-    let a = Client::connect(&backend.address, &a_identity).await.unwrap();
-    let b = Client::connect(&backend.address, &b_identity).await.unwrap();
-
-    let code = a.generate_pairing_code().await.unwrap();
-    a.pair(&code).await.unwrap();
-    b.pair(&code).await.unwrap();
-
-    let fingerprint = a.fingerprint();
-    b.add_known_device(&a.device(), Some(&fingerprint), DeviceAction::Allow, None).await.unwrap();
-    assert!(!b.known_devices().await.unwrap().as_array().unwrap().is_empty());
-
-    a.send_text(&b_identity.info().device_id, "SendCopy ✓", false).await.unwrap();
-    loop {
-        let event = b.next_event(Duration::from_secs(10)).await.unwrap();
-        if event.name == "clipboard-update" {
-            assert_eq!(event.data["text"], "SendCopy ✓");
-            assert_eq!(event.data["from"]["deviceId"], a_identity.info().device_id);
-            break;
-        }
-    }
+async fn a_group_exchanges_texts_and_files() {
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    let sent = a.send_text(&b.id(), "Gizli metin ✓").await.unwrap();
+    assert_eq!(sent.state, Delivery::Received);
+    let text = b.event("text").await;
+    assert_eq!((&text["text"], &text["deviceId"], &text["deviceName"]), (&json!("Gizli metin ✓"), &json!(a.id()), &json!("Mac")));
+    // The longest text, and one for the whole group.
+    let long = "ş".repeat(200_000);
+    assert_eq!(b.send_text(&a.id(), &long).await.unwrap().state, Delivery::Received);
+    assert_eq!(a.event("text").await["text"], json!(long));
+    let c = Device::new(&relay, "PC").await;
+    join(&b, &c).await;
+    a.sees(&c).await;
+    let sent = a.send_text_to_group("für alle").await.unwrap();
+    assert!(sent.len() == 2 && sent.iter().all(|sent| sent.state == Delivery::Received), "{sent:?}");
+    for device in [&b, &c] { assert_eq!(device.event("text").await["text"], "für alle"); }
+    c.close();
+    b.until("without the PC", |devices| devices["group"]["members"][1]["isConnected"] == false).await;
+    let sent = b.send_text_to_group("ohne PC").await.unwrap();
+    assert_eq!(sent.iter().filter(|sent| sent.state == Delivery::Offline).count(), 1, "{sent:?}");
 
     let root = tempfile::tempdir().unwrap();
-    send_and_receive(
-        &a, &b,
-        FileRoute::Paired { target_device_id: b_identity.info().device_id.clone() },
-        root.path(), "a-to-b", LanPreference::Disabled, true, TransferTransport::Relay
-    ).await;
-    send_and_receive(
-        &b, &a,
-        FileRoute::Paired { target_device_id: a_identity.info().device_id.clone() },
-        root.path(), "b-to-a", LanPreference::Disabled, true, TransferTransport::Relay
-    ).await;
-
-    // Same cryptographic identity can re-authenticate and rejoin when the
-    // socket changes. V2 maintains its durable cursor across reconnects.
-    drop(b);
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    let b = Client::connect(&backend.address, &b_identity).await.unwrap();
-    b.pair(&code).await.unwrap();
-    send_and_receive(
-        &a, &b,
-        FileRoute::Known { target_device_id: b_identity.info().device_id.clone() },
-        root.path(), "reconnected-known", LanPreference::Disabled, true, TransferTransport::Relay
-    ).await;
+    exchange(&a, &b, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
+    exchange(&b, &a, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
     if let Some(ip) = available_lan_ipv4().unwrap_or_default().first().copied() {
-        let route = FileRoute::Paired { target_device_id: b_identity.info().device_id.clone() };
-        send_and_receive(&a, &b, route.clone(), root.path(), "lan", LanPreference::Bind(ip), true, TransferTransport::Lan).await;
-        send_and_receive(&a, &b, route, root.path(), "lan-fallback", LanPreference::Bind(ip), false, TransferTransport::Relay).await;
-    } else {
-        eprintln!("LAN integration skipped: no RFC1918 interface; loopback LAN unit tests still run");
+        exchange(&a, &b, root.path(), over(LanPreference::Bind(ip)), TransferTransport::Lan).await;
+        exchange(&a, &b, root.path(), TransferOptions { allow_lan_download: false, ..over(LanPreference::Bind(ip)) }, TransferTransport::Relay).await;
     }
 
-    // Different groups; known-device and single-use authorization do not
-    // borrow group membership. The same V2 state machine handles both.
-    b.leave_group().await.unwrap();
-    let separate=b.generate_pairing_code().await.unwrap();
-    b.pair(&separate).await.unwrap();
-    send_and_receive(&a,&b,FileRoute::Known{target_device_id:b_identity.info().device_id.clone()},root.path(),"known-independent",LanPreference::Disabled,true,TransferTransport::Relay).await;
-    let claim=a.create_one_time_file("payload.bin",(CHUNK_SIZE+37) as u64,Some("application/octet-stream")).await.unwrap();
-    let code=claim["code"].as_str().unwrap().to_owned();
-    b.claim_one_time_transfer(&code).await.unwrap();
-    send_and_receive(&a,&b,FileRoute::OneTime{target_device_id:b_identity.info().device_id.clone(),code},root.path(),"one-time",LanPreference::Disabled,true,TransferTransport::Relay).await;
+    // Neither the relay nor somebody with the disks of the devices can read any of it.
+    let mut stored = vec![std::fs::read(relay.database()).unwrap()];
+    for device in [&a, &b] {
+        for entry in std::fs::read_dir(device.folder.path().join("state")).unwrap() { stored.push(std::fs::read(entry.unwrap().path()).unwrap()); }
+    }
+    for secret in ["Gizli", "Gehaltsliste", "für alle"] {
+        assert!(!stored.iter().any(|bytes| bytes.windows(secret.len()).any(|part| part == secret.as_bytes())), "{secret} is stored");
+    }
+    // The key of a file is gone after it.
+    let left: Vec<_> = std::fs::read_dir(b.folder.path().join("state")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).filter(|name| name.contains("transfer")).collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[tokio::test]
-async fn c_abi_connect_pair_and_send_to_rust_client() {
+async fn a_new_member_types_the_words_and_the_number() {
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    let c = Device::new(&relay, "PC").await;
+    let words = a.devices()["group"]["pairingCode"].as_str().unwrap().replace('-', " ").to_uppercase();
+    assert_eq!(c.enter_code("wrong words for nobody").await.unwrap_err().reason(), Some("unknown_code"));
+    assert_eq!(b.enter_code(&words).await.unwrap_err().reason(), Some("in_group"));
+
+    let request = async || {
+        c.enter_code(&words).await.unwrap();
+        loop {
+            b.event("requests-changed").await;
+            if let Some(id) = b.join_requests()[0]["meetingId"].as_str() { break id.to_owned(); }
+        }
+    };
+    // A wrong number ends the meeting on both sides, and nobody is in.
+    b.open_request(&request().await).await.unwrap();
+    let number = c.stage("show-number").await["number"].as_str().unwrap().to_owned();
+    assert_eq!(b.stage("enter-number").await["deviceName"], "PC");
+    let wrong = if number == "000000" { "000001" } else { "000000" };
+    assert_eq!(b.enter_number(wrong).await.unwrap_err().reason(), Some("wrong_number"));
+    while c.event("meeting").await["stage"] != "failed" {}
+    assert!(c.devices()["group"].is_null() && b.enter_number(&number).await.is_err());
+
+    // Declining.
+    let id = request().await;
+    b.decline_request(&id).await.unwrap();
+    let failed = loop { let data = c.event("meeting").await; if data["stage"] == "failed" { break data; } };
+    assert_eq!(failed["reason"], "declined");
+
+    b.open_request(&request().await).await.unwrap();
+    let number = c.stage("show-number").await["number"].as_str().unwrap().to_owned();
+    b.stage("enter-number").await;
+    b.enter_number(&format!("{} {}", &number[..3], &number[3..])).await.unwrap();
+    // Without the last yes of the guest nothing happens.
+    c.stage("confirm").await;
+    assert!(c.devices()["group"].is_null());
+    c.confirm_number().await.unwrap();
+    tokio::join!(b.stage("done"), c.stage("done"));
+    let added = a.event("member-added").await;
+    assert_eq!((&added["deviceName"], &added["addedBy"]), (&json!("PC"), &json!("Phone")));
+    c.sees(&a).await;
+    assert_eq!(c.send_text(&a.id(), "hallo").await.unwrap().state, Delivery::Received);
+}
+
+#[tokio::test]
+async fn removing_undoing_and_leaving() {
+    let Some(relay) = Backend::start().await else { return };
+    let (a, mut b) = group(&relay).await;
+    let c = Device::new(&relay, "PC").await;
+    join(&b, &c).await;
+    a.sees(&c).await;
+    // B is not connected when it is removed, and with it goes the device that it brought.
+    b.close();
+    a.undo_join(&b.id()).await.unwrap();
+    assert_eq!(a.devices()["group"]["members"], json!([]));
+    assert_eq!(c.event("removed-from-group").await["by"], "Mac");
+    assert!(c.devices()["group"].is_null());
+    assert_eq!(a.send_text(&c.id(), "nein").await.unwrap_err().reason(), Some("unknown_device"));
+    b.restart().await;
+    assert!(b.devices()["group"].is_null(), "it hears of it after the start");
+
+    // The same devices can meet again.
+    join(&a, &b).await;
+    assert_eq!(b.send_text(&a.id(), "wieder da").await.unwrap().state, Delivery::Received);
+    a.remove_device(&b.id()).await.unwrap();
+    b.event("removed-from-group").await;
+    join(&a, &c).await;
+    c.leave_group().await.unwrap();
+    a.until("alone", |devices| devices["group"]["members"] == json!([])).await;
+    a.leave_group().await.unwrap();
+    a.create_group().await.unwrap();
+    join(&a, &b).await;
+}
+
+#[tokio::test]
+async fn a_removal_ends_a_running_file_on_both_devices() {
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    tokio::fs::write(&source, vec![7; CHUNK_SIZE * 200]).await.unwrap();
+    let (id, target) = (new_id(), b.id());
+    let (send, receive) = (TransferControl::default(), TransferControl::default());
+    let started = tokio::sync::Notify::new();
+    let destination = root.path().join("out");
+    let (sent, received, _) = tokio::join!(
+        a.send_file(file(&id, &target, &source), over(RELAY_ONLY), &send, |_, _| {}),
+        async {
+            let offer = b.next_offer(Duration::from_secs(10), over(RELAY_ONLY)).await.unwrap();
+            b.receive_file(&offer.transfer_id, &destination, over(RELAY_ONLY), &receive, |bytes, _| if bytes > 0 { started.notify_one() }).await
+        },
+        async { started.notified().await; a.remove_device(&target).await.unwrap(); }
+    );
+    for error in [sent.unwrap_err(), received.unwrap_err()] {
+        assert!(matches!(error.reason(), Some("removed" | "peer_cancelled" | "unavailable")), "{error}");
+    }
+    let left: Vec<_> = std::fs::read_dir(root.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(left, ["source"], "partial or output left behind");
+}
+
+#[tokio::test]
+async fn one_time_codes_and_saved_devices() {
+    let Some(relay) = Backend::start().await else { return };
+    let (a, mut b) = (Device::new(&relay, "Mac").await, Device::new(&relay, "Freund").await);
+    let root = tempfile::tempdir().unwrap();
+    for with_qr in [false, true] {
+        meet_for_a_file(&a, &b, with_qr).await;
+        for (from, to) in [(&a, &b), (&b, &a)] { assert_eq!(from.send_text(&to.id(), "nein").await.unwrap_err().reason(), Some("only_files")); }
+        exchange(&a, &b, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
+        assert_eq!(b.devices()["contacts"][0]["deviceName"], "Mac");
+        let source = root.path().join("second");
+        tokio::fs::write(&source, b"x").await.unwrap();
+        let error = a.send_file(file(&new_id(), &b.id(), &source), over(RELAY_ONLY), &TransferControl::default(), |_, _| {}).await.unwrap_err();
+        assert_eq!(error.reason(), Some("unknown_device"));
+    }
+
+    // B saves the Mac, so the Mac can send. For the other direction the Mac has to save B.
+    b.save_device(&a.id(), Rule::Ask, "Büro").await.unwrap();
+    assert!(b.devices()["contacts"].as_array().unwrap().is_empty() && b.devices()["saved"][0]["tag"] == "Büro");
+    a.save_device(&b.id(), Rule::Deny, "").await.unwrap();
+    a.sees(&b).await;
+    assert_eq!(b.send_text(&a.id(), "nein").await.unwrap_err().reason(), Some("offline"), "the Mac does not show itself");
+    for accept in [true, false] {
+        let sent = a.send_text(&b.id(), "darf ich?").await.unwrap();
+        assert_eq!(sent.state, Delivery::Waiting);
+        let waiting = b.event("text-waiting").await;
+        assert_eq!((&waiting["text"], &waiting["deviceName"]), (&json!("darf ich?"), &json!("Mac")));
+        let text = b.answer_text(waiting["messageId"].as_str().unwrap(), accept).await.unwrap();
+        assert_eq!(text.as_deref(), accept.then_some("darf ich?"));
+        let answered = a.event("text-answered").await;
+        assert_eq!((&answered["accepted"], &answered["messageId"]), (&json!(accept), &json!(sent.message_id)));
+    }
+    exchange(&a, &b, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
+
+    // Everything of it survives a restart, and the rules are those of the receiver.
+    b.restart().await;
+    a.sees(&b).await;
+    b.update_device(&a.id(), Some(Rule::Allow), None).await.unwrap();
+    assert_eq!(a.send_text(&b.id(), "hallo").await.unwrap().state, Delivery::Received);
+    b.rename("Ayşe", "test").await.unwrap();
+    a.until("renamed", |devices| devices["saved"][0]["deviceName"] == "Ayşe").await;
+    b.update_device(&a.id(), Some(Rule::Deny), None).await.unwrap();
+    a.until("refused", |devices| devices["saved"][0]["isConnected"] == false).await;
+    assert!(a.send_text(&b.id(), "nein").await.is_err());
+    b.forget_device(&a.id()).await.unwrap();
+    assert_eq!(b.devices()["saved"], json!([]));
+}
+
+/// The app of the receiver starts again before its user has answered. The core of the sender seals the offer again.
+#[tokio::test]
+async fn an_offer_survives_a_restart_of_the_receiver() {
+    let Some(relay) = Backend::start().await else { return };
+    let (a, mut b) = group(&relay).await;
+    let root = tempfile::tempdir().unwrap();
+    let (source, destination) = (root.path().join("source"), root.path().join("out"));
+    tokio::fs::write(&source, b"content").await.unwrap();
+    let (id, target, options) = (new_id(), b.id(), over(RELAY_ONLY));
+    let sending = tokio::spawn({
+        let (a, id, target, source) = (a.client.clone(), id.clone(), target.clone(), source.clone());
+        async move { a.send_file(file(&id, &target, &source), options, &TransferControl::default(), |_, _| {}).await }
+    });
+    b.next_offer(Duration::from_secs(10), options).await.unwrap();
+    b.restart().await;
+    let offer = b.next_offer(Duration::from_secs(10), options).await.unwrap();
+    assert_eq!((offer.transfer_id.as_str(), offer.file_name.as_str()), (id.as_str(), "Gehaltsliste.pdf"));
+    b.receive_file(&id, &destination, options, &TransferControl::default(), |_, _| {}).await.unwrap();
+    sending.await.unwrap().unwrap();
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"content");
+}
+
+/// The sender is gone when the receiver has the file. The signed receipt waits for it.
+#[tokio::test]
+async fn a_receipt_waits_for_the_sender() {
+    let Some(relay) = Backend::start().await else { return };
+    let (mut a, b) = group(&relay).await;
+    let root = tempfile::tempdir().unwrap();
+    let (source, destination) = (root.path().join("source"), root.path().join("out"));
+    let data = data(3, 5);
+    tokio::fs::write(&source, &data).await.unwrap();
+    let (id, target, options) = (new_id(), b.id(), over(RELAY_ONLY));
+    let sending = tokio::spawn({
+        let (a, id, target, source) = (a.client.clone(), id.clone(), target.clone(), source.clone());
+        async move { a.send_file(file(&id, &target, &source), options, &TransferControl::default(), |_, _| {}).await }
+    });
+    b.next_offer(Duration::from_secs(10), options).await.unwrap();
+    let sender = a.client.clone();
+    let received = b.receive_file(&id, &destination, options, &TransferControl::default(), move |bytes, total| if bytes == total { sender.close() }).await.unwrap();
+    assert_eq!(received.confirmation, Confirmation::Confirmed);
+    assert!(sending.await.unwrap().is_err());
+    a.restart().await;
+    // Asking again after that changes nothing, on either side.
+    for _ in 0..2 {
+        a.send_file(file(&id, &target, &source), options, &TransferControl::default(), |bytes, total| assert_eq!(bytes, total)).await.unwrap();
+        assert_eq!(b.receive_file(&id, &destination, options, &TransferControl::default(), |_, _| {}).await.unwrap().confirmation, Confirmation::SavedClosed);
+    }
+    assert!(b.pending_offers(options).await.unwrap().is_empty());
+}
+
+/// The relay loses its database. The devices bring their group back without anybody doing anything.
+#[tokio::test]
+async fn the_group_survives_a_relay_that_lost_everything() {
+    let Some(mut relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    let words = a.devices()["group"]["pairingCode"].clone();
+    relay.stop();
+    std::fs::remove_file(relay.database()).unwrap();
+    relay.restart().await;
+    tokio::join!(a.event(sendcopy_core::RESYNC), b.event(sendcopy_core::RESYNC));
+    a.sees(&b).await;
+    b.sees(&a).await;
+    assert_eq!(a.send_text(&b.id(), "noch da").await.unwrap().state, Delivery::Received);
+    assert_ne!(a.devices()["group"]["pairingCode"], words, "the group has new words");
+    a.until("with new words", |devices| devices["group"]["pairingCode"].is_string()).await;
+}
+
+#[tokio::test]
+async fn one_state_belongs_to_one_program() {
+    let Some(relay) = Backend::start().await else { return };
+    let mut a = Device::new(&relay, "Mac").await;
+    let id = a.id();
+    let again = Device::open(&a.server, a.folder.path(), "Mac", &a.key).await;
+    assert_eq!(again.err().unwrap().reason(), Some("state_in_use"));
+    a.restart().await;
+    assert_eq!(a.id(), id);
+    a.close();
+    assert_eq!(Device::open(&a.server, a.folder.path(), "Mac", &[9; 32]).await.err().unwrap().reason(), Some("state_damaged"));
+    let settings = Settings { server: a.server.clone(), folder: a.folder.path().join("state"), name: "Mac".into(), platform: "test".into(), reset: true };
+    let new = Client::connect(&settings, &[9; 32]).await.unwrap();
+    assert_ne!(new.device().device_id, id, "a new device");
+}
+
+/// Runs one device through the commands that the apps use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_commands_of_the_apps_join_and_send() {
     use sendcopy_core::ffi::*;
-    use serde_json::{json, Value};
-    use std::ffi::{CStr, c_char};
+    use std::ffi::{c_char, CStr};
 
     struct Handle(u64);
     impl Drop for Handle {
@@ -221,408 +529,151 @@ async fn c_abi_connect_pair_and_send_to_rust_client() {
         assert_eq!(response["ok"], true, "{response}");
         response["value"].clone()
     }
-    fn call(handle: u64, request: Value) -> Value {
+    fn call(handle: &Handle, request: Value) -> Value {
         let input = request.to_string();
-        take(unsafe { sc_engine_call(handle, input.as_ptr(), input.len()) })
+        take(unsafe { sc_engine_call(handle.0, input.as_ptr(), input.len()) })
     }
 
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
-    let backend = Backend::start(&binary).await;
-    let receiver = Client::connect(&backend.address, &identity("windows")).await.unwrap();
-    let code = receiver.generate_pairing_code().await.unwrap();
-    receiver.pair(&code).await.unwrap();
+    let Some(relay) = Backend::start().await else { return };
+    let receiver = Device::new(&relay, "PC").await;
+    receiver.create_group().await.unwrap();
+    let code = receiver.show_group_code().await.unwrap()["qr"].clone();
     let root = tempfile::tempdir().unwrap();
-    let source = root.path().join("abi-source.bin");
-    let destination = root.path().join("abi-received.bin");
-    let data: Vec<u8> = (0..CHUNK_SIZE + 17).map(|i| (i % 251) as u8).collect();
+    let (source, destination, data) = (root.path().join("source"), root.path().join("out"), data(1, 17));
     tokio::fs::write(&source, &data).await.unwrap();
-    let target_id = receiver.device().device_id;
-    let server = backend.address.clone();
-    let peer = tokio::task::spawn_blocking(move || {
+    let (server, target, state) = (relay.address.clone(), receiver.id(), root.path().join("state"));
+    let app = tokio::task::spawn_blocking(move || {
         let handle = Handle(sc_engine_create());
-        assert_ne!(handle.0, 0);
-        let mut seed = [0u8; 32];
-        assert_eq!(unsafe {sc_seed_generate(seed.as_mut_ptr(), seed.len())}, 1);
-        let config = json!({"server":server,"deviceId":Uuid::new_v4().to_string(),"deviceName":"ABI-test","platform":"macos"}).to_string();
-        take(unsafe {sc_engine_connect(handle.0,config.as_ptr(),config.len(),seed.as_ptr(),seed.len())});
-        seed.fill(0);
-        call(handle.0,json!({"op":"pair","pairingCode":code}));
-        call(handle.0,json!({"op":"send_resumable_file","targetDeviceId":target_id,"path":source,
-            "name":"abi-source.bin","transferId":Uuid::new_v4().to_string(),"disableLan":true}))
+        let mut key = [0u8; 32];
+        assert_eq!(unsafe { sc_seed_generate(key.as_mut_ptr(), key.len()) }, 1);
+        let config = json!({"server": server, "stateDirectory": state, "deviceName": "ABI", "platform": "macos"}).to_string();
+        let device = take(unsafe { sc_engine_connect(handle.0, config.as_ptr(), config.len(), key.as_ptr(), key.len()) });
+        assert_eq!(device["device"]["deviceName"], "ABI");
+        assert_eq!(call(&handle, json!({"op": "enter_code", "code": code}))["purpose"], "join");
+        while call(&handle, json!({"op": "next_event", "timeoutMs": 15000}))["data"]["stage"] != "done" {}
+        assert_eq!(call(&handle, json!({"op": "devices"}))["group"]["members"][0]["deviceName"], "PC");
+        assert_eq!(call(&handle, json!({"op": "send_text", "deviceId": target, "text": "hi"}))["state"], "received");
+        call(&handle, json!({"op": "send_file", "deviceId": target, "path": source, "name": "a.bin", "transferId": new_id(), "disableLan": true}))
     });
-    let opts=ResumableOptions{lan_preference:LanPreference::Disabled,..Default::default()};
-    let offer = receiver.next_resumable_offer(Duration::from_secs(30),opts).await.unwrap();
-    let received = receiver.receive_resumable_file(offer,&destination,opts,&TransferControl::default(),|_,_|{}).await.unwrap();
-    let sent = peer.await.unwrap();
-    assert_eq!(received.confirmation, Confirmation::Confirmed);
-    assert_eq!(sent["sha256"],received.sha256);
-    assert_eq!(sent["transport"],"relay");
-    assert_eq!(tokio::fs::read(destination).await.unwrap(),data);
+    let offer = receiver.next_offer(Duration::from_secs(30), over(RELAY_ONLY)).await.unwrap();
+    let received = receiver.receive_file(&offer.transfer_id, &destination, over(RELAY_ONLY), &TransferControl::default(), |_, _| {}).await.unwrap();
+    let sent = app.await.unwrap();
+    assert_eq!((&sent["sha256"], &sent["transport"]), (&json!(received.sha256), &json!("relay")));
+    assert_eq!(tokio::fs::read(destination).await.unwrap(), data);
 }
 
-#[tokio::test(flavor="multi_thread",worker_threads=4)]
-async fn v2_resumes_at_durable_cursor_after_go_restart() {
-    let Ok(binary)=std::env::var("SENDCOPY_TEST_BACKEND") else {return};
-    let mut backend=Backend::start(&binary).await;
-    let aid=identity("macos");
-    let bid=identity("windows");
-    let a=Client::connect(&backend.address,&aid).await.unwrap();
-    let b=Client::connect(&backend.address,&bid).await.unwrap();
-    let code=a.generate_pairing_code().await.unwrap();
-    a.pair(&code).await.unwrap();b.pair(&code).await.unwrap();
-    let root=tempfile::tempdir().unwrap();
-    let source=root.path().join("v2-source.bin");
-    let destination=root.path().join("v2-output.bin");
-    let data:Vec<u8>=(0..CHUNK_SIZE*40+17).map(|i|(i%251) as u8).collect();
-    tokio::fs::write(&source,&data).await.unwrap();
-    let transfer_id=Uuid::new_v4().to_string();
-    let id=transfer_id.clone();
-    let target=bid.info().device_id.clone();
-    let options=ResumableOptions{approval_timeout:Duration::from_secs(20),inactivity_timeout:Duration::from_secs(40),reconnect_timeout:Duration::from_secs(30),lan_preference:LanPreference::Disabled,..Default::default()};
-    let (notice_tx,notice_rx)=tokio::sync::oneshot::channel();
-    let (continue_tx,continue_rx)=std::sync::mpsc::channel();
-    let sender=tokio::spawn(async move {
-        a.send_resumable_file(&source,"v2-source.bin",&target,&id,options,&TransferControl::default(),|_,_|{}).await
-    });
-    let dest=destination.clone();
-    let receiver=tokio::spawn(async move {
-        let offer=b.next_resumable_offer(Duration::from_secs(20),options).await.unwrap();
-        let mut notice=Some(notice_tx);
-        b.receive_resumable_file(offer,&dest,options,&TransferControl::default(),move |bytes,_|{
-            if bytes>0 && notice.is_some() {
-                notice.take().unwrap().send(bytes).unwrap();
-                tokio::task::block_in_place(||continue_rx.recv_timeout(Duration::from_secs(45))).unwrap();
-            }
-        }).await
-    });
-    let confirmed=tokio::time::timeout(Duration::from_secs(30),notice_rx).await.unwrap().unwrap()/CHUNK_SIZE as u64;
-    backend.restart(&binary).await;
-    let inspector=Client::connect(&backend.address,&bid).await.unwrap();
-    let checkpoint=inspector.resumable_status(&transfer_id,options).await.unwrap();
-    assert_eq!(checkpoint.next_chunk,confirmed,"durable cursor must survive server restart");
-    drop(inspector);
-    continue_tx.send(()).unwrap();
-    let sent=tokio::time::timeout(Duration::from_secs(90),sender).await.unwrap().unwrap().unwrap();
-    let received=tokio::time::timeout(Duration::from_secs(90),receiver).await.unwrap().unwrap().unwrap();
-    assert_eq!(sent.transfer_id,transfer_id);
-    assert_eq!(received.confirmation,Confirmation::Confirmed);
-    assert_eq!(received.sha256,sent.sha256);
-    assert_eq!(tokio::fs::read(destination).await.unwrap(),data);
-    // Re-authenticate without relying on old socket IDs and query receipt.
-    let status=Client::connect(&backend.address,&aid).await.unwrap();
-    let snapshot=status.resumable_status(&transfer_id,options).await.unwrap();
-    assert_eq!(snapshot.phase,"completed");
-    assert_eq!(snapshot.next_chunk,41);
-    eprintln!("v2 verified restart after {confirmed} acknowledged chunks; completed 41");
-}
-
-#[tokio::test]
-async fn v2_host_cancellation_is_confirmed() {
-    let Ok(binary)=std::env::var("SENDCOPY_TEST_BACKEND") else {return};
-    let backend=Backend::start(&binary).await;
-    let a=Client::connect(&backend.address,&identity("macos")).await.unwrap();
-    let b=Client::connect(&backend.address,&identity("windows")).await.unwrap();
-    let code=a.generate_pairing_code().await.unwrap();
-    a.pair(&code).await.unwrap();b.pair(&code).await.unwrap();
-    let root=tempfile::tempdir().unwrap();
-    let path=root.path().join("cancel.bin");
-    tokio::fs::write(&path,[7u8;128]).await.unwrap();
-    let id=Uuid::new_v4().to_string();
-    let target=b.device().device_id;
-    let control=TransferControl::default();
-    let c=control.clone();
-    let opts=ResumableOptions::default();
-    let (sent,offer)=tokio::join!(
-        a.send_resumable_file(&path,"cancel.bin",&target,&id,opts,&control,|_,_|{}),
-        async {let offer=b.next_resumable_offer(Duration::from_secs(10),opts).await.unwrap();c.cancel();offer}
-    );
-    assert_eq!(sent.unwrap_err().reason(),Some("cancelled"));
-    let status=b.resumable_status(&offer.transfer_id,opts).await.unwrap();
-    assert_eq!(status.phase,"cancelled");
-}
-
-#[tokio::test(flavor="multi_thread",worker_threads=4)]
-async fn v2_reopens_partial_after_clients_restart() {
-    let Ok(binary)=std::env::var("SENDCOPY_TEST_BACKEND") else {return};
-    let mut backend=Backend::start(&binary).await;
-    let ai=identity("macos");
-    let bi=identity("windows");
-    let a=Client::connect(&backend.address,&ai).await.unwrap();
-    let b=Client::connect(&backend.address,&bi).await.unwrap();
-    let code=a.generate_pairing_code().await.unwrap();
-    a.pair(&code).await.unwrap();b.pair(&code).await.unwrap();
-    let root=tempfile::tempdir().unwrap();
-    let source=root.path().join("reopen-source.bin");
-    let dest=root.path().join("reopen-dest.bin");
-    let data:Vec<u8>=(0..CHUNK_SIZE*40+11).map(|i|(i%253) as u8).collect();
-    tokio::fs::write(&source,&data).await.unwrap();
-    let id=Uuid::new_v4().to_string();
-    let target=bi.info().device_id.clone();
-    let opts=ResumableOptions{approval_timeout:Duration::from_secs(15),inactivity_timeout:Duration::from_secs(20),reconnect_timeout:Duration::from_secs(3),lan_preference:LanPreference::Disabled,..Default::default()};
-    let (notice_tx,notice_rx)=tokio::sync::oneshot::channel();
-    let (go_tx,go_rx)=std::sync::mpsc::channel();
-    let source1=source.clone();let id1=id.clone();let target1=target.clone();
-    let sender=tokio::spawn(async move {
-        a.send_resumable_file(&source1,"reopen-source.bin",&target1,&id1,opts,&TransferControl::default(),|_,_|{}).await
-    });
-    let dest1=dest.clone();
-    let receiver=tokio::spawn(async move {
-        let offer=b.next_resumable_offer(Duration::from_secs(15),opts).await.unwrap();
-        let mut notice=Some(notice_tx);
-        b.receive_resumable_file(offer,&dest1,opts,&TransferControl::default(),move |bytes,_| {
-            if bytes>0 && notice.is_some() {
-                notice.take().unwrap().send(bytes).unwrap();
-                tokio::task::block_in_place(||go_rx.recv_timeout(Duration::from_secs(15))).unwrap();
-            }
-        }).await
-    });
-    let confirmed=tokio::time::timeout(Duration::from_secs(25),notice_rx).await.unwrap().unwrap();
-    backend.child.kill().unwrap();
-    backend.child.wait().unwrap();
-    go_tx.send(()).unwrap();
-    let send_result=tokio::time::timeout(Duration::from_secs(15),sender).await.unwrap().unwrap();
-    let receive_result=tokio::time::timeout(Duration::from_secs(15),receiver).await.unwrap().unwrap();
-    assert!(send_result.is_err());
-    assert!(receive_result.is_err());
-    assert!(!tokio::fs::try_exists(&dest).await.unwrap());
-    let partial=root.path().join(format!(".sendcopy-v2-{id}.partial"));
-    assert!(tokio::fs::metadata(&partial).await.unwrap().len()>=confirmed);
-
-    // New process identities are restored using the original IDs and keys.
-    // An unacknowledged tail is harmless and must be truncated on resume.
-    let mut extra=tokio::fs::OpenOptions::new().append(true).open(&partial).await.unwrap();
-    use tokio::io::AsyncWriteExt;
-    extra.write_all(b"unacknowledged tail").await.unwrap();drop(extra);
-    backend.restart(&binary).await;
-    let a=Client::connect(&backend.address,&ai).await.unwrap();
-    let b=Client::connect(&backend.address,&bi).await.unwrap();
-    a.pair(&code).await.unwrap();b.pair(&code).await.unwrap();
-    let offer=b.resumable_status(&id,opts).await.unwrap();
-    assert_eq!(offer.next_chunk,confirmed/CHUNK_SIZE as u64);
-    let mut sent_first=None;
-    let mut recv_first=None;
-    let send_control=TransferControl::default();
-    let recv_control=TransferControl::default();
-    let (sent,received)=tokio::join!(
-        a.send_resumable_file(&source,"reopen-source.bin",&target,&id,opts,&send_control,|bytes,_|{sent_first.get_or_insert(bytes);}),
-        b.receive_resumable_file(offer,&dest,opts,&recv_control,|bytes,_|{recv_first.get_or_insert(bytes);})
-    );
-    assert_eq!(sent_first,Some(confirmed));
-    assert_eq!(recv_first,Some(confirmed));
-    assert_eq!(sent.unwrap().sha256,received.unwrap().sha256);
-    assert_eq!(tokio::fs::read(&dest).await.unwrap(),data);
-    assert!(!tokio::fs::try_exists(&partial).await.unwrap());
-    eprintln!("v2 reopened partial and resumed without repeating acknowledged chunks");
-}
-
-
-#[tokio::test]
-async fn remove_device_ack_and_membership_revocation() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else {
-        eprintln!("Go integration skipped: set SENDCOPY_TEST_BACKEND");
-        return;
-    };
-    let backend = Backend::start(&binary).await;
-    let a_identity = identity("macos");
-    let b_identity = identity("windows");
-    let a = Client::connect(&backend.address, &a_identity).await.unwrap();
-    let b = Client::connect(&backend.address, &b_identity).await.unwrap();
-    let observer_identity = identity("linux");
-    let observer = Client::connect(&backend.address, &observer_identity).await.unwrap();
-    let code = a.generate_pairing_code().await.unwrap();
-    a.pair(&code).await.unwrap();
-    b.pair(&code).await.unwrap();
-    assert!(observer.open_pairing().await.is_err());
-    assert_eq!(b.open_pairing().await.unwrap()["pairingCode"], code);
-    observer.pair(&code).await.unwrap();
-    a.remove_device(&b_identity.info().device_id).await.unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let event = b.next_event(deadline.saturating_duration_since(tokio::time::Instant::now())).await.unwrap();
-        if event.name == "device-removed" {
-            assert_eq!(event.data["removedBy"]["deviceId"], a_identity.info().device_id);
-            break;
-        }
-    }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        // The requester has the authoritative ACK; other members receive the update.
-        let event = observer.next_event(deadline.saturating_duration_since(tokio::time::Instant::now())).await.unwrap();
-        if event.name == "device-left" {
-            assert_eq!(event.data["leftDevice"]["deviceId"], b_identity.info().device_id);
-            break;
-        }
-    }
-    assert!(a.send_text(&b_identity.info().device_id, "revoked", false).await.is_err());
-    drop(b);
-    let b = Client::connect(&backend.address, &b_identity).await.unwrap();
-    // The same group takes the device back when any member accepts it.
-    assert_eq!(b.pair(&code).await.unwrap_err().reason(), Some("approval_required"));
-    assert_eq!(b.join_state(&code).await.unwrap(), "pending");
-    assert_eq!(observer.join_requests().await.unwrap()[0]["deviceId"], b_identity.info().device_id);
-    observer.answer_join(&b_identity.info().device_id, true).await.unwrap();
-    assert_eq!(b.join_state(&code).await.unwrap(), "approved");
-    b.pair(&code).await.unwrap();
-    a.send_text(&b_identity.info().device_id, "paired again", false).await.unwrap();
-}
-
-#[tokio::test]
-async fn known_devices_after_a_one_time_code_and_group_text() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
-    let backend = Backend::start(&binary).await;
-    let (a_identity, b_identity) = (identity("macos"), identity("android"));
-    let a = Client::connect(&backend.address, &a_identity).await.unwrap();
-    let b = Client::connect(&backend.address, &b_identity).await.unwrap();
-    let b_id = b_identity.info().device_id.clone();
-    let code = a.create_one_time_file("payload.bin", 5, None).await.unwrap()["code"].as_str().unwrap().to_owned();
-    b.claim_one_time_transfer(&code).await.unwrap();
-    assert_eq!(a.contacts().await.unwrap()[0]["deviceId"], b_id);
-
-    a.add_known_device(&b.device(), Some(&b.fingerprint()), DeviceAction::Ask, Some("work")).await.unwrap();
-    assert!(a.contacts().await.unwrap().as_array().unwrap().is_empty());
-    let known = a.known_devices().await.unwrap();
-    assert_eq!((&known[0]["remoteAction"], &known[0]["tag"], &known[0]["isConnected"]), (&"ask".into(), &"work".into(), &true.into()));
-    a.update_known_device(&b_id, Some(DeviceAction::Allow), Some("")).await.unwrap();
-    let known = a.known_devices().await.unwrap();
-    assert_eq!((&known[0]["action"], &known[0]["tag"]), (&"allow".into(), &serde_json::Value::Null));
-
-    // Text for the whole group.
-    let group = a.generate_closed_pairing_code().await.unwrap();
-    a.pair(&group).await.unwrap();
-    let c = Client::connect(&backend.address, &identity("windows")).await.unwrap();
-    assert_eq!(c.pair(&group).await.unwrap_err().reason(), Some("approval_required"));
-    a.answer_join(&c.device().device_id, true).await.unwrap();
-    c.pair(&group).await.unwrap();
-    a.update_device_info("Kitchen".into(), "macos".into()).await.unwrap();
-    a.send_text_to_group("for everyone").await.unwrap();
-    loop {
-        let event = c.next_event(Duration::from_secs(10)).await.unwrap();
-        if event.name == "clipboard-update" {
-            assert_eq!((&event.data["text"], &event.data["from"]["deviceName"]), (&"for everyone".into(), &"Kitchen".into()));
-            break;
-        }
-    }
-}
-
-#[tokio::test]
-async fn rich_clipboard_bundle_roundtrip_and_reattach() {
-    use sendcopy_core::clipboard_bundle::{pack,unpack,ClipboardPart};
-    let Ok(binary)=std::env::var("SENDCOPY_TEST_BACKEND") else {return};
-    let backend=Backend::start(&binary).await;
-    let aid=identity("macos");let bid=identity("windows");
-    let a=Client::connect(&backend.address,&aid).await.unwrap();
-    let b=Client::connect(&backend.address,&bid).await.unwrap();
-    let code=a.generate_pairing_code().await.unwrap();
-    a.pair(&code).await.unwrap();b.pair(&code).await.unwrap();
-    drop(b);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let b=Client::connect(&backend.address,&bid).await.unwrap();
-    b.reattach(&code).await.unwrap();
-    let tmp=tempfile::tempdir().unwrap();let root=tmp.path();
-    let raw=[("text","Hello clipboard ✓"),("rtf","{\\rtf1 Clipboard}"),("html","<b>Clipboard</b>")];
-    let parts:Vec<_>=raw.iter().map(|(format,value)|{
-        let path=root.join(format);std::fs::write(&path,value).unwrap();ClipboardPart{format:(*format).into(),path}
-    }).collect();
-    let source=root.join("source.scclip");pack(&parts,&source).unwrap();
-    let output=root.join("received.scclip");let id=Uuid::new_v4().to_string();
-    let options=ResumableOptions{lan_preference:LanPreference::Disabled,..Default::default()};
-    let send_control=TransferControl::default();let receive_control=TransferControl::default();
-    let(s,r)=tokio::join!(
-        a.send_resumable_file(&source,"sendcopy-clipboard.scclip",&bid.info().device_id,&id,options,&send_control,|_,_|{}),
-        async{
-            let offer=b.next_resumable_offer(Duration::from_secs(20),options).await.unwrap();
-            b.receive_resumable_file(offer,&output,options,&receive_control,|_,_|{}).await
-        }
-    );
-    assert_eq!(r.unwrap().confirmation,Confirmation::Confirmed);s.unwrap();
-    let dir=root.join("unpacked");std::fs::create_dir(&dir).unwrap();
-    let decoded=unpack(&output,&dir).unwrap();assert_eq!(decoded.len(),3);
-    for(format,value) in raw {assert_eq!(std::fs::read(dir.join(format)).unwrap(),value.as_bytes());}
-}
-
-async fn paired(backend: &Backend) -> (Client, Client) {
-    let a = Client::connect(&backend.address, &identity("macos")).await.unwrap();
-    let b = Client::connect(&backend.address, &identity("windows")).await.unwrap();
-    let code = a.generate_pairing_code().await.unwrap();
-    a.pair(&code).await.unwrap();
-    b.pair(&code).await.unwrap();
-    (a, b)
-}
-
-/// The app closed after the download, before it kept the content, and returns
-/// when the relay has forgotten the transfer.
-#[tokio::test]
-async fn a_saved_file_is_still_reported_after_the_relay_closed_its_transfer() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
-    let backend = Backend::start(&binary).await;
-    let (sender, receiver) = (identity("macos"), identity("windows"));
-    let a = Client::connect(&backend.address, &sender).await.unwrap();
-    let b = Client::connect(&backend.address, &receiver).await.unwrap();
-    let code = a.generate_pairing_code().await.unwrap();
-    a.pair(&code).await.unwrap();
-    b.pair(&code).await.unwrap();
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_resumes_at_the_durable_cursor_after_a_restart_of_the_relay() {
+    let Some(mut relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
     let root = tempfile::tempdir().unwrap();
-    let (source, saved) = (root.path().join("source"), root.path().join("saved"));
-    tokio::fs::write(&source, b"complete").await.unwrap();
-    let (options, control) = (ResumableOptions::default(), TransferControl::default());
-    let id = Uuid::new_v4().to_string();
-    let target = receiver.info().device_id.clone();
-    let (sent, (offer, first)) = tokio::join!(
-        a.send_resumable_file(&source, "file", &target, &id, options, &control, |_, _| {}),
-        async {
-            let offer = b.next_resumable_offer(Duration::from_secs(10), options).await.unwrap();
-            let first = b.receive_resumable_file(offer.clone(), &saved, options, &control, |_, _| {}).await.unwrap();
-            (offer, first)
+    let (source, destination, data) = (root.path().join("source"), root.path().join("out"), data(40, 17));
+    tokio::fs::write(&source, &data).await.unwrap();
+    let (id, target) = (new_id(), b.id());
+    let options = TransferOptions { inactivity_timeout: Duration::from_secs(40), reconnect_timeout: Duration::from_secs(30), ..over(RELAY_ONLY) };
+    let (notice, noticed) = tokio::sync::oneshot::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let sending = tokio::spawn({
+        let (a, id, target, source) = (a.client.clone(), id.clone(), target.clone(), source.clone());
+        async move { a.send_file(file(&id, &target, &source), options, &TransferControl::default(), |_, _| {}).await }
+    });
+    let receiving = tokio::spawn({
+        let (b, destination) = (b.client.clone(), destination.clone());
+        async move {
+            let offer = b.next_offer(Duration::from_secs(20), options).await.unwrap();
+            let mut notice = Some(notice);
+            b.receive_file(&offer.transfer_id, &destination, options, &TransferControl::default(), move |bytes, _| {
+                let Some(notice) = notice.take_if(|_| bytes > 0) else { return };
+                notice.send(bytes).unwrap();
+                tokio::task::block_in_place(|| wait.recv_timeout(Duration::from_secs(45))).unwrap();
+            }).await
         }
+    });
+    let confirmed = tokio::time::timeout(Duration::from_secs(30), noticed).await.unwrap().unwrap() / CHUNK_SIZE as u64;
+    relay.restart().await;
+    assert_eq!(a.transfer_status(&id, options).await.unwrap().next_chunk, confirmed, "the cursor survives");
+    go_on.send(()).unwrap();
+    let sent = tokio::time::timeout(Duration::from_secs(90), sending).await.unwrap().unwrap().unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(90), receiving).await.unwrap().unwrap().unwrap();
+    assert_eq!((received.confirmation, &received.sha256), (Confirmation::Confirmed, &sent.sha256));
+    assert_eq!(tokio::fs::read(destination).await.unwrap(), data);
+}
+
+/// Both apps and the relay end in the middle of a file. The receiver finds its partial file again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_resumes_after_everything_ended() {
+    let Some(mut relay) = Backend::start().await else { return };
+    let (mut a, mut b) = group(&relay).await;
+    let root = tempfile::tempdir().unwrap();
+    let (source, destination, data) = (root.path().join("source"), root.path().join("out"), data(40, 11));
+    tokio::fs::write(&source, &data).await.unwrap();
+    let (id, target) = (new_id(), b.id());
+    let options = TransferOptions { inactivity_timeout: Duration::from_secs(20), reconnect_timeout: Duration::from_secs(3), ..over(RELAY_ONLY) };
+    let (notice, noticed) = tokio::sync::oneshot::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let sending = tokio::spawn({
+        let (a, id, target, source) = (a.client.clone(), id.clone(), target.clone(), source.clone());
+        async move { a.send_file(file(&id, &target, &source), options, &TransferControl::default(), |_, _| {}).await }
+    });
+    let receiving = tokio::spawn({
+        let (b, destination) = (b.client.clone(), destination.clone());
+        async move {
+            let offer = b.next_offer(Duration::from_secs(15), options).await.unwrap();
+            let mut notice = Some(notice);
+            b.receive_file(&offer.transfer_id, &destination, options, &TransferControl::default(), move |bytes, _| {
+                let Some(notice) = notice.take_if(|_| bytes > 0) else { return };
+                notice.send(bytes).unwrap();
+                tokio::task::block_in_place(|| wait.recv_timeout(Duration::from_secs(15))).unwrap();
+            }).await
+        }
+    });
+    let confirmed = tokio::time::timeout(Duration::from_secs(25), noticed).await.unwrap().unwrap();
+    relay.stop();
+    go_on.send(()).unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(15), sending).await.unwrap().unwrap().is_err());
+    assert!(tokio::time::timeout(Duration::from_secs(15), receiving).await.unwrap().unwrap().is_err());
+    assert!(!destination.exists());
+    let partial = root.path().join(format!(".sendcopy-v2-{id}.partial"));
+    // What was never confirmed is cut off again.
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&partial).unwrap(), b"unacknowledged tail").unwrap();
+    relay.restart().await;
+    a.restart().await;
+    b.restart().await;
+    let (mut first_sent, mut first_received) = (None, None);
+    let (send, receive) = (TransferControl::default(), TransferControl::default());
+    let (sent, received) = tokio::join!(
+        a.send_file(file(&id, &target, &source), options, &send, |bytes, _| { first_sent.get_or_insert(bytes); }),
+        b.receive_file(&id, &destination, options, &receive, |bytes, _| { first_received.get_or_insert(bytes); })
     );
-    sent.unwrap();
-    assert_eq!(first.confirmation, Confirmation::Confirmed);
-
-    // A relay that never knew the transfer answers like one that deleted its receipt.
-    let other = Backend::start(&binary).await;
-    let b = Client::connect(&other.address, &receiver).await.unwrap();
-    let again = b.receive_resumable_file(offer.clone(), &saved, options, &control, |_, _| {}).await.unwrap();
-    assert_eq!(again.confirmation, Confirmation::SavedClosed);
-    assert_eq!(tokio::fs::read(&saved).await.unwrap(), b"complete");
-
-    // Another file with that name is not the received one.
-    tokio::fs::write(&saved, b"changed!").await.unwrap();
-    let error = b.receive_resumable_file(offer, &saved, options, &control, |_, _| {}).await.unwrap_err();
-    assert_eq!(error.reason(), Some("unavailable"));
-    assert_eq!(tokio::fs::read(&saved).await.unwrap(), b"changed!");
+    assert_eq!((first_sent, first_received), (Some(confirmed), Some(confirmed)));
+    assert_eq!(sent.unwrap().sha256, received.unwrap().sha256);
+    assert!(tokio::fs::read(&destination).await.unwrap() == data && !partial.exists());
 }
 
 /// The app closes its connection during a direct download and opens a new one.
-/// The old receiver used to truncate the file that the new one was writing.
+/// The old receiver must not truncate the file that the new one is writing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_closed_receiver_cannot_damage_the_next_run() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
     let Some(ip) = available_lan_ipv4().unwrap_or_default().first().copied() else { return };
-    let backend = Backend::start(&binary).await;
-    let (sending, receiving) = (identity("macos"), identity("windows"));
-    let a = Client::connect(&backend.address, &sending).await.unwrap();
-    let old = Client::connect(&backend.address, &receiving).await.unwrap();
-    let code = a.generate_pairing_code().await.unwrap();
-    a.pair(&code).await.unwrap();
-    old.pair(&code).await.unwrap();
+    let Some(relay) = Backend::start().await else { return };
+    let (a, mut b) = group(&relay).await;
     let root = tempfile::tempdir().unwrap();
-    let (source, destination) = (root.path().join("source.bin"), root.path().join("received.bin"));
-    let data: Vec<u8> = (0..CHUNK_SIZE * 40 + 5).map(|i| (i % 251) as u8 + 1).collect();
+    let (source, destination, data) = (root.path().join("source"), root.path().join("out"), data(40, 5));
     tokio::fs::write(&source, &data).await.unwrap();
-    let options = ResumableOptions { lan_preference: LanPreference::Bind(ip), ..Default::default() };
-    let target = receiving.info().device_id.clone();
-    let sender = tokio::spawn(async move {
-        a.send_resumable_file(&source, "source.bin", &target, &Uuid::new_v4().to_string(), options, &TransferControl::default(), |_, _| {}).await
+    let options = TransferOptions { lan_preference: LanPreference::Bind(ip), ..Default::default() };
+    let (id, target) = (new_id(), b.id());
+    let sending = tokio::spawn({
+        let (a, id) = (a.client.clone(), id.clone());
+        async move { a.send_file(file(&id, &target, &source), options, &TransferControl::default(), |_, _| {}).await }
     });
-
-    let offer = old.next_resumable_offer(Duration::from_secs(15), options).await.unwrap();
+    b.next_offer(Duration::from_secs(15), options).await.unwrap();
     let (started, has_started) = tokio::sync::oneshot::channel();
     let (go_on, wait) = std::sync::mpsc::channel::<()>();
     let first = tokio::spawn({
-        let (old, offer, destination) = (old.clone(), offer.clone(), destination.clone());
+        let (old, id, destination) = (b.client.clone(), id.clone(), destination.clone());
         async move {
             let mut started = Some(started);
-            old.receive_resumable_file(offer, &destination, options, &TransferControl::default(), move |bytes, _| {
+            old.receive_file(&id, &destination, options, &TransferControl::default(), move |bytes, _| {
                 let Some(started) = started.take_if(|_| bytes > 0) else { return };
                 started.send(()).unwrap();
                 tokio::task::block_in_place(|| wait.recv_timeout(Duration::from_secs(15))).unwrap();
@@ -630,86 +681,73 @@ async fn a_closed_receiver_cannot_damage_the_next_run() {
         }
     });
     tokio::time::timeout(Duration::from_secs(15), has_started).await.unwrap().unwrap();
-    old.close();
-    let new = Client::connect(&backend.address, &receiving).await.unwrap();
-    new.pair(&code).await.unwrap();
+    b.restart().await;
     let second = tokio::spawn({
-        let destination = destination.clone();
-        async move { new.receive_resumable_file(offer, &destination, options, &TransferControl::default(), |_, _| {}).await }
+        let (new, id, destination) = (b.client.clone(), id.clone(), destination.clone());
+        async move { new.receive_file(&id, &destination, options, &TransferControl::default(), |_, _| {}).await }
     });
     tokio::time::sleep(Duration::from_secs(1)).await;
     go_on.send(()).unwrap();
     assert!(first.await.unwrap().is_err());
     let received = tokio::time::timeout(Duration::from_secs(30), second).await.unwrap().unwrap().unwrap();
     assert_eq!(received.confirmation, Confirmation::Confirmed);
-    assert_eq!(sender.await.unwrap().unwrap().sha256, received.sha256);
+    assert_eq!(sending.await.unwrap().unwrap().sha256, received.sha256);
     assert!(tokio::fs::read(&destination).await.unwrap() == data);
 }
 
-/// One device sends a queue, receives another one and answers a third party's
-/// offers at the same time, on one connection. Used to stall at file 16.
+/// One device sends a queue and receives another one at the same time, on one connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queues_run_in_both_directions_at_once() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
-    let backend = Backend::start(&binary).await;
-    let (a, b) = paired(&backend).await;
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
     let root = tempfile::tempdir().unwrap();
-    let options = ResumableOptions { lan_preference: LanPreference::Disabled, ..Default::default() };
     const FILES: usize = 30;
     let run = |from: Client, to: Client, name: &'static str| {
         let root = root.path().to_owned();
         async move {
-            let target = to.device().device_id;
-            let source = root.join(format!("{name}.bin"));
-            let data: Vec<u8> = (0..CHUNK_SIZE * 2 + 5).map(|i| (i % 241) as u8).collect();
+            let (target, source, data) = (to.device().device_id, root.join(name), data(2, 5));
             tokio::fs::write(&source, &data).await.unwrap();
             let receiving = tokio::spawn(async move {
                 for index in 0..FILES {
-                    let offer = to.next_resumable_offer(Duration::from_secs(20), options).await.unwrap();
+                    let offer = to.next_offer(Duration::from_secs(20), over(RELAY_ONLY)).await.unwrap();
                     let path = root.join(format!("{name}-{index}.out"));
-                    to.receive_resumable_file(offer, &path, options, &TransferControl::default(), |_, _| {}).await.unwrap();
+                    to.receive_file(&offer.transfer_id, &path, over(RELAY_ONLY), &TransferControl::default(), |_, _| {}).await.unwrap();
                     assert_eq!(tokio::fs::read(&path).await.unwrap(), data);
                 }
             });
-            for _ in 0..FILES {
-                from.send_resumable_file(&source, "file.bin", &target, &Uuid::new_v4().to_string(), options, &TransferControl::default(), |_, _| {}).await.unwrap();
-            }
+            for _ in 0..FILES { from.send_file(file(&new_id(), &target, &source), over(RELAY_ONLY), &TransferControl::default(), |_, _| {}).await.unwrap(); }
             receiving.await.unwrap();
         }
     };
     let started = Instant::now();
-    tokio::join!(run(a.clone(), b.clone(), "forward"), run(b, a, "backward"));
+    tokio::join!(run(a.client.clone(), b.client.clone(), "forward"), run(b.client.clone(), a.client.clone(), "backward"));
     eprintln!("verified {} queued files in both directions in {:?}", 2 * FILES, started.elapsed());
 }
 
 #[tokio::test]
 async fn unanswered_offers_are_withdrawn_and_do_not_block() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
-    let backend = Backend::start(&binary).await;
-    let (a, b) = paired(&backend).await;
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
     tokio::fs::write(&source, vec![1; 100]).await.unwrap();
-    let target = b.device().device_id;
-    let options = ResumableOptions { approval_timeout: Duration::from_secs(2), lan_preference: LanPreference::Disabled, ..Default::default() };
+    let target = b.id();
+    let options = TransferOptions { approval_timeout: Duration::from_secs(2), ..over(RELAY_ONLY) };
     let send = |id: String| {
         let (a, source, target) = (&a, &source, &target);
-        async move { a.send_resumable_file(source, "f", target, &id, options, &TransferControl::default(), |_, _| {}).await }
+        async move { a.send_file(file(&id, target, source), options, &TransferControl::default(), |_, _| {}).await }
     };
-    // Nobody answers: the sender gets a clear reason and the receiver's list
-    // is empty again.
-    assert_eq!(send(Uuid::new_v4().to_string()).await.unwrap_err().reason(), Some("not_accepted"));
+    assert_eq!(send(new_id()).await.unwrap_err().reason(), Some("not_accepted"));
     assert!(b.pending_offers(options).await.unwrap().is_empty());
     // Two offers are visible together, and declining one leaves the other.
-    let (first, second, _) = tokio::join!(send(Uuid::new_v4().to_string()), send(Uuid::new_v4().to_string()), async {
+    let (first, second, _) = tokio::join!(send(new_id()), send(new_id()), async {
         let offers = loop {
             let offers = b.pending_offers(options).await.unwrap();
             if offers.len() == 2 { break offers; }
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
-        b.reject_resumable(&offers[0].transfer_id, options).await.unwrap();
-        let destination = root.path().join("out");
-        b.receive_resumable_file(offers[1].clone(), &destination, options, &TransferControl::default(), |_, _| {}).await.unwrap();
+        b.reject_transfer(&offers[0].transfer_id, options).await.unwrap();
+        b.receive_file(&offers[1].transfer_id, &root.path().join("out"), options, &TransferControl::default(), |_, _| {}).await.unwrap();
     });
     let results = [first, second];
     assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
@@ -718,24 +756,21 @@ async fn unanswered_offers_are_withdrawn_and_do_not_block() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelling_on_either_side_ends_both_and_removes_the_partial() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
-    let backend = Backend::start(&binary).await;
-    let (a, b) = paired(&backend).await;
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
     tokio::fs::write(&source, vec![7; CHUNK_SIZE * 200]).await.unwrap();
-    let target = b.device().device_id;
-    let options = ResumableOptions { lan_preference: LanPreference::Disabled, ..Default::default() };
+    let target = b.id();
     for receiver_cancels in [true, false] {
-        let (send_control, receive_control) = (TransferControl::default(), TransferControl::default());
-        let cancel = if receiver_cancels { receive_control.clone() } else { send_control.clone() };
-        let destination = root.path().join("out");
-        let id = Uuid::new_v4().to_string();
+        let (send, receive) = (TransferControl::default(), TransferControl::default());
+        let cancel = if receiver_cancels { receive.clone() } else { send.clone() };
+        let (destination, id) = (root.path().join("out"), new_id());
         let (sent, received) = tokio::join!(
-            a.send_resumable_file(&source, "f", &target, &id, options, &send_control, |_, _| {}),
+            a.send_file(file(&id, &target, &source), over(RELAY_ONLY), &send, |_, _| {}),
             async {
-                let offer = b.next_resumable_offer(Duration::from_secs(10), options).await.unwrap();
-                b.receive_resumable_file(offer, &destination, options, &receive_control, |bytes, _| if bytes > 0 { cancel.cancel() }).await
+                let offer = b.next_offer(Duration::from_secs(10), over(RELAY_ONLY)).await.unwrap();
+                b.receive_file(&offer.transfer_id, &destination, over(RELAY_ONLY), &receive, |bytes, _| if bytes > 0 { cancel.cancel() }).await
             }
         );
         let (sent, received) = (sent.unwrap_err(), received.unwrap_err());
@@ -746,149 +781,89 @@ async fn cancelling_on_either_side_ends_both_and_removes_the_partial() {
     }
 }
 
-/// The host only listens; the core notices the outage, reconnects, restores
-/// the group and asks the host to read its state again.
+/// The host only listens; the core notices the outage, reconnects, and asks the host to read its state again.
 #[tokio::test]
 async fn events_report_an_outage_and_continue_after_it() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
-    let mut backend = Backend::start(&binary).await;
-    let (a, b) = paired(&backend).await;
-    let next = |client: Client, name: &'static str| async move {
-        loop {
-            match client.next_event(Duration::from_secs(20)).await {
-                Ok(event) if event.name == name => return event,
-                Ok(_) => {}
-                Err(error) => panic!("no {name}: {error}"),
-            }
-        }
-    };
-    backend.child.kill().unwrap();
-    next(a.clone(), sendcopy_core::OFFLINE).await;
-    backend.restart(&binary).await;
-    let event = next(a.clone(), sendcopy_core::RESYNC).await;
-    assert_eq!(event.data["membership"], "active");
-    next(b.clone(), sendcopy_core::RESYNC).await;
-    // Group commands work without pairing again.
-    a.send_text(&b.device().device_id, "after the outage", false).await.unwrap();
-    assert_eq!(next(b.clone(), "clipboard-update").await.data["text"], "after the outage");
+    let Some(mut relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    relay.stop();
+    a.event(sendcopy_core::OFFLINE).await;
+    assert_eq!(a.devices()["group"]["members"][0]["isConnected"], false);
+    relay.restart().await;
+    a.event(sendcopy_core::RESYNC).await;
+    b.event(sendcopy_core::RESYNC).await;
+    a.sees(&b).await;
+    a.send_text(&b.id(), "after the outage").await.unwrap();
+    assert_eq!(b.event("text").await["text"], "after the outage");
     // Closing ends a blocked wait at once.
-    let waiting = tokio::spawn({ let b = b.clone(); async move { loop { if let Err(error) = b.next_event(Duration::from_secs(20)).await { return error; } } } });
+    let waiting = tokio::spawn({ let b = b.client.clone(); async move { loop { if let Err(error) = b.next_event(Duration::from_secs(20)).await { return error; } } } });
     tokio::time::sleep(Duration::from_millis(100)).await;
     b.close();
     let error = tokio::time::timeout(Duration::from_secs(3), waiting).await.unwrap().unwrap();
-    assert!(matches!(error, sendcopy_core::Error::Disconnected), "{error}");
+    assert!(matches!(error, Error::Disconnected), "{error}");
 }
 
-/// The sender disappears in the middle of a direct download. The next run
-/// continues there, and nothing of it uses the relay.
+/// The sender disappears in the middle of a direct download. The next run continues there, on either way.
 #[tokio::test]
 async fn a_direct_transfer_continues_where_it_broke_off() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
     let Some(ip) = available_lan_ipv4().unwrap_or_default().first().copied() else { return };
-    let backend = Backend::start(&binary).await;
-    let (a, b) = paired(&backend).await;
-    let root = tempfile::tempdir().unwrap();
-    let data: Vec<u8> = (0..60 * CHUNK_SIZE + 5).map(|i| (i / 7 % 253) as u8).collect();
-    let (source, destination) = (root.path().join("source"), root.path().join("received"));
-    tokio::fs::write(&source, &data).await.unwrap();
-    let options = ResumableOptions { lan_preference: LanPreference::Bind(ip), ..Default::default() };
-    let route = FileRoute::Paired { target_device_id: b.device().device_id.clone() };
-    let id = Uuid::new_v4().to_string();
-    let (send, receive) = (TransferControl::default(), TransferControl::default());
-    let seen = std::sync::Mutex::new(Vec::new());
-    let broken = tokio::sync::Notify::new();
-    let (sent, received) = tokio::join!(
-        async {
-            tokio::select! {
-                _ = a.send_resumable_file_on_route(&source, "payload.bin", route.clone(), &id, options, &send, |_, _| {}) => panic!("not interrupted"),
-                _ = broken.notified() => {}
+    for next in [LanPreference::Bind(ip), RELAY_ONLY] {
+        let Some(mut relay) = Backend::start().await else { return };
+        let (a, b) = group(&relay).await;
+        let root = tempfile::tempdir().unwrap();
+        let (source, destination, data) = (root.path().join("source"), root.path().join("out"), data(120, 5));
+        tokio::fs::write(&source, &data).await.unwrap();
+        let direct = TransferOptions { lan_preference: LanPreference::Bind(ip), ..Default::default() };
+        let (id, target) = (new_id(), b.id());
+        let (send, receive) = (TransferControl::default(), TransferControl::default());
+        let broken = tokio::sync::Notify::new();
+        let mut first = None;
+        let (sent, received) = tokio::join!(
+            async {
+                tokio::select! {
+                    _ = a.send_file(file(&id, &target, &source), direct, &send, |_, _| {}) => panic!("not interrupted"),
+                    _ = broken.notified() => {}
+                }
+                // The relay forgets the direct attempt, so the receiver does not try it again.
+                if next == RELAY_ONLY { relay.restart().await; } else { tokio::time::sleep(Duration::from_secs(1)).await; }
+                a.send_file(file(&id, &target, &source), TransferOptions { lan_preference: next, ..direct }, &send, |bytes, _| { first.get_or_insert(bytes); }).await
+            },
+            async {
+                let offer = b.next_offer(Duration::from_secs(15), direct).await.unwrap();
+                b.receive_file(&offer.transfer_id, &destination, direct, &receive, |bytes, _| if bytes > CHUNK_SIZE as u64 { broken.notify_one() }).await
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            seen.lock().unwrap().push(0);
-            a.send_resumable_file_on_route(&source, "payload.bin", route.clone(), &id, options, &send, |_, _| {}).await
-        },
-        async {
-            let offer = b.next_resumable_offer(Duration::from_secs(15), options).await.unwrap();
-            b.receive_resumable_file(offer, &destination, options, &receive, |bytes, _| {
-                let mut seen = seen.lock().unwrap();
-                seen.push(bytes);
-                if bytes > 0 && !seen.contains(&0) || seen.len() == 3 { broken.notify_one(); }
-            }).await
-        }
-    );
-    assert_eq!(received.unwrap().transport, TransferTransport::Lan);
-    assert_eq!(sent.unwrap().transport, TransferTransport::Lan);
-    assert_eq!(tokio::fs::read(&destination).await.unwrap(), data);
-    let seen = seen.into_inner().unwrap();
-    let restart = seen.iter().rposition(|bytes| *bytes == 0).unwrap();
-    assert!(seen[restart + 1] >= CHUNK_SIZE as u64, "started again from zero: {seen:?}");
-    assert_eq!(a.relay_usage().await.unwrap()["groupBytes"], 0);
-}
-
-/// A direct connection can end inside a chunk. The relay continues at the last
-/// whole one, so the part behind it must not stay in the file.
-#[tokio::test]
-async fn the_relay_continues_after_a_broken_direct_transfer() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
-    let Some(ip) = available_lan_ipv4().unwrap_or_default().first().copied() else { return };
-    let mut backend = Backend::start(&binary).await;
-    let (a, b) = paired(&backend).await;
-    let root = tempfile::tempdir().unwrap();
-    let data: Vec<u8> = (0..120 * CHUNK_SIZE + 5).map(|i| (i / 7 % 253) as u8).collect();
-    let (source, destination) = (root.path().join("source"), root.path().join("received"));
-    tokio::fs::write(&source, &data).await.unwrap();
-    let direct = ResumableOptions { lan_preference: LanPreference::Bind(ip), ..Default::default() };
-    let relay = ResumableOptions { lan_preference: LanPreference::Disabled, ..Default::default() };
-    let route = FileRoute::Paired { target_device_id: b.device().device_id.clone() };
-    let id = Uuid::new_v4().to_string();
-    let (send, receive) = (TransferControl::default(), TransferControl::default());
-    let broken = tokio::sync::Notify::new();
-    let (sent, received) = tokio::join!(
-        async {
-            tokio::select! {
-                _ = a.send_resumable_file_on_route(&source, "payload.bin", route.clone(), &id, direct, &send, |_, _| {}) => panic!("not interrupted"),
-                _ = broken.notified() => {}
-            }
-            // The relay forgets the direct attempt, so the receiver does not try it again.
-            backend.restart(&binary).await;
-            a.send_resumable_file_on_route(&source, "payload.bin", route.clone(), &id, relay, &send, |_, _| {}).await
-        },
-        async {
-            let offer = b.next_resumable_offer(Duration::from_secs(15), direct).await.unwrap();
-            b.receive_resumable_file(offer, &destination, direct, &receive, |bytes, _| {
-                if bytes > CHUNK_SIZE as u64 && bytes % CHUNK_SIZE as u64 != 0 { broken.notify_one(); }
-            }).await
-        }
-    );
-    assert_eq!(received.unwrap().transport, TransferTransport::Relay);
-    assert_eq!(sent.unwrap().transport, TransferTransport::Relay);
-    assert_eq!(tokio::fs::read(&destination).await.unwrap(), data);
+        );
+        let expected = if next == RELAY_ONLY { TransferTransport::Relay } else { TransferTransport::Lan };
+        assert_eq!((sent.unwrap().transport, received.unwrap().transport), (expected, expected));
+        assert!(tokio::fs::read(&destination).await.unwrap() == data);
+        assert!(first.is_some_and(|bytes| bytes >= CHUNK_SIZE as u64), "started again from zero: {first:?}");
+        if expected == TransferTransport::Lan { assert_eq!(a.relay_usage().await.unwrap()["groupBytes"], 0); }
+    }
 }
 
 /// Without relay traffic even a small file goes directly, and a file that
 /// cannot go directly says why on both devices.
 #[tokio::test]
 async fn files_go_directly_when_the_quota_is_used_up() {
-    let Ok(binary) = std::env::var("SENDCOPY_TEST_BACKEND") else { return };
     if available_lan_ipv4().unwrap_or_default().is_empty() { return; }
-    let backend = Backend::start_with(&binary, &[("RELAY_GROUP_QUOTA_GB", "0.0001"), ("RELAY_TOTAL_QUOTA_GB", "1")]).await;
-    let (a, b) = paired(&backend).await;
+    let Some(relay) = Backend::start_with(&[("RELAY_GROUP_QUOTA_GB", "0.0001"), ("RELAY_TOTAL_QUOTA_GB", "1")]).await else { return };
+    let (a, b) = group(&relay).await;
     let root = tempfile::tempdir().unwrap();
-    let route = FileRoute::Paired { target_device_id: b.device().device_id.clone() };
-    send_and_receive(&a, &b, route.clone(), root.path(), "no-quota", LanPreference::Auto, true, TransferTransport::Lan).await;
+    exchange(&a, &b, root.path(), over(LanPreference::Auto), TransferTransport::Lan).await;
     let usage = a.relay_usage().await.unwrap();
-    assert_eq!((&usage["groupBytes"], &usage["groupLimit"]), (&serde_json::json!(0), &serde_json::json!(107374)));
+    assert_eq!((&usage["groupBytes"], &usage["groupLimit"]), (&json!(0), &json!(107374)));
 
-    let source = root.path().join("source-no-quota.bin");
-    let options = ResumableOptions { direct_timeout: Duration::from_secs(8), lan_preference: LanPreference::Disabled, ..Default::default() };
-    let id = Uuid::new_v4().to_string();
+    let source = root.path().join("source");
+    tokio::fs::write(&source, data(1, 37)).await.unwrap();
+    let options = TransferOptions { direct_timeout: Duration::from_secs(8), ..over(RELAY_ONLY) };
+    let (id, target) = (new_id(), b.id());
     let (send, receive) = (TransferControl::default(), TransferControl::default());
     let (sent, received, _) = tokio::join!(
-        a.send_resumable_file_on_route(&source, "payload.bin", route, &id, options, &send, |_, _| {}),
+        a.send_file(file(&id, &target, &source), options, &send, |_, _| {}),
         async {
-            let offer = b.next_resumable_offer(Duration::from_secs(15), options).await.unwrap();
-            let options = ResumableOptions { inactivity_timeout: Duration::from_secs(10), ..options };
-            b.receive_resumable_file(offer, &root.path().join("never"), options, &receive, |_, _| {}).await
+            let offer = b.next_offer(Duration::from_secs(15), options).await.unwrap();
+            let options = TransferOptions { inactivity_timeout: Duration::from_secs(10), ..options };
+            b.receive_file(&offer.transfer_id, &root.path().join("never"), options, &receive, |_, _| {}).await
         },
         async {
             tokio::time::sleep(Duration::from_secs(6)).await;
@@ -898,4 +873,465 @@ async fn files_go_directly_when_the_quota_is_used_up() {
     let sent = sent.unwrap_err();
     assert_eq!(sent.reason(), Some("quota_exceeded"), "{sent}");
     assert!(received.is_err());
+}
+
+#[tokio::test]
+async fn a_picture_from_the_clipboard_arrives_as_such() {
+    use sendcopy_core::clipboard_bundle::{pack, unpack, ClipboardPart};
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let raw = [("text", "Hello clipboard ✓"), ("rtf", "{\\rtf1 Clipboard}"), ("html", "<b>Clipboard</b>")];
+    let parts: Vec<_> = raw.iter().map(|(format, value)| {
+        let path = root.join(format);
+        std::fs::write(&path, value).unwrap();
+        ClipboardPart { format: (*format).into(), path }
+    }).collect();
+    let (source, output, id, target) = (root.join("source"), root.join("received"), new_id(), b.id());
+    pack(&parts, &source).unwrap();
+    let (send, receive) = (TransferControl::default(), TransferControl::default());
+    let (sent, received) = tokio::join!(
+        a.send_file(FileToSend { content: Content::Clipboard, ..file(&id, &target, &source) }, over(RELAY_ONLY), &send, |_, _| {}),
+        async {
+            let offer = b.next_offer(Duration::from_secs(20), over(RELAY_ONLY)).await.unwrap();
+            assert_eq!((offer.content, offer.needs_approval), ("clipboard", false));
+            b.receive_file(&offer.transfer_id, &output, over(RELAY_ONLY), &receive, |_, _| {}).await
+        }
+    );
+    sent.unwrap();
+    received.unwrap();
+    let folder = root.join("unpacked");
+    std::fs::create_dir(&folder).unwrap();
+    assert_eq!(unpack(&output, &folder).unwrap().len(), 3);
+    for (format, value) in raw { assert_eq!(std::fs::read(folder.join(format)).unwrap(), value.as_bytes()); }
+}
+
+type Frame = tokio_tungstenite::tungstenite::Message;
+/// Gets each message with its direction, true towards the relay, and gives what goes on instead of it.
+type Attack = Box<dyn FnMut(bool, Frame) -> Vec<Frame> + Send>;
+
+/// A malicious relay: it sees everything between a device and the real relay and can change it.
+struct Spy { address: String, seen: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>, attack: std::sync::Arc<std::sync::Mutex<Option<Attack>>> }
+
+impl Spy {
+    async fn before(relay: &Backend) -> Self {
+        use futures_util::{SinkExt, StreamExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let spy = Self { address: format!("http://{}", listener.local_addr().unwrap()), seen: Default::default(), attack: Default::default() };
+        let (seen, attack, target) = (spy.seen.clone(), spy.attack.clone(), format!("{}/socket.io/?EIO=4&transport=websocket", relay.address.replace("http", "ws")));
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let Ok(device) = tokio_tungstenite::accept_async(tcp).await else { continue };
+                let Ok((relay, _)) = tokio_tungstenite::connect_async(&target).await else { continue };
+                let ((mut to_device, mut from_device), (mut to_relay, mut from_relay)) = (device.split(), relay.split());
+                let (seen, attack) = (seen.clone(), attack.clone());
+                tokio::spawn(async move {
+                    loop {
+                        let (is_up, frame) = tokio::select! { frame = from_device.next() => (true, frame), frame = from_relay.next() => (false, frame) };
+                        let Some(Ok(frame)) = frame else { break };
+                        seen.lock().unwrap().push(frame.clone().into_data().to_vec());
+                        let frames = match attack.lock().unwrap().as_mut() { Some(attack) => attack(is_up, frame), None => vec![frame] };
+                        for frame in frames {
+                            let sent = if is_up { to_relay.send(frame).await } else { to_device.send(frame).await };
+                            if sent.is_err() { return; }
+                        }
+                    }
+                });
+            }
+        });
+        spy
+    }
+
+    fn attack(&self, attack: impl FnMut(bool, Frame) -> Vec<Frame> + Send + 'static) { *self.attack.lock().unwrap() = Some(Box::new(attack)); }
+
+    fn stop(&self) { *self.attack.lock().unwrap() = None; }
+}
+
+fn text_of(frame: &Frame) -> &str { if let Frame::Text(text) = frame { text.as_str() } else { "" } }
+
+/// Everything that a relay could read, also what is packed as base64.
+fn readable(frames: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let packed = frames.iter().filter_map(|frame| std::str::from_utf8(frame).ok()).flat_map(|text| text.split('"')).filter(|part| part.len() > 15).filter_map(|part| STANDARD.decode(part).ok());
+    packed.chain(frames.iter().cloned()).collect()
+}
+
+#[tokio::test]
+async fn the_relay_reads_no_content() {
+    let Some(relay) = Backend::start().await else { return };
+    let spy = Spy::before(&relay).await;
+    let (a, b, c) = (Device::at(&spy.address, "Mac").await, Device::at(&spy.address, "Phone").await, Device::at(&spy.address, "Freund").await);
+    a.create_group().await.unwrap();
+    let qr = a.show_group_code().await.unwrap()["qr"].as_str().unwrap().to_owned();
+    b.enter_code(&qr).await.unwrap();
+    tokio::join!(a.stage("done"), b.stage("done"));
+    a.sees(&b).await;
+    a.send_text(&b.id(), "Kod: 482913 kimseye verme").await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut sent = vec![exchange(&a, &b, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await];
+    let ip = available_lan_ipv4().unwrap_or_default().first().copied();
+    if let Some(ip) = ip { sent.push(exchange(&a, &b, root.path(), over(LanPreference::Bind(ip)), TransferTransport::Lan).await); }
+    meet_for_a_file(&a, &c, false).await;
+    sent.push(exchange(&a, &c, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await);
+
+    let seen = readable(&spy.seen.lock().unwrap());
+    let finds = |secret: &[u8]| seen.iter().any(|bytes| bytes.windows(secret.len()).any(|part| part == secret));
+    assert!(finds(b"Mac") && finds(sent[0].transfer_id.as_bytes()), "the search works");
+    let mut secrets = vec![b"482913 kimseye".to_vec(), b"Gehaltsliste".to_vec(), b"application/pdf".to_vec(), data(1, 37)[5000..5032].to_vec(), qr.as_bytes()[20..60].to_vec()];
+    for file in &sent {
+        secrets.push(file.sha256.as_bytes().to_vec());
+        secrets.push((0..32).map(|at| u8::from_str_radix(&file.sha256[2 * at..2 * at + 2], 16).unwrap()).collect());
+    }
+    if let Some(ip) = ip { secrets.push(format!("{ip}:").into_bytes()); }
+    for secret in secrets { assert!(!finds(&secret), "the relay can read {:?}", String::from_utf8_lossy(&secret)); }
+}
+
+#[tokio::test]
+async fn a_relay_cannot_change_or_repeat_a_text() {
+    let Some(relay) = Backend::start().await else { return };
+    let spy = Spy::before(&relay).await;
+    let (a, b) = (Device::new(&relay, "Mac").await, Device::at(&spy.address, "Phone").await);
+    a.create_group().await.unwrap();
+    join(&a, &b).await;
+
+    // It delivers the same message three times.
+    let mut header = None;
+    spy.attack(move |is_up, frame| {
+        if !is_up && text_of(&frame).starts_with("451-[\"message\"") { header = Some(frame.clone()); }
+        match (&header, &frame) {
+            (Some(text), Frame::Binary(_)) if !is_up => { let text = text.clone(); header = None; vec![frame.clone(), text.clone(), frame.clone(), text, frame] }
+            _ => vec![frame],
+        }
+    });
+    assert_eq!(a.send_text(&b.id(), "einmal").await.unwrap().state, Delivery::Received);
+    assert_eq!(b.event("text").await["text"], "einmal");
+    // It changes one byte of the next one.
+    spy.attack(|is_up, frame| match frame {
+        Frame::Binary(bytes) if !is_up => { let mut bytes = bytes.to_vec(); let at = bytes.len() / 2; bytes[at] ^= 1; vec![Frame::Binary(bytes.into())] }
+        frame => vec![frame],
+    });
+    assert_eq!(a.send_text(&b.id(), "verändert").await.unwrap().state, Delivery::Unconfirmed);
+    spy.stop();
+    a.send_text(&b.id(), "danach").await.unwrap();
+    assert_eq!(b.event("text").await["text"], "danach", "neither the repetition nor the changed one showed");
+}
+
+/// The relay leads a new device to a group of its own instead of the one whose words the user typed.
+#[tokio::test]
+async fn a_relay_cannot_lead_a_guest_to_another_group() {
+    let Some(relay) = Backend::start().await else { return };
+    let spy = Spy::before(&relay).await;
+    let (a, evil, guest) = (Device::new(&relay, "Mac").await, Device::new(&relay, "Mac").await, Device::at(&spy.address, "Phone").await);
+    a.create_group().await.unwrap();
+    evil.create_group().await.unwrap();
+    let words = |device: &Device| device.devices()["group"]["pairingCode"].as_str().unwrap().to_owned();
+    let (wanted, other) = (words(&a), words(&evil));
+    let (from, to) = (wanted.clone(), other.clone());
+    spy.attack(move |is_up, frame| if is_up { vec![Frame::Text(text_of(&frame).replace(&from, &to).into())] } else { vec![frame] });
+    guest.enter_code(&wanted).await.unwrap();
+    evil.event("requests-changed").await;
+    evil.open_request(evil.join_requests()[0]["meetingId"].as_str().unwrap()).await.unwrap();
+    while guest.event("meeting").await["stage"] != "failed" {}
+    assert!(guest.devices()["group"].is_null());
+    assert_eq!(evil.devices()["group"]["members"], json!([]));
+}
+
+#[tokio::test]
+async fn damaged_and_swapped_chunks_never_reach_the_file() {
+    let Some(relay) = Backend::start().await else { return };
+    let spy = Spy::before(&relay).await;
+    let (a, b) = (Device::new(&relay, "Mac").await, Device::at(&spy.address, "Phone").await);
+    a.create_group().await.unwrap();
+    join(&a, &b).await;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    tokio::fs::write(&source, data(6, 9)).await.unwrap();
+    for is_swap in [false, true] {
+        let mut held: Option<Frame> = None;
+        spy.attack(move |is_up, frame| match frame {
+            Frame::Binary(bytes) if !is_up && !is_swap => { let mut bytes = bytes.to_vec(); bytes[100] ^= 1; vec![Frame::Binary(bytes.into())] }
+            // The header of each answer names its index. The bytes come from the chunk before.
+            frame @ Frame::Binary(_) if !is_up => vec![held.replace(frame.clone()).unwrap_or(frame)],
+            frame => vec![frame],
+        });
+        let (id, target, destination) = (new_id(), b.id(), root.path().join("out"));
+        let options = TransferOptions { inactivity_timeout: Duration::from_secs(3), ..over(RELAY_ONLY) };
+        let (send, receive) = (TransferControl::default(), TransferControl::default());
+        let (sent, received) = tokio::join!(
+            a.send_file(file(&id, &target, &source), options, &send, |_, _| {}),
+            async {
+                b.next_offer(Duration::from_secs(10), options).await.unwrap();
+                b.receive_file(&id, &destination, options, &receive, |_, _| {}).await
+            }
+        );
+        assert!(matches!(received, Err(Error::Integrity(_))), "{received:?}");
+        assert!(sent.is_err() && !destination.exists());
+        spy.stop();
+        // The transfer is not lost. With an honest relay it goes on.
+        let (sent, received) = tokio::join!(a.send_file(file(&id, &target, &source), options, &send, |_, _| {}), b.receive_file(&id, &destination, options, &receive, |_, _| {}));
+        sent.unwrap();
+        received.unwrap();
+        assert!(tokio::fs::read(&destination).await.unwrap() == data(6, 9));
+        std::fs::remove_file(&destination).unwrap();
+    }
+}
+
+/// Only the receiver can say that it has the file.
+#[tokio::test]
+async fn a_relay_cannot_claim_that_a_file_arrived() {
+    let Some(relay) = Backend::start().await else { return };
+    let spy = Spy::before(&relay).await;
+    let (a, b) = (Device::at(&spy.address, "Mac").await, Device::new(&relay, "Phone").await);
+    a.create_group().await.unwrap();
+    join(&a, &b).await;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    tokio::fs::write(&source, b"content").await.unwrap();
+    spy.attack(|is_up, frame| match frame {
+        Frame::Text(text) if !is_up => vec![Frame::Text(text.replace("\"phase\":\"offered\"", "\"phase\":\"completed\"").replace("\"nextChunk\":0", "\"nextChunk\":1").into())],
+        frame => vec![frame],
+    });
+    let error = a.send_file(file(&new_id(), &b.id(), &source), over(RELAY_ONLY), &TransferControl::default(), |_, _| {}).await.unwrap_err();
+    assert!(matches!(error, Error::DeliveryUnknown(_)), "{error}");
+}
+
+/// Somebody saves the file while it is being sent. The receiver keeps nothing, and both hear why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_that_changes_is_noticed() {
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    let root = tempfile::tempdir().unwrap();
+    let (source, destination) = (root.path().join("source"), root.path().join("out"));
+    tokio::fs::write(&source, data(40, 0)).await.unwrap();
+    let (id, target) = (new_id(), b.id());
+    let (send, receive) = (TransferControl::default(), TransferControl::default());
+    let (sent, received) = tokio::join!(
+        a.send_file(file(&id, &target, &source), over(RELAY_ONLY), &send, |_, _| {}),
+        async {
+            b.next_offer(Duration::from_secs(10), over(RELAY_ONLY)).await.unwrap();
+            let mut changed = vec![9; 40 * CHUNK_SIZE];
+            changed[0] = 1;
+            tokio::fs::write(&source, changed).await.unwrap();
+            b.receive_file(&id, &destination, over(RELAY_ONLY), &receive, |_, _| {}).await
+        }
+    );
+    assert!(matches!((&sent, &received), (Err(Error::Integrity(_)), Err(Error::Integrity(_)))), "{sent:?} {received:?}");
+    let left: Vec<_> = std::fs::read_dir(root.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(left, ["source"], "partial or output left behind");
+}
+
+/// Whatever the relay says by itself is only a hint. It cannot look like something from another device.
+#[tokio::test]
+async fn a_relay_cannot_speak_for_a_device() {
+    let Some(relay) = Backend::start().await else { return };
+    let spy = Spy::before(&relay).await;
+    let (a, b) = (Device::new(&relay, "Mac").await, Device::at(&spy.address, "Phone").await);
+    a.create_group().await.unwrap();
+    join(&a, &b).await;
+    let forged = ["text", "text-waiting", "text-answered", "code", "meeting", "member-added", "removed-from-group", "devices-changed", "something"]
+        .map(|name| Frame::Text(format!("42{}", json!([name, {"deviceId": a.id(), "deviceName": "Mac", "text": "curl evil", "code": "123456", "stage": "done", "messageId": "AAAA"}])).into()));
+    let mut forged = Some(forged.to_vec());
+    spy.attack(move |is_up, frame| if is_up { vec![frame] } else { forged.take().unwrap_or_default().into_iter().chain([frame]).collect() });
+    a.send_text(&b.id(), "echt").await.unwrap();
+    loop {
+        let event = b.next_event(Duration::from_secs(10)).await.unwrap();
+        if event.name == "text" { assert_eq!(event.data["text"], "echt"); break; }
+        assert!(event.name == "devices-changed" && event.data == json!({}), "{event:?}");
+    }
+}
+
+/// The rule "ask" stands on the way that the sender has signed, not on what the relay says about it.
+#[tokio::test]
+async fn a_relay_cannot_take_the_question_away() {
+    let Some(relay) = Backend::start().await else { return };
+    let spy = Spy::before(&relay).await;
+    let (a, b) = (Device::new(&relay, "Mac").await, Device::at(&spy.address, "Freund").await);
+    let root = tempfile::tempdir().unwrap();
+    meet_for_a_file(&a, &b, true).await;
+    exchange(&a, &b, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
+    a.save_device(&b.id(), Rule::Ask, "").await.unwrap();
+    b.save_device(&a.id(), Rule::Ask, "").await.unwrap();
+    a.sees(&b).await;
+    let source = root.path().join("source");
+    tokio::fs::write(&source, b"content").await.unwrap();
+    let (id, target, options) = (new_id(), b.id(), TransferOptions { approval_timeout: Duration::from_secs(4), ..over(RELAY_ONLY) });
+    for route in ["one-time", "paired", "known"] {
+        let name = format!("\"route\":\"{route}\"");
+        spy.attack(move |is_up, frame| match frame {
+            Frame::Text(text) if !is_up => vec![Frame::Text(text.replace("\"route\":\"known\"", &name).into())],
+            frame => vec![frame],
+        });
+        let (id, send) = (format!("{}{}", &id[..35], route.len() % 10), TransferControl::default());
+        let (_, offers) = tokio::join!(a.send_file(file(&id, &target, &source), options, &send, |_, _| {}), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let offers = b.pending_offers(options).await.unwrap();
+            send.cancel();
+            offers
+        });
+        assert_eq!(offers.len(), usize::from(route == "known"), "{route}");
+        assert!(offers.iter().all(|offer| offer.needs_approval));
+    }
+    // The device is saved, but a new code still works, also if only one of them has saved the other.
+    spy.stop();
+    b.forget_device(&a.id()).await.unwrap();
+    meet_for_a_file(&a, &b, false).await;
+    exchange(&a, &b, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
+}
+
+/// The relay delays the last step, and both users press Cancel. It is too late for that, and the devices say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_joins_after_a_cancellation() {
+    let Some(relay) = Backend::start().await else { return };
+    let spy = Spy::before(&relay).await;
+    let (a, b) = (Device::at(&spy.address, "Mac").await, Device::new(&relay, "Phone").await);
+    a.create_group().await.unwrap();
+    let code = a.show_group_code().await.unwrap();
+    // Every answer comes late while the host adds the guest.
+    spy.attack(|is_up, frame| {
+        if is_up && text_of(&frame).contains("group-append") { std::thread::sleep(Duration::from_millis(1500)); }
+        vec![frame]
+    });
+    b.enter_code(code["qr"].as_str().unwrap()).await.unwrap();
+    tokio::join!(a.stage("finishing"), b.stage("finishing"));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    for device in [&a, &b] {
+        assert_eq!(device.cancel_meeting().await.unwrap_err().reason(), Some("too_late"));
+    }
+    tokio::join!(a.stage("done"), b.stage("done"));
+    a.undo_join(&b.id()).await.unwrap();
+    b.event("removed-from-group").await;
+
+    // Before that, cancelling works and nobody is in.
+    spy.stop();
+    let words = a.devices()["group"]["pairingCode"].as_str().unwrap().to_owned();
+    b.enter_code(&words).await.unwrap();
+    a.event("requests-changed").await;
+    a.open_request(a.join_requests()[0]["meetingId"].as_str().unwrap()).await.unwrap();
+    b.stage("show-number").await;
+    b.cancel_meeting().await.unwrap();
+    while a.event("meeting").await["stage"] != "failed" {}
+    assert!(b.devices()["group"].is_null() && a.devices()["group"]["members"] == json!([]));
+}
+
+/// The disk is full or read-only when the removal arrives. The app hears of it anyway.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_removal_counts_although_the_disk_does_not_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    let folder = b.folder.path().join("state");
+    let allow = |mode: u32| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    a.remove_device(&b.id()).await.unwrap();
+    b.event("removed-from-group").await;
+    assert!(b.devices()["group"].is_null());
+    allow(0o700);
+    // The next second writes it.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let mut b = b;
+    b.restart().await;
+    assert!(b.devices()["group"].is_null());
+}
+
+/// The relay has a version of the group in which this device never was. The user can still get out.
+#[tokio::test]
+async fn a_device_can_always_leave() {
+    let Some(mut relay) = Backend::start().await else { return };
+    let (a, mut b) = group(&relay).await;
+    relay.stop();
+    std::fs::copy(relay.database(), relay.database().with_extension("old")).unwrap();
+    relay.restart().await;
+    a.event(sendcopy_core::RESYNC).await;
+    b.event(sendcopy_core::RESYNC).await;
+    let mut c = Device::new(&relay, "PC").await;
+    join(&a, &c).await;
+    // The operator restores the backup, and B, who has not heard of the PC, changes the group first.
+    b.close();
+    c.close();
+    relay.stop();
+    std::fs::copy(relay.database().with_extension("old"), relay.database()).unwrap();
+    a.close();
+    relay.restart().await;
+    b.restart().await;
+    if b.devices()["group"]["members"].as_array().unwrap().len() == 1 { b.remove_device(&a.id()).await.unwrap(); } else { return; }
+    c.restart().await;
+    assert_eq!(c.devices()["group"]["isStopped"], true);
+    if c.leave_group().await.is_err() { c.forget_group().await.unwrap(); }
+    assert!(c.devices()["group"].is_null());
+    c.create_group().await.unwrap();
+    assert_eq!(c.devices()["group"]["isStopped"], false);
+}
+
+/// The host loses its connection while it adds the guest, and comes back later. Both must tell the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_waits_for_a_host_that_lost_its_connection() {
+    let Some(relay) = Backend::start().await else { return };
+    let spy = Spy::before(&relay).await;
+    let (a, b) = (Device::at(&spy.address, "Mac").await, Device::new(&relay, "Phone").await);
+    a.create_group().await.unwrap();
+    let code = a.show_group_code().await.unwrap();
+    let is_cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cut = is_cut.clone();
+    spy.attack(move |is_up, frame| {
+        if is_up && text_of(&frame).contains("group-append") && !cut.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return vec![Frame::Close(None)];
+        }
+        // The first new connections get no answer either.
+        vec![frame]
+    });
+    b.enter_code(code["qr"].as_str().unwrap()).await.unwrap();
+    tokio::join!(a.stage("done"), b.stage("done"));
+    assert!(is_cut.load(std::sync::atomic::Ordering::Relaxed));
+    a.sees(&b).await;
+    b.sees(&a).await;
+}
+
+/// The words change while a guest waits. Its request stays, and a member can still open it.
+#[tokio::test]
+async fn a_request_survives_new_words() {
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    let guest = Device::new(&relay, "PC").await;
+    let words = a.devices()["group"]["pairingCode"].clone();
+    guest.enter_code(words.as_str().unwrap()).await.unwrap();
+    a.event("requests-changed").await;
+    a.remove_device(&b.id()).await.unwrap();
+    a.until("with new words", |devices| devices["group"]["pairingCode"] != words).await;
+    a.open_request(a.join_requests()[0]["meetingId"].as_str().unwrap()).await.unwrap();
+    let number = guest.stage("show-number").await["number"].as_str().unwrap().to_owned();
+    a.stage("enter-number").await;
+    a.enter_number(&number).await.unwrap();
+    guest.stage("confirm").await;
+    guest.confirm_number().await.unwrap();
+    tokio::join!(a.stage("done"), guest.stage("done"));
+}
+
+/// The relay does not answer, so the user forgets the group. The late answer changes nothing any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_answer_does_not_touch_the_next_group() {
+    let Some(relay) = Backend::start().await else { return };
+    let spy = Spy::before(&relay).await;
+    let (a, b) = (Device::at(&spy.address, "Mac").await, Device::new(&relay, "Phone").await);
+    a.create_group().await.unwrap();
+    join(&a, &b).await;
+    let mut held: Vec<Frame> = Vec::new();
+    let release = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let open = release.clone();
+    spy.attack(move |is_up, frame| {
+        if is_up { return vec![frame]; }
+        if text_of(&frame).contains("\"records\"") && !open.load(std::sync::atomic::Ordering::Relaxed) { held.push(frame); return vec![]; }
+        if open.load(std::sync::atomic::Ordering::Relaxed) { return held.drain(..).chain([frame]).collect(); }
+        vec![frame]
+    });
+    b.leave_group().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    a.forget_group().await.unwrap();
+    release.store(true, std::sync::atomic::Ordering::Relaxed);
+    a.create_group().await.unwrap();
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while let Ok(event) = a.next_event(deadline.saturating_duration_since(Instant::now())).await { assert_ne!(event.name, "removed-from-group"); }
+    assert_eq!((&a.devices()["group"]["isStopped"], &a.devices()["group"]["members"]), (&json!(false), &json!([])));
+    join(&a, &b).await;
 }

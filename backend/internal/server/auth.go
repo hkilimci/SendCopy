@@ -2,20 +2,46 @@ package server
 
 import (
 	"log"
+	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/zishang520/socket.io/v2/socket"
 
-	authcrypto "sendcopy-backend/internal/crypto"
+	"sendcopy-backend/internal/config"
+	"sendcopy-backend/internal/e2e"
 )
+
+// originsFromEnv reads the addresses under which devices know this relay. The
+// signature of a sign-in names the address, so another relay cannot use it
+// here. Without the setting only programs on the same computer can sign in.
+func originsFromEnv() []string {
+	var origins []string
+	for _, address := range strings.Split(os.Getenv("RELAY_ORIGINS"), ",") {
+		address = strings.TrimRight(strings.ToLower(strings.TrimSpace(address)), "/")
+		if address == "" {
+			continue
+		}
+		if _, host, hasScheme := strings.Cut(address, "://"); hasScheme {
+			address = host
+		}
+		origins = append(origins, "wss://"+strings.TrimSuffix(address, ":443"))
+	}
+	if len(origins) == 0 {
+		log.Printf("[%s] RELAY_ORIGINS is not set, so only devices on this computer can sign in", isoNow())
+		return []string{"loopback"}
+	}
+	return origins
+}
 
 func (s *Server) registerAuthHandlers(sock *socket.Socket, sid string) {
 	// Clients may re-read the same pending challenge if its push event was
 	// lost. Never generate a new challenge or extend expiry on this request.
 	s.onEvent(sock, "get-auth-challenge", func(args []any) {
 		_, ack := splitArgs(args)
-		if !s.rate.CheckSocketRateLimit(sid, "authChallenge").Allowed {
-			ackError(ack, "Too many authentication attempts. Please wait.")
+		if rc := s.rate.CheckSocketRateLimit(sid, "authChallenge"); !rc.Allowed {
+			ackRateLimited(ack, rc)
 			return
 		}
 		pending, ok := s.pendingAuth[sid]
@@ -25,113 +51,101 @@ func (s *Server) registerAuthHandlers(sock *socket.Socket, sid string) {
 		}
 		ackResponse(ack, map[string]any{"success": true, "challenge": pending.Challenge})
 	})
+
 	s.onEvent(sock, "auth-response", func(args []any) {
 		payload, ack := splitArgs(args)
-		rateCheck := s.rate.CheckSocketRateLimit(sid, "authResponse")
-		if !rateCheck.Allowed {
-			log.Printf("[%s] Rate limit exceeded for auth-response from %s", isoNow(), sid)
-			ackRateLimited(ack, rateCheck)
+		if rc := s.rate.CheckSocketRateLimit(sid, "authResponse"); !rc.Allowed {
+			ackRateLimited(ack, rc)
 			return
 		}
-
 		pending, ok := s.pendingAuth[sid]
-		if !ok {
-			log.Printf("[%s] No pending auth for %s", isoNow(), sid)
+		if !ok || time.Now().After(pending.ExpiresAt) {
 			ackError(ack, "No pending authentication")
 			return
 		}
-
-		if time.Now().After(pending.ExpiresAt) {
-			log.Printf("[%s] Auth challenge expired for %s", isoNow(), sid)
+		origin, _ := getString(payload, "origin")
+		if !slices.Contains(s.origins, origin) {
+			ackFail(ack, "wrong_origin", "This relay does not know its address "+origin+". Its operator has to add it to RELAY_ORIGINS.")
+			return
+		}
+		card, session, valid := readAnnouncement(payload)
+		signature, _ := getBytes(payload, "signature", 64)
+		if !valid || card.Key.VerifyLogin(origin, pending.Challenge, signature) != nil {
+			log.Printf("[%s] Sign-in FAILED for %s", isoNow(), sid)
 			delete(s.pendingAuth, sid)
-			ackError(ack, "Challenge expired")
+			ackError(ack, "The signature of the device is wrong")
+			// Nobody may keep a connection without a sign-in.
+			time.AfterFunc(time.Second, func() { sock.Disconnect(true) })
 			return
 		}
-
-		deviceID, _ := getString(payload, "deviceId")
-		if len(deviceID) == 0 || len(deviceID) > 128 {
-			log.Printf("[%s] Invalid device ID from %s", isoNow(), sid)
-			ackError(ack, "Invalid device ID")
+		if err := s.store.SaveCard(card); err != nil {
+			ackStorage(ack, err)
 			return
 		}
-
-		publicKey, ok := getString(payload, "publicKey")
-		if !ok || publicKey == "" || !authcrypto.IsCorrectPublicKeyLength(publicKey) {
-			log.Printf("[%s] Invalid public key from %s", isoNow(), sid)
-			ackError(ack, "Invalid public key")
-			return
-		}
-
-		signature, _ := getString(payload, "signature")
-		if !authcrypto.VerifySignature(pending.Challenge, signature, publicKey) {
-			log.Printf("[%s] Signature verification FAILED for device %s", isoNow(), deviceID)
-			delete(s.pendingAuth, sid)
-			ackError(ack, "Signature verification failed")
-			return
-		}
-
-		canonicalPublicKey := normalizePublicKey(publicKey)
-
-		identityBound, err := s.store.BindDeviceIdentity(deviceID, canonicalPublicKey)
-		if err != nil {
-			log.Printf("[%s] Device identity binding error for %s: %v", isoNow(), deviceID, err)
-			identityBound = false
-		}
-		if !identityBound {
-			log.Printf("[%s] Device identity mismatch for %s from %s", isoNow(), deviceID, sid)
-			delete(s.pendingAuth, sid)
-			ackError(ack, "Device identity mismatch")
-			return
-		}
-
-		fingerprint := authcrypto.CreateDeviceFingerprint(deviceID, canonicalPublicKey)
-
-		deviceName, platform := "", ""
-		if deviceInfo, ok := getMap(payload, "deviceInfo"); ok {
-			if v, ok := getString(deviceInfo, "deviceName"); ok {
-				deviceName = v
-			}
-			if v, ok := getString(deviceInfo, "platform"); ok {
-				platform = v
+		deviceID := card.Key.DeviceID()
+		log.Printf("[%s] Device %s signed in", isoNow(), deviceID)
+		// A device has one connection. The old one is dead or an old program.
+		if old := s.online[deviceID]; old != nil {
+			s.signOutLocked(old.SID)
+			if socket := s.socketByID(old.SID); socket != nil {
+				go socket.Disconnect(true)
 			}
 		}
-		// Other devices save these texts, so a device with invalid ones has no name.
-		named := validDeviceInfo(deviceName, platform)
-		if !named {
-			deviceName, platform = "", ""
-		}
-
-		log.Printf("[%s] Device %s authenticated successfully", isoNow(), deviceID)
-		log.Printf("[%s]    Fingerprint: %s", isoNow(), fingerprint)
-		displayName := deviceName
-		if displayName == "" {
-			displayName = "Unknown"
-		}
-		log.Printf("[%s]    Device Name: %s", isoNow(), displayName)
-
-		s.authenticatedSockets[sid] = &authenticatedDevice{
-			DeviceID:    deviceID,
-			PublicKey:   canonicalPublicKey,
-			Fingerprint: fingerprint,
-			DeviceName:  deviceName,
-			Platform:    platform,
-		}
-		// The user may have renamed the device while it was offline.
-		if named {
-			if _, err := s.store.RenameDevice(deviceID, deviceName, platform); err != nil {
-				log.Printf("[%s] Failed to update the name of %s: %v", isoNow(), deviceID, err)
-			}
-		}
-		s.rate.RegisterSocketIdentity(sid, deviceID)
-		s.evictDeviceSocketsLocked(deviceID, sid, nil, "Device authenticated on another connection")
 		delete(s.pendingAuth, sid)
 		delete(s.pendingAuthIP, sid)
-
-		ackResponse(ack, map[string]any{"success": true, "fingerprint": fingerprint})
-		sock.Emit("auth-success", map[string]any{
-			"fingerprint": fingerprint,
-			"message":     "Device authenticated successfully",
-		})
-		s.knownDevicesChangedLocked(deviceID)
+		device := &authenticatedDevice{SID: sid, IP: clientIPFromSocket(sock), DeviceID: deviceID, Key: card.Key, Card: card, Session: session}
+		if meter, ok := s.meters.Load(sock.Handshake().Address); ok {
+			device.meter = meter.(*connMeter)
+		}
+		s.authenticatedSockets[sid], s.online[deviceID] = device, device
+		s.rate.RegisterSocketIdentity(sid, deviceID)
+		ackResponse(ack, map[string]any{"success": true, "deviceId": deviceID})
+		s.announced(deviceID)
 	})
+
+	// A device has a new name or a new session key.
+	s.handle(sock, sid, "announce", "announce", func(p map[string]any, ack socket.Ack, d *authenticatedDevice) {
+		card, session, valid := readAnnouncement(p)
+		if !valid || card.Key != d.Key {
+			ackFail(ack, "invalid", "Invalid announcement")
+			return
+		}
+		if card.Version >= d.Card.Version {
+			if err := s.store.SaveCard(card); err != nil {
+				ackStorage(ack, err)
+				return
+			}
+			d.Card = card
+		}
+		if session.Counter > d.Session.Counter {
+			d.Session = session
+		}
+		ackSuccess(ack)
+		s.announced(d.DeviceID)
+	})
+}
+
+// readAnnouncement reads the card and the session of one device.
+func readAnnouncement(p map[string]any) (*e2e.Card, *e2e.Announcement, bool) {
+	cardBytes, hasCard := getBytes(p, "card", config.MaxCardLength)
+	sessionBytes, hasSession := getBytes(p, "session", config.MaxCardLength)
+	if !hasCard || !hasSession {
+		return nil, nil, false
+	}
+	card, cardErr := e2e.OpenCard(cardBytes)
+	session, sessionErr := e2e.OpenAnnouncement(sessionBytes)
+	return card, session, cardErr == nil && sessionErr == nil && card.Key == session.Key
+}
+
+// announced tells the others about the new key of a device. Offers that wait
+// for it have to be sealed again.
+func (s *Server) announced(deviceID string) {
+	s.peersChanged(deviceID)
+	offers, err := s.store.PendingResumableOffers(deviceID)
+	if err != nil {
+		log.Printf("[%s] Failed to read offers: %v", isoNow(), err)
+	}
+	for i := range offers {
+		s.v2Changed(&offers[i])
+	}
 }

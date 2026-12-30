@@ -3,7 +3,7 @@
 #include <string.h>
 
 int main(void) {
-    assert(sc_abi_version() == 3);
+    assert(sc_abi_version() == 4);
     uint8_t seed[32] = {0};
     assert(sc_seed_generate(seed, sizeof(seed)) == 1);
     assert(sc_seed_generate(seed, 31) == 0);
@@ -12,7 +12,7 @@ int main(void) {
     char *r = sc_engine_progress(engine);
     assert(r != NULL && strstr(r, "\"ok\":true") != NULL);
     sc_string_free(r);
-    const char req[] = "{\"op\":\"known_devices\"}";
+    const char req[] = "{\"op\":\"devices\"}";
     r = sc_engine_call(engine, (const uint8_t *)req, strlen(req));
     assert(r != NULL && strstr(r, "\"ok\":false") != NULL);
     sc_string_free(r);

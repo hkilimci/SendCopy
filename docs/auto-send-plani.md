@@ -99,7 +99,7 @@ Kapalı metin ikili veri olarak gider, çünkü Base64 en uzun metni (400.000 ba
 
 ### Saklama
 
-Kalıcı güven verisi: tohum, üye defteri, tanınan kartlar ve kuralları. Hepsi tek bir pakettir ve uygulamanın gizli deposunda veya oradaki anahtarla şifreli dosyada durur. Uygulama core'a "kaydedildi" der; core yeni üye kaydını ancak bundan sonra kullanır. Paket eksik veya bozuksa cihaz yeni kimlikle başlar ve gruba yeniden katılır.
+Kalıcı güven verisi: tohum, üye defteri, tanınan kartlar ve kuralları. Core bunu, uygulamanın gösterdiği klasöre kendisi yazar ve şifreler. Uygulama, bugünkü gibi yalnız sistemin gizli deposunda 32 baytlık bir anahtar tutar. Açık her aktarımın dosya anahtarı da bu klasörde şifreli durur ve aktarım bitince silinir. Gruba ekleme ancak diske yazılınca, çıkarma hemen geçerli olur.
 
 ### Kabul edilen sınırlar
 
@@ -148,6 +148,15 @@ Kart, oturum anahtarı, tanışma, üye defteri, kapatma ve açma, saklama. Ağ 
 Tanışma mesajları, üye defteri ve oturum anahtarları; kapalı metin; dosyalar, relay ve LAN üzerinden; tek seferlik kodlar; tanınan cihazlar. Boş veritabanı, eski geçiş kodlarının silinmesi.
 
 **Bitti sayılır:** gerçek relay ile üç core gruba katılıyor, metin ve dosya gönderiyor, bir üye çıkarılıyor. Kesinti, uygulamayı kapatıp devam ve yol değiştirme çalışıyor. Bozulan, yer değiştiren veya eksik parça ve aktarım sırasında değişen kaynak dosya reddediliyor. "Kötü relay" testi Adım 2'deki saldırıları ağ üzerinden deniyor ve başaramıyor. Relay'in gördüğü bütün mesajları tarayan test bilinen içeriği bulamıyor. 1 GB'lık dosyada hız bugünkü sürümle karşılaştırıldı.
+
+**Sonuç (2026-12-31):** ölçütlerin hepsi karşılandı; testler `rust-core/tests/go_backend.rs` içinde, kötü relay oradaki `Spy`. 1 GiB'lık dosya aynı Mac'te iki program arasında relay ile 7,3 yerine 9,1 saniye, doğrudan 6,1 yerine 7,0 saniye sürüyor. Relay'in artık bir ayarı daha var: `RELAY_ORIGINS`, cihazların onu tanıdığı adres. Yeni relay açılırken eski veritabanındaki gruplar ve cihazlar silinir, aylık trafik ve istatistik kalır.
+
+İki bağımsız ajan relay'i ve core'un ağ kısmını inceledi: 3 kritik, 6 yüksek, 17 daha düşük bulgu. Hepsi giderildi, önemli olanların testi var. Aynı ajanlar düzeltmeleri de kontrol etti; bu ikinci turda çıkan yan etkiler de giderildi. En ağırları:
+
+- Relay kendi uydurduğu bir olayı ("metin geldi") doğrudan uygulamaya geçirebiliyordu. Artık relay'den gelen hiçbir olay uygulamaya geçmiyor.
+- Relay bir aktarımın yolunu başka gösterip "sor" kuralını atlatabiliyordu. Artık yalnız gönderenin imzaladığı yol geçerli.
+- Bir yabancı, başkasının cihazını kendi grubuna yazarak veya izin listesine koyarak onu meşgul edebiliyor ve kilitleyebiliyordu. Artık relay bir cihazı yalnız kendisinin sorduğu grupla ilişkilendiriyor.
+- Son adımda iptal eden cihaz yine de gruba girebiliyordu. O adımdan sonra iptal yerine geri alma var.
 
 ### Adım 4: Mac ve Android
 

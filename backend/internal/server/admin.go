@@ -98,7 +98,10 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	connected := len(s.authenticatedSockets)
+	connected := len(s.online)
+	for i := range stats.Devices {
+		stats.Devices[i].Online = s.online[stats.Devices[i].ID] != nil
+	}
 	s.mu.Unlock()
 	traffic := map[string]any{"bytes": usage.Total, "resetsAt": end.UnixMilli()}
 	if s.quota.total > 0 {

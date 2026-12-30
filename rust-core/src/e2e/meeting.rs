@@ -238,6 +238,8 @@ impl QrHost {
         QR_PREFIX.to_owned() + &URL_SAFE_NO_PAD.encode(encode("qr", &[self.purpose.name(), self.code.as_bytes(), &*self.secret, self.key.bytes()]))
     }
 
+    pub fn is_over(&self, now: Instant) -> bool { now >= self.deadline }
+
     /// Takes Q1 and gives Q2. After a guest with the right secret nobody else can use the code. A wrong Q1 changes
     /// nothing, because the relay could otherwise end every meeting.
     pub fn answer(&mut self, me: Me<'_>, asked: &[u8], now: Instant) -> Result<(HostAccepts, Vec<u8>)> {
@@ -288,6 +290,9 @@ impl QrGuest {
     pub fn purpose(&self) -> Purpose { self.purpose }
 
     pub fn id(&self) -> MeetingId { self.id }
+
+    /// The device that showed the code.
+    pub fn host(&self) -> &DeviceKey { &self.host }
 
     /// Takes Q2 and gives Q3.
     pub fn finish(self, me: Me<'_>, answer: &[u8], now: Instant) -> Result<(Met, Vec<u8>)> {

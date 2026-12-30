@@ -14,10 +14,18 @@ use zeroize::Zeroizing;
 const NONCE: usize = 24;
 /// What a chunk is longer than its part of the file.
 pub const CHUNK_OVERHEAD: usize = NONCE + 16;
-const MOST_ADDRESSES: usize = 8;
+pub const MOST_ADDRESSES: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Content { File, Clipboard }
+
+impl Content {
+    pub fn name(self) -> &'static str { match self { Self::File => "file", Self::Clipboard => "clipboard" } }
+
+    pub fn parse(name: &str) -> Result<Self> {
+        match name { "file" => Ok(Self::File), "clipboard" => Ok(Self::Clipboard), _ => Err(Error::Invalid("unknown content".into())) }
+    }
+}
 
 /// Everything about a file that the relay does not know, with the key of its chunks. Both devices keep it in their
 /// encrypted list of transfers until the transfer is over.
@@ -44,7 +52,12 @@ pub struct LanOffer { pub lease: [u8; 16], pub addresses: Vec<SocketAddrV4> }
 
 impl Offer {
     pub fn new(name: &str, media_type: &str, content: Content, size: u64, sha256: Hash) -> Result<Self> {
-        Self { transfer: Uuid::new_v4().to_string(), name: name.into(), media_type: media_type.into(), content, size, sha256, key: Zeroizing::new(random()) }.check()
+        Self::with_id(&Uuid::new_v4().to_string(), name, media_type, content, size, sha256)
+    }
+
+    /// The app chooses the ID, so that it can continue the transfer after an interruption.
+    pub fn with_id(id: &str, name: &str, media_type: &str, content: Content, size: u64, sha256: Hash) -> Result<Self> {
+        Self { transfer: id.into(), name: name.into(), media_type: media_type.into(), content, size, sha256, key: Zeroizing::new(random()) }.check()
     }
 
     fn check(self) -> Result<Self> {
@@ -59,7 +72,7 @@ impl Offer {
     pub fn body(&self) -> Vec<u8> {
         encode("offer", &[
             self.transfer.as_bytes(), self.name.as_bytes(), self.media_type.as_bytes(),
-            match self.content { Content::File => b"file", Content::Clipboard => b"clipboard" },
+            self.content.name().as_bytes(),
             &self.size.to_be_bytes(), &self.sha256, &*self.key,
         ])
     }
@@ -68,7 +81,7 @@ impl Offer {
         let [transfer, name, media_type, content, size, sha256, key] = decode("offer", body)?;
         Self {
             transfer: text(transfer)?.into(), name: text(name)?.into(), media_type: text(media_type)?.into(),
-            content: match content { b"file" => Content::File, b"clipboard" => Content::Clipboard, _ => return Err(broken("unknown content")) },
+            content: Content::parse(text(content)?)?,
             size: number(size)?, sha256: array(sha256)?, key: Zeroizing::new(array(key)?),
         }.check()
     }
@@ -154,16 +167,16 @@ impl Chunks<'_> {
     }
 }
 
-fn cipher(key: &[u8; 32]) -> XChaCha20Poly1305 { XChaCha20Poly1305::new(&Key::from(*key)) }
+pub(crate) fn cipher(key: &[u8; 32]) -> XChaCha20Poly1305 { XChaCha20Poly1305::new(&Key::from(*key)) }
 
 /// The nonce is random each time, because the same place can hold other bytes after the file changed.
-fn lock(cipher: &XChaCha20Poly1305, content: &[u8], about: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn lock(cipher: &XChaCha20Poly1305, content: &[u8], about: &[u8]) -> Result<Vec<u8>> {
     let nonce: [u8; NONCE] = random();
     let sealed = cipher.encrypt(&XNonce::from(nonce), Payload { msg: content, aad: about }).map_err(|_| broken("cannot encrypt"))?;
     Ok([&nonce[..], &sealed].concat())
 }
 
-fn unlock(cipher: &XChaCha20Poly1305, bytes: &[u8], about: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn unlock(cipher: &XChaCha20Poly1305, bytes: &[u8], about: &[u8]) -> Result<Vec<u8>> {
     let (nonce, sealed) = bytes.split_first_chunk::<NONCE>().ok_or_else(|| broken("too short"))?;
     cipher.decrypt(&XNonce::from(*nonce), Payload { msg: sealed, aad: about }).map_err(|_| broken("cannot decrypt"))
 }

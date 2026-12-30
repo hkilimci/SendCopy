@@ -49,6 +49,8 @@ id sendcopy >/dev/null 2>&1 || useradd --system --home-dir /var/lib/sendcopy --s
 install -d -m 755 /opt/sendcopy
 install -d -m 700 /etc/sendcopy
 [[ -e /etc/sendcopy/relay.env ]] || install -m 600 "$HERE/relay.env.example" /etc/sendcopy/relay.env
+sed -i '/^RELAY_ORIGINS=/d' /etc/sendcopy/relay.env
+echo "RELAY_ORIGINS=$ADDRESS" >> /etc/sendcopy/relay.env
 install -m 644 "$HERE/sendcopy.service" /etc/systemd/system/sendcopy.service
 systemctl daemon-reload
 systemctl enable sendcopy

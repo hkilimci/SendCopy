@@ -157,8 +157,11 @@ impl SessionKeys {
 
     /// `counter` is larger than every counter before, also of earlier starts, so the app has stored it already.
     pub fn announce(&self, secret: &DeviceSecret, counter: u64) -> Announcement {
+        Self::announce_as(secret, self.0.last().expect("there is always a key").public, counter)
+    }
+
+    pub(super) fn announce_as(secret: &DeviceSecret, session: [u8; 32], counter: u64) -> Announcement {
         let key = secret.public();
-        let session = self.0.last().expect("there is always a key").public;
         let bytes = secret.sign_object(&encode("session", &[key.bytes(), &session, &counter.to_be_bytes()]));
         Announcement { key, session, counter, bytes }
     }

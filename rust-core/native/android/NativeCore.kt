@@ -26,7 +26,7 @@ class NativeCore : AutoCloseable {
     }
 
     private val handle = java.util.concurrent.atomic.AtomicLong(
-        if (nativeVersion() == 3) nativeCreate() else 0L
+        if (nativeVersion() == 4) nativeCreate() else 0L
     )
     init { check(handle.get() != 0L) { "Cannot create SendCopy engine" } }
     private fun currentHandle(): Long = handle.get().also { check(it != 0L) { "Engine closed" } }

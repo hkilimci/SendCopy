@@ -36,11 +36,10 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 func (s *Server) buildHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.withHTTPRateLimit("health", "Too many health check requests.", s.handleHealth))
-	mux.HandleFunc("GET /group/{code}", s.withHTTPRateLimit("groupInfo", "Too many group info requests. Please wait.", s.handleGroupInfo))
 	mux.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
 	mux.HandleFunc("GET /api/admin/transfers", s.requireAdmin(s.handleAdminTransfers))
 
-	ioHandler := gateWebSocketReads(s.io.ServeHandler(nil))
+	ioHandler := s.gateWebSocketReads(s.io.ServeHandler(nil))
 	mux.Handle("/socket.io/", ioHandler)
 	mux.Handle("/socket.io", ioHandler)
 	return s.corsMiddleware(mux)
@@ -74,19 +73,4 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":    "ok",
 		"timestamp": isoNow(),
 	})
-}
-
-func (s *Server) handleGroupInfo(w http.ResponseWriter, r *http.Request) {
-	code := r.PathValue("code")
-	group, err := s.store.GetGroup(code)
-	if err != nil {
-		log.Printf("[%s] group lookup failed: %v", isoNow(), err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Internal server error"})
-		return
-	}
-	if group == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Group not found"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"valid": true})
 }

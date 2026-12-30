@@ -1,13 +1,11 @@
 package server
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
 	"log"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/zishang520/socket.io/v2/socket"
@@ -29,12 +27,9 @@ type v2Chunk struct {
 	staged time.Time
 }
 
-// v2LANOffer holds ephemeral LAN credentials. They are never persisted: after
-// a relay restart the transfer continues over the relay.
-type v2LANOffer struct {
-	addresses    []any
-	token, lease string
-}
+// v2LANOffer is a direct offer that only the receiver can read. It is never
+// persisted: after a relay restart the transfer continues over the relay.
+type v2LANOffer struct{ sealed, lease string }
 
 // v2Waiter is a parked request, answered when the transfer changes.
 type v2Waiter struct {
@@ -71,14 +66,20 @@ func newV2Boot() string {
 
 func v2Count(size int64) int64 { return (size + config.ChunkSize - 1) / config.ChunkSize }
 
+// v2Length is the length of an encrypted chunk, or 0 behind the end.
 func v2Length(size, index int64) int64 {
 	if index < 0 || index >= v2Count(size) {
 		return 0
 	}
 	if index == v2Count(size)-1 {
-		return size - index*config.ChunkSize
+		return size - index*config.ChunkSize + config.ChunkOverhead
 	}
-	return config.ChunkSize
+	return config.ChunkSize + config.ChunkOverhead
+}
+
+// v2Rest is how much the relay has to carry for the rest of a file.
+func v2Rest(t *store.ResumableTransfer) int64 {
+	return t.Size - t.Confirmed() + (v2Count(t.Size)-t.NextChunk)*config.ChunkOverhead
 }
 
 func (s *Server) v2LiveFor(id string) *v2Live {
@@ -111,59 +112,43 @@ func (s *Server) v2Release(id string) {
 	delete(s.v2Live, id)
 }
 
-type v2Membership struct{ group, sender, receiver int64 }
-
-// v2Group resolves stable, authenticated paired identities, not socket IDs.
-// A disconnect preserves membership, whereas removal or leaving blocks future
-// data. Known-device policies do not apply: a group is what lets its devices
-// send to each other without a question.
-func (s *Server) v2Group(senderID, receiverID string) (v2Membership, bool) {
-	if senderID == receiverID || senderID == "" || receiverID == "" {
-		return v2Membership{}, false
-	}
-	a, err := s.store.GetDeviceByDeviceID(senderID)
-	if err != nil || a == nil || a.PublicKey == nil || *a.PublicKey == "" {
-		return v2Membership{}, false
-	}
-	b, err := s.store.GetDeviceByDeviceID(receiverID)
-	if err != nil || b == nil || b.PublicKey == nil || *b.PublicKey == "" || a.GroupID != b.GroupID {
-		return v2Membership{}, false
-	}
-	return v2Membership{group: a.GroupID, sender: a.ID, receiver: b.ID}, true
-}
-
-// v2Role re-checks the original authorization on every action.
+// v2Role re-checks the original authorization on every action. It resolves
+// stable identities, not connections: a disconnect changes nothing, whereas a
+// removal ends the transfer. How a transfer ended may be read without it.
 func (s *Server) v2Role(t *store.ResumableTransfer, id string) string {
 	if t == nil || (id != t.SenderID && id != t.ReceiverID) {
 		return ""
 	}
-	switch t.Route {
-	case "paired":
-		group, ok := s.v2Group(t.SenderID, t.ReceiverID)
-		if !ok || group.group != t.GroupID || group.sender != t.SenderMembershipID || group.receiver != t.ReceiverMembershipID {
+	if t.Open() {
+		var err error
+		valid := false
+		switch t.Route {
+		case "paired":
+			var group, sender, receiver int64
+			group, sender, receiver, err = s.store.SharedGroup(t.SenderID, t.ReceiverID)
+			valid = group == t.GroupID && sender == t.SenderMembershipID && receiver == t.ReceiverMembershipID
+		case "known":
+			var entry int64
+			entry, err = s.store.KnownAuthorization(t.SenderID, t.ReceiverID)
+			valid = entry == t.AuthorizationID
+		case "one-time":
+			valid, err = s.store.OneTimeAuthorization(t.AuthorizationID, t.SenderID, t.ReceiverID)
+		}
+		if err != nil || !valid {
 			return ""
 		}
-	case "known":
-		auth, err := s.store.KnownFileAuthorization(t.SenderID, t.ReceiverID)
-		if err != nil || auth == 0 || auth != t.AuthorizationID {
-			return ""
-		}
-	case "one-time":
-		// The code is consumed with the transfer, but both participants may
-		// still read the terminal receipt.
-		if t.Open() {
-			valid, err := s.store.OneTimeFileAuthorization(t.AuthorizationID, t.SenderID, t.ReceiverID)
-			if err != nil || !valid {
-				return ""
-			}
-		}
-	default:
-		return ""
 	}
 	if id == t.SenderID {
 		return "sender"
 	}
 	return "receiver"
+}
+
+// v2Stale reports whether the receiver can no longer open an offer, because it
+// has started again since.
+func (s *Server) v2Stale(t *store.ResumableTransfer) bool {
+	receiver := s.online[t.ReceiverID]
+	return t.Phase == store.PhaseOffered && receiver != nil && receiver.sessionName() != t.Session
 }
 
 // v2State is the snapshot every transfer command answers with. epoch changes
@@ -179,38 +164,26 @@ func (s *Server) v2State(t *store.ResumableTransfer, role string) map[string]any
 	if lanActive {
 		lease = live.lan.lease
 	}
-	blocked := s.v2Blocked(t)
+	blocked, stale := s.v2Blocked(t), s.v2Stale(t)
 	epoch := fmt.Sprintf("%s.%d", s.v2Boot, evictions)
 	state := map[string]any{
 		"success": true, "transferId": t.ID, "phase": t.Phase,
-		"senderDeviceId": t.SenderID, "senderDeviceName": t.SenderName, "receiverDeviceId": t.ReceiverID,
-		"fileName": t.FileName, "fileSize": t.Size, "sha256": t.SHA256,
+		"senderDeviceId": t.SenderID, "receiverDeviceId": t.ReceiverID, "fileSize": t.Size,
 		"route": t.Route, "transport": t.Transport,
 		"nextChunk": t.NextChunk, "window": config.TransferWindow, "expiresAt": t.ExpiresAt,
-		"lanActive": lanActive, "epoch": epoch,
-		"version": fmt.Sprintf("%s:%s:%d:%s:%s", epoch, t.Phase, t.NextChunk, lease, blocked),
+		"lanActive": lanActive, "epoch": epoch, "stale": stale,
+		"version": fmt.Sprintf("%s:%s:%d:%s:%s:%t", epoch, t.Phase, t.NextChunk, lease, blocked, stale),
 	}
 	if blocked != "" {
 		state["blocked"], state["blockedText"] = blocked, s.quota.explain(blocked)
 	}
 	if lanActive && role == "receiver" {
-		state["lan"] = map[string]any{"transferId": t.ID, "addresses": live.lan.addresses,
-			"token": live.lan.token, "sha256": t.SHA256, "lease": live.lan.lease}
+		state["lan"] = map[string]any{"lease": live.lan.lease, "sealed": live.lan.sealed}
+	}
+	if role == "sender" && len(t.Receipt) > 0 {
+		state["receipt"] = b64(t.Receipt)
 	}
 	return state
-}
-
-// v2NeedsApproval reports whether the receiver has to be asked before it takes
-// an offer. Its group and the devices that it always allows need no question.
-func (s *Server) v2NeedsApproval(t *store.ResumableTransfer) bool {
-	switch t.Route {
-	case "paired":
-		return false
-	case "known":
-		known, err := s.store.GetKnownDevice(t.ReceiverID, t.SenderID)
-		return err != nil || known == nil || known.Action != "allow"
-	}
-	return true
 }
 
 // v2Answer replies to a parked request if the current state satisfies it, or
@@ -232,8 +205,13 @@ func (s *Server) v2Answer(t *store.ResumableTransfer, role string, w *v2Waiter, 
 		if chunk := live.chunks[w.index]; chunk != nil {
 			size := int64(len(chunk.data))
 			// Repeating a pull is only meant for an interruption.
-			if live.served+size > 2*t.Size+config.TransferWindow*config.ChunkSize {
+			if live.served+size > 2*(t.Size+v2Count(t.Size)*config.ChunkOverhead)+config.TransferWindow*(config.ChunkSize+config.ChunkOverhead) {
 				ackFail(w.ack, "capacity", "This transfer has used too much relay traffic")
+				return true
+			}
+			// Requests that were parked together can ask for a lot at once.
+			if receiver := s.online[t.ReceiverID]; receiver != nil && receiver.meter.waiting() > config.MostUnsent {
+				ackRetry(w.ack, "capacity", "This connection is too slow for so many answers", 1000)
 				return true
 			}
 			s.v2Served(t, live, size)
@@ -332,11 +310,7 @@ func (s *Server) v2DropSocket(sid string) {
 // v2OffersChanged tells a receiver to read its pending offers again. The event
 // carries no data: a client that misses it reads the list after reconnecting.
 func (s *Server) v2OffersChanged(receiverID string) {
-	for sid := range s.socketIDsForDeviceLocked(receiverID) {
-		if sock := s.socketByID(sid); sock != nil {
-			sock.Emit("transfer-v2-offers", map[string]any{})
-		}
-	}
+	s.emitToDevice(receiverID, "transfer-v2-offers", map[string]any{})
 }
 
 // v2DropIdle frees the chunks of transfers that stand still. The new epoch
@@ -387,17 +361,18 @@ func (s *Server) saveV2(ack socket.Ack, current *store.ResumableTransfer, next s
 	return true
 }
 
-// v2Renew moves the idle deadline of a transfer that is making progress.
+// v2Renew moves the idle deadline of a transfer that is making progress. It
+// never comes earlier than it was: the transfer could be over at once.
 func (s *Server) v2Renew(t *store.ResumableTransfer) {
-	idle, lifetime := s.transferTimeout, config.TransferMaxLifetime
+	idle := s.transferTimeout
 	if t.Size > config.MaxRelayFileSize || s.v2Blocked(t) != "" {
-		idle, lifetime = config.DirectTransferTimeout, config.DirectMaxLifetime
+		idle = config.DirectTransferTimeout
 	} else if t.NextChunk == v2Count(t.Size) {
 		idle += time.Duration(t.Size/config.VerifyRate) * time.Second
 	}
-	deadline := time.Now().Add(idle).UnixMilli()
-	if limit := t.CreatedAt + lifetime.Milliseconds(); deadline > limit {
-		deadline = limit
+	deadline := min(time.Now().Add(idle).UnixMilli(), t.CreatedAt+config.TransferMaxLifetime.Milliseconds())
+	if t.Phase == store.PhaseAccepted && t.NextChunk > 0 {
+		deadline = max(deadline, t.ExpiresAt)
 	}
 	t.ExpiresAt = deadline
 }
@@ -405,7 +380,11 @@ func (s *Server) v2Renew(t *store.ResumableTransfer) {
 func (s *Server) v2Finish(ack socket.Ack, t *store.ResumableTransfer, phase string) bool {
 	next := *t
 	next.Phase = phase
-	next.ExpiresAt = time.Now().Add(config.TransferReceiptRetention).UnixMilli()
+	keep := config.TransferReceiptRetention
+	if len(next.Receipt) > 0 {
+		keep = config.SignedReceiptRetention
+	}
+	next.ExpiresAt, next.Sealed = time.Now().Add(keep).UnixMilli(), nil
 	if !s.saveV2(ack, t, next) {
 		return false
 	}
@@ -471,51 +450,11 @@ func v2Wait(p map[string]any) time.Duration {
 
 func (s *Server) registerTransferV2(sock *socket.Socket, sid string) {
 	handle := func(op, limit string, fn func(map[string]any, socket.Ack, *authenticatedDevice)) {
-		s.onEvent(sock, "transfer-v2-"+op, func(args []any) {
-			p, ack := splitArgs(args)
-			if rc := s.rate.CheckSocketRateLimit(sid, limit); !rc.Allowed {
-				ackRateLimited(ack, rc)
-				return
-			}
-			device := s.getAuthenticatedDevice(sid)
-			if device == nil {
-				ackFail(ack, "unauthenticated", "Authentication required")
-				return
-			}
-			fn(p, ack, device)
-		})
+		s.handle(sock, sid, "transfer-v2-"+op, limit, fn)
 	}
 
-	// Reattach an existing membership only; unlike pair-device this cannot
-	// re-add a device removed by another member during a disconnect.
-	handle("reattach", "v2Control", func(p map[string]any, ack socket.Ack, d *authenticatedDevice) {
-		code, _ := getString(p, "pairingCode")
-		record, err := s.store.GetDeviceByDeviceID(d.DeviceID)
-		if err != nil {
-			ackFail(ack, "storage", "Cannot restore membership")
-			return
-		}
-		if record == nil || record.PairingCode != strings.ToLower(code) || record.PublicKey == nil || *record.PublicKey != d.PublicKey {
-			ackFail(ack, "membership_unavailable", "Existing membership unavailable")
-			return
-		}
-		if existing := s.getPairingCode(sid); existing != "" && existing != record.PairingCode {
-			ackFail(ack, "conflict", "Socket belongs to another group")
-			return
-		}
-		attached, err := s.store.ReattachResumableMembership(*record, sid, d.PublicKey)
-		if err != nil || !attached {
-			ackFail(ack, "storage", "Cannot restore membership")
-			return
-		}
-		sock.Join(socket.Room(record.PairingCode))
-		s.setPairingCode(sid, record.PairingCode)
-		ackSuccess(ack)
-		s.emitDevicesUpdatedForGroup(record.PairingCode)
-	})
-
 	handle("offer", "v2Offer", func(p map[string]any, ack socket.Ack, d *authenticatedDevice) {
-		s.v2Offer(p, ack, d, clientIPFromSocket(sock))
+		s.v2Offer(p, ack, d)
 	})
 
 	handle("list", "v2List", func(_ map[string]any, ack socket.Ack, d *authenticatedDevice) {
@@ -526,9 +465,13 @@ func (s *Server) registerTransferV2(sock *socket.Socket, sid string) {
 		}
 		offers := []any{}
 		for i := range pending {
-			if s.v2Role(&pending[i], d.DeviceID) == "receiver" {
+			// The sender seals a stale one again as soon as it hears about it.
+			if s.v2Role(&pending[i], d.DeviceID) == "receiver" && !s.v2Stale(&pending[i]) {
 				offer := s.v2State(&pending[i], "receiver")
-				offer["needsApproval"] = s.v2NeedsApproval(&pending[i])
+				offer["sealed"] = b64(pending[i].Sealed)
+				if sender := s.online[pending[i].SenderID]; sender != nil {
+					offer["card"] = b64(sender.Card.Bytes)
+				}
 				offers = append(offers, offer)
 			}
 		}
@@ -547,6 +490,7 @@ func (s *Server) registerTransferV2(sock *socket.Socket, sid string) {
 		"reject":       {"v2Control", s.v2Reject},
 		"cancel":       {"v2Control", s.v2Cancel},
 		"finish":       {"v2Control", s.v2Complete},
+		"receipt-ack":  {"v2Control", s.v2ReceiptAck},
 		"put":          {"v2put", s.v2Put},
 		"ack":          {"v2ack", s.v2Ack},
 		"lan-start":    {"v2Control", s.v2LANStart},
@@ -616,27 +560,44 @@ func (s *Server) registerTransferV2(sock *socket.Socket, sid string) {
 	})
 }
 
-func (s *Server) v2Offer(p map[string]any, ack socket.Ack, d *authenticatedDevice, ip string) {
+// v2Offer stores an offer that only its receiver can read. The sender repeats
+// it with the same ID to seal it for a new key of the receiver.
+func (s *Server) v2Offer(p map[string]any, ack socket.Ack, d *authenticatedDevice) {
 	id, _ := getString(p, "transferId")
 	target, _ := getString(p, "targetDeviceId")
-	name, _ := getString(p, "fileName")
-	digest, _ := getString(p, "sha256")
+	route, _ := getString(p, "route")
+	session, _ := getString(p, "session")
 	size, ok := toSafeInt(p["fileSize"])
-	if !v2IDPattern.MatchString(id) || len(name) == 0 || len(name) > 255 || !ok || size <= 0 || size > config.MaxFileSize || !isValidSha256Hex(digest) {
+	sealed, hasOffer := getBytes(p, "sealed", config.MaxSealedOffer)
+	if !v2IDPattern.MatchString(id) || !ok || size <= 0 || size > config.MaxFileSize || !hasOffer || len(session) > 64 {
 		ackFail(ack, "invalid", "Invalid transfer offer")
 		return
 	}
-	digest = strings.ToLower(digest)
-	route, _ := getString(p, "route")
 	old, err := s.store.GetResumableTransfer(id)
 	if err != nil {
-		ackFail(ack, "storage", "Transfer storage unavailable")
+		ackStorage(ack, err)
+		return
+	}
+	if old != nil && (s.v2Role(old, d.DeviceID) != "sender" || old.ReceiverID != target || old.Route != route || old.Size != size) {
+		ackFail(ack, "conflict", "Transfer ID conflict")
+		return
+	}
+	if receiver := s.online[target]; receiver != nil && receiver.sessionName() != session && (old == nil || old.Phase == store.PhaseOffered) {
+		ackFail(ack, "stale_session", "The other device has a new key")
 		return
 	}
 	if old != nil {
-		if s.v2Role(old, d.DeviceID) != "sender" || old.ReceiverID != target || old.Route != route || old.FileName != name || old.Size != size || old.SHA256 != digest {
-			ackFail(ack, "conflict", "Transfer ID conflict")
-			return
+		if old.Phase == store.PhaseOffered && old.Session != session {
+			changed, err := s.store.ResealOffer(id, sealed, session)
+			if err != nil {
+				ackStorage(ack, err)
+				return
+			}
+			if changed {
+				old.Sealed, old.Session = sealed, session
+				s.v2Changed(old)
+				s.v2OffersChanged(target)
+			}
 		}
 		ackResponse(ack, s.v2State(old, "sender"))
 		return
@@ -646,34 +607,28 @@ func (s *Server) v2Offer(p map[string]any, ack socket.Ack, d *authenticatedDevic
 		return
 	}
 	now := time.Now()
-	t := store.ResumableTransfer{ID: id, SenderID: d.DeviceID, ReceiverID: target, SenderName: d.DeviceName,
-		FileName: name, Size: size, SHA256: digest, Phase: store.PhaseOffered, Route: route, Transport: "relay",
-		CreatedAt: now.UnixMilli(), ExpiresAt: now.Add(s.offerTimeout).UnixMilli()}
-	if len(t.SenderName) > 255 {
-		t.SenderName = t.SenderID
-	}
+	t := store.ResumableTransfer{ID: id, SenderID: d.DeviceID, ReceiverID: target, Size: size, Sealed: sealed, Session: session,
+		Phase: store.PhaseOffered, Route: route, Transport: "relay", CreatedAt: now.UnixMilli(), ExpiresAt: now.Add(s.offerTimeout).UnixMilli()}
 	switch route {
 	case "paired":
-		group, allowed := s.v2Group(d.DeviceID, target)
-		if !allowed {
-			ackFail(ack, "not_authorized", "Paired target not authorized")
+		t.GroupID, t.SenderMembershipID, t.ReceiverMembershipID, err = s.store.SharedGroup(d.DeviceID, target)
+		if err != nil || t.GroupID == 0 {
+			ackFail(ack, "not_authorized", "The other device is not in the group")
 			return
 		}
-		t.GroupID, t.SenderMembershipID, t.ReceiverMembershipID = group.group, group.sender, group.receiver
 	case "known":
-		t.AuthorizationID, err = s.store.KnownFileAuthorization(d.DeviceID, target)
+		t.AuthorizationID, err = s.store.KnownAuthorization(d.DeviceID, target)
 		if err != nil || t.AuthorizationID == 0 {
-			ackFail(ack, "not_authorized", "Known target not authorized")
+			ackFail(ack, "not_authorized", "The other device has not saved this one")
 			return
 		}
 	case "one-time":
 		code, _ := getString(p, "oneTimeCode")
-		claim, err := s.store.GetOneTimeTransfer(code)
-		if err != nil || claim == nil || claim.CreatorDeviceID != d.DeviceID {
-			ackFail(ack, string(store.OfferClaimInvalid), "One-time code claim unavailable")
+		claim, err := s.store.ClaimedOneTimeCode(code, d.DeviceID, target)
+		if err != nil || claim == nil {
+			ackFail(ack, string(store.OfferClaimInvalid), "The one-time code is over")
 			return
 		}
-		// The store checks claimant, name and size atomically.
 		t.AuthorizationID = claim.ID
 	default:
 		ackFail(ack, "invalid", "Invalid transfer route")
@@ -681,7 +636,7 @@ func (s *Server) v2Offer(p map[string]any, ack socket.Ack, d *authenticatedDevic
 	}
 	open := 0
 	for _, live := range s.v2Live {
-		if live.senderIP == ip {
+		if live.senderIP == d.IP {
 			open++
 		}
 	}
@@ -710,7 +665,7 @@ func (s *Server) v2Offer(p map[string]any, ack socket.Ack, d *authenticatedDevic
 		ackFail(ack, string(result), "The relay is at capacity")
 		return
 	}
-	s.v2LiveFor(id).senderIP = ip
+	s.v2LiveFor(id).senderIP = d.IP
 	ackResponse(ack, s.v2State(&t, "sender"))
 	s.v2OffersChanged(target)
 }
@@ -759,13 +714,41 @@ func (s *Server) v2Cancel(_ map[string]any, ack socket.Ack, t *store.ResumableTr
 	return true
 }
 
+// v2Complete takes the last word of the receiver. The relay cannot check the
+// signed receipt, so it keeps it for the sender.
 func (s *Server) v2Complete(p map[string]any, ack socket.Ack, t *store.ResumableTransfer, role string) bool {
-	hash, _ := getString(p, "sha256")
-	if role != "receiver" || hash != t.SHA256 || t.NextChunk != v2Count(t.Size) || (t.Phase != store.PhaseAccepted && t.Phase != store.PhaseCompleted) {
+	receipt, ok := getBytes(p, "receipt", 1024)
+	failed, _ := p["failed"].(bool)
+	if role != "receiver" || !ok {
+		ackFail(ack, "invalid", "Invalid receipt")
+		return false
+	}
+	if t.Phase == store.PhaseCompleted {
+		return true
+	}
+	if t.Phase != store.PhaseAccepted || t.NextChunk != v2Count(t.Size) {
 		ackFail(ack, "state", "Transfer not ready for completion")
 		return false
 	}
-	return t.Phase == store.PhaseCompleted || s.v2Finish(ack, t, store.PhaseCompleted)
+	t.Receipt = receipt
+	if failed {
+		return s.v2Finish(ack, t, store.PhaseCancelled)
+	}
+	return s.v2Finish(ack, t, store.PhaseCompleted)
+}
+
+// v2ReceiptAck deletes a receipt after the sender has checked and stored it.
+func (s *Server) v2ReceiptAck(_ map[string]any, ack socket.Ack, t *store.ResumableTransfer, role string) bool {
+	if role != "sender" || t.Open() {
+		ackFail(ack, "state", "There is no receipt")
+		return false
+	}
+	if len(t.Receipt) == 0 {
+		return true
+	}
+	next := *t
+	next.Receipt, next.ExpiresAt = []byte{}, time.Now().Add(config.TransferReceiptRetention).UnixMilli()
+	return s.saveV2(ack, t, next)
 }
 
 func (s *Server) v2Put(p map[string]any, ack socket.Ack, t *store.ResumableTransfer, role string) bool {
@@ -788,11 +771,8 @@ func (s *Server) v2Put(p map[string]any, ack socket.Ack, t *store.ResumableTrans
 	if !s.v2Admit(ack, t) {
 		return false
 	}
-	if existing := live.chunks[index]; existing != nil {
-		if !bytes.Equal(existing.data, data) {
-			ackFail(ack, "conflict", "Chunk content changed")
-			return false
-		}
+	// The first bytes stay. A repetition has another nonce, so it looks new.
+	if live.chunks[index] != nil {
 		return true
 	}
 	if !s.v2MakeRoom(t.ID, int64(len(data))) {
@@ -848,15 +828,9 @@ func (s *Server) v2Advance(ack socket.Ack, t *store.ResumableTransfer, next stor
 }
 
 func (s *Server) v2LANStart(p map[string]any, ack socket.Ack, t *store.ResumableTransfer, role string) bool {
-	token, _ := getString(p, "token")
 	lease, _ := getString(p, "lease")
-	addresses, _ := p["addresses"].([]any)
-	valid := role == "sender" && len(addresses) >= 1 && len(addresses) <= 8 && isValidTransferToken(token) && v2IDPattern.MatchString(lease)
-	for _, raw := range addresses {
-		address, isString := raw.(string)
-		valid = valid && isString && isValidPrivateIPv4Port(address)
-	}
-	if !valid {
+	sealed, ok := getBytes(p, "sealed", 1024)
+	if role != "sender" || !ok || len(lease) == 0 || len(lease) > 64 {
 		ackFail(ack, "invalid", "Invalid LAN negotiation")
 		return false
 	}
@@ -875,7 +849,7 @@ func (s *Server) v2LANStart(p map[string]any, ack socket.Ack, t *store.Resumable
 		}
 		live.evictions++
 	}
-	live.lan = &v2LANOffer{addresses: addresses, token: token, lease: lease}
+	live.lan = &v2LANOffer{sealed: b64(sealed), lease: lease}
 	s.v2Changed(t)
 	return true
 }

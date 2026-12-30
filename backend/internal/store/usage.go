@@ -1,8 +1,6 @@
 package store
 
 import (
-	"time"
-
 	"sendcopy-backend/internal/config"
 )
 
@@ -13,24 +11,11 @@ type RelayUsage struct {
 	Total, TotalReserved int64
 }
 
-func (d *DB) createUsageSchema() error {
-	// Only a number of bytes per device: no files, names or receivers.
-	_, err := d.db.Exec(`
-	CREATE TABLE IF NOT EXISTS relay_usage (
-	  period TEXT NOT NULL,
-	  device_id TEXT NOT NULL,
-	  bytes INTEGER NOT NULL,
-	  PRIMARY KEY (period, device_id)
-	) WITHOUT ROWID;
-	`)
-	return err
-}
-
 // groupMember is true for the device of parameter 1 and for every device that
 // is in a group with it.
 func groupMember(column string) string {
-	return "(" + column + "=?1 OR " + column + ` IN (SELECT device_id FROM devices WHERE group_id IN
-		(SELECT group_id FROM devices WHERE device_id=?1)))`
+	return "(" + column + "=?1 OR " + column + ` IN (SELECT device_id FROM devices WHERE active=1 AND group_id IN
+		(SELECT group_id FROM devices WHERE active=1 AND device_id=?1)))`
 }
 
 // AddRelayUsage counts bytes that the relay passed on for a sender.
@@ -55,8 +40,8 @@ func (d *DB) GetRelayUsage(period, deviceID string) (RelayUsage, error) {
 		return u, err
 	}
 	err = d.db.QueryRow(`SELECT COALESCE(SUM(rest),0), COALESCE(SUM(CASE WHEN `+groupMember("sender_id")+` THEN rest END),0)
-		FROM (SELECT sender_id, MAX(file_size-next_chunk*?2,0) AS rest FROM resumable_transfers
-		WHERE admitted=1 AND phase='accepted' AND expires_at>?3)`, deviceID, config.ChunkSize, time.Now().UnixMilli()).Scan(&u.TotalReserved, &u.GroupReserved)
+		FROM (SELECT sender_id, MAX(file_size-next_chunk*?2,0)+((file_size+?2-1)/?2-next_chunk)*?4 AS rest FROM resumable_transfers
+		WHERE admitted=1 AND phase='accepted' AND expires_at>?3)`, deviceID, config.ChunkSize, nowMs(), config.ChunkOverhead).Scan(&u.TotalReserved, &u.GroupReserved)
 	return u, err
 }
 

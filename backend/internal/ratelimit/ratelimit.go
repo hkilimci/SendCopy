@@ -152,13 +152,6 @@ func (r *SocketRateLimiter) CheckClaimIdentityRateLimit(clientIP, deviceIdentity
 	return checkStore(r.claimIdentity, clientIP+":"+deviceIdentity, config.OneTimeTransferClaimIdentityLimit, time.Now())
 }
 
-// CleanupSocketRateLimits is retained for API compatibility. Per-socket
-// counters are no longer deleted on disconnect so reconnecting cannot reset
-// the budget; entries expire via CleanupExpired.
-func (r *SocketRateLimiter) CleanupSocketRateLimits(socketID string) {
-	_ = socketID
-}
-
 // CheckGlobalClaimBudget reports whether the global claim-failure budget is
 // exhausted without consuming it.
 func (r *SocketRateLimiter) CheckGlobalClaimBudget() Result {

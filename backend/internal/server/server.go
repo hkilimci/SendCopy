@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -17,12 +16,12 @@ import (
 	"time"
 
 	"github.com/zishang520/engine.io/v2/types"
+	"github.com/zishang520/socket.io-go-parser/v2/parser"
 	"github.com/zishang520/socket.io/v2/socket"
 
 	"sendcopy-backend/internal/config"
-	authcrypto "sendcopy-backend/internal/crypto"
+	"sendcopy-backend/internal/e2e"
 	"sendcopy-backend/internal/ratelimit"
-	"sendcopy-backend/internal/redact"
 	"sendcopy-backend/internal/store"
 )
 
@@ -31,28 +30,16 @@ type pendingAuth struct {
 	ExpiresAt time.Time
 }
 
+// authenticatedDevice is a device that is connected now. It has one connection.
 type authenticatedDevice struct {
-	DeviceID    string
-	PublicKey   string
-	Fingerprint string
-	DeviceName  string
-	Platform    string
-}
-
-type clipboardOfferParty struct {
-	DeviceID   string
-	DeviceName string
-}
-
-type clipboardOffer struct {
-	ClipboardTransferID string
-	Payload             map[string]any
-	SenderSocketID      string
-	ReceiverSocketID    string
-	SenderDeviceID      string
-	CreatedAt           time.Time
-	TimeoutTimer        *time.Timer
-	Receiver            clipboardOfferParty
+	SID, IP  string
+	DeviceID string
+	meter    *connMeter
+	// The devices that this one wants to send to without a group.
+	interests map[string]bool
+	Key       e2e.Key
+	Card      *e2e.Card
+	Session   *e2e.Announcement
 }
 
 // Server holds all relay state and HTTP/Socket.IO wiring.
@@ -69,6 +56,13 @@ type Server struct {
 	pendingAuth          map[string]*pendingAuth
 	pendingAuthIP        map[string]string
 	authenticatedSockets map[string]*authenticatedDevice
+	online               map[string]*authenticatedDevice // by device ID
+	origins              []string
+	adds                 *ratelimit.HTTPLimiter
+	meetings             map[string]*meeting
+	// When a device last sent something to another one, which may answer.
+	answers map[[2]string]time.Time
+	meters  sync.Map // *connMeter by the address of the connection
 
 	// Volatile transfer state; see transfer_v2.go. v2Boot identifies this
 	// process, so clients notice that a restart lost their staged chunks.
@@ -77,14 +71,12 @@ type Server struct {
 	v2Buffered int64
 	v2Budget   int64
 
-	pendingClipboardOffers map[string]*clipboardOffer
-	pairingCodes           map[string]string
-	sockets                map[string]*socket.Socket
-	transferTimeout        time.Duration
-	quota                  relayQuota
-	admin                  adminToken
-	offerTimeout           time.Duration
-	joinWindow             time.Duration
+	sockets         map[string]*socket.Socket
+	transferTimeout time.Duration
+	quota           relayQuota
+	admin           adminToken
+	offerTimeout    time.Duration
+	meetingTimeout  time.Duration
 }
 
 // New constructs a Server bound to the given SQLite store.
@@ -96,18 +88,21 @@ func New(db *store.DB) *Server {
 		pendingAuth:          map[string]*pendingAuth{},
 		pendingAuthIP:        map[string]string{},
 		authenticatedSockets: map[string]*authenticatedDevice{},
+		online:               map[string]*authenticatedDevice{},
+		origins:              originsFromEnv(),
+		adds:                 ratelimit.NewHTTPLimiter(config.AddLimit),
+		meetings:             map[string]*meeting{},
+		answers:              map[[2]string]time.Time{},
 
-		v2Live:                 map[string]*v2Live{},
-		v2Boot:                 newV2Boot(),
-		v2Budget:               config.TransferBufferBudget,
-		quota:                  quotaFromEnv(),
-		admin:                  adminTokenFromEnv(),
-		pendingClipboardOffers: map[string]*clipboardOffer{},
-		pairingCodes:           map[string]string{},
-		sockets:                map[string]*socket.Socket{},
-		transferTimeout:        config.TransferTimeout,
-		offerTimeout:           config.TransferOfferTimeout,
-		joinWindow:             config.PairingJoinWindow,
+		v2Live:          map[string]*v2Live{},
+		v2Boot:          newV2Boot(),
+		v2Budget:        config.TransferBufferBudget,
+		quota:           quotaFromEnv(),
+		admin:           adminTokenFromEnv(),
+		sockets:         map[string]*socket.Socket{},
+		transferTimeout: config.TransferTimeout,
+		offerTimeout:    config.TransferOfferTimeout,
+		meetingTimeout:  config.MeetingValidity,
 	}
 	if s.admin.set {
 		db.EnableTransferLog()
@@ -118,6 +113,8 @@ func New(db *store.DB) *Server {
 
 	opts := socket.DefaultServerOptions()
 	opts.SetServeClient(false)
+	opts.SetTransports(types.NewSet("websocket"))
+	opts.SetParser(strictParser{parser.NewParser()})
 	opts.SetMaxHttpBufferSize(config.MaxHTTPBufferSize)
 	opts.SetCors(&types.Cors{
 		Origin:  "*",
@@ -153,6 +150,7 @@ func (s *Server) StartBackground() {
 			case <-ticker.C:
 			}
 			s.rate.CleanupExpired()
+			s.adds.CleanupExpired()
 			for _, limiter := range s.httpLimiters {
 				limiter.CleanupExpired()
 			}
@@ -169,12 +167,15 @@ func (s *Server) StartBackground() {
 			}
 			s.mu.Lock()
 			s.sweepV2()
-			s.mu.Unlock()
-			if _, err := s.store.CleanupExpiredOneTimeTransfers(); err != nil {
-				log.Printf("[%s] One-time cleanup failed: %v", isoNow(), err)
+			s.sweepMeetings()
+			for pair, at := range s.answers {
+				if time.Since(at) > config.AnswerValidity {
+					delete(s.answers, pair)
+				}
 			}
-			if err := s.store.CleanupMembership(time.Now().Add(-config.ContactRetention)); err != nil {
-				log.Printf("[%s] Membership cleanup failed: %v", isoNow(), err)
+			s.mu.Unlock()
+			if err := s.store.CleanupOneTimeCodes(); err != nil {
+				log.Printf("[%s] One-time cleanup failed: %v", isoNow(), err)
 			}
 			if err := s.store.CleanupTransferLog(time.Now().Add(-config.TransferLogRetention), config.TransferLogMaxRows); err != nil {
 				log.Printf("[%s] Cleanup of the transfer log failed: %v", isoNow(), err)
@@ -203,15 +204,8 @@ func (s *Server) runDailyCleanup(ctx context.Context) {
 		if err := s.store.CleanupRelayUsage(period); err != nil {
 			log.Printf("[%s] Daily cleanup of the relay usage failed: %v", isoNow(), err)
 		}
-		deleted, err := s.store.CleanupEmptyGroups()
-		if err != nil {
-			log.Printf("[%s] Daily cleanup failed: %v", isoNow(), err)
-			continue
-		}
-		if deleted > 0 {
-			log.Printf("[%s] Daily cleanup: removed %d empty device group(s)", isoNow(), deleted)
-		} else {
-			log.Printf("[%s] Daily cleanup: no empty groups to remove", isoNow())
+		if err := s.store.ForgetDevices(time.Now().Add(-config.IdentityRetention)); err != nil {
+			log.Printf("[%s] Daily cleanup of old devices failed: %v", isoNow(), err)
 		}
 	}
 }
@@ -226,11 +220,6 @@ func (s *Server) Close() {
 	if s.backgroundCancel != nil {
 		s.backgroundCancel()
 	}
-	for _, o := range s.pendingClipboardOffers {
-		if o.TimeoutTimer != nil {
-			o.TimeoutTimer.Stop()
-		}
-	}
 	s.mu.Unlock()
 	s.background.Wait()
 	if s.io != nil {
@@ -242,14 +231,11 @@ func isoNow() string {
 	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
-func newUUID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%d", time.Now().UnixNano())
-	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+// newChallenge makes the text that a device signs to sign in.
+func newChallenge() (string, error) {
+	random := make([]byte, 32)
+	_, err := rand.Read(random)
+	return base64.StdEncoding.EncodeToString(random), err
 }
 
 func (s *Server) onConnection(clients ...any) {
@@ -281,7 +267,7 @@ func (s *Server) onConnection(clients ...any) {
 
 	s.rate.RegisterSocket(sid, clientIP)
 
-	challenge, err := authcrypto.GenerateChallenge()
+	challenge, err := newChallenge()
 	if err != nil {
 		log.Printf("[%s] Failed to generate auth challenge: %v", isoNow(), err)
 		return
@@ -305,8 +291,6 @@ func (s *Server) onConnection(clients ...any) {
 		delete(s.pendingAuth, sid)
 		delete(s.pendingAuthIP, sid)
 		delete(s.sockets, sid)
-		delete(s.pairingCodes, sid)
-		s.rate.CleanupSocketRateLimits(sid)
 		s.rate.UnregisterSocket(sid)
 		s.mu.Unlock()
 		log.Printf("[%s] Auth challenge expired for %s; disconnecting", isoNow(), sid)
@@ -314,11 +298,10 @@ func (s *Server) onConnection(clients ...any) {
 	})
 
 	s.registerAuthHandlers(sock, sid)
-	s.registerPairingHandlers(sock, sid)
-	s.registerJoinHandlers(sock, sid)
-	s.registerClipboardHandlers(sock, sid)
-	s.registerOneTimeHandlers(sock, sid)
-	s.registerKnownDeviceHandlers(sock, sid)
+	s.registerPeerHandlers(sock, sid)
+	s.registerGroupHandlers(sock, sid)
+	s.registerMeetingHandlers(sock, sid)
+	s.registerMessageHandlers(sock, sid)
 	s.registerTransferV2(sock, sid)
 
 	s.onEvent(sock, "ping", func(args []any) {
@@ -330,128 +313,35 @@ func (s *Server) onConnection(clients ...any) {
 	})
 
 	sock.On("disconnect", func(reason ...any) {
-		s.onDisconnect(sock, sid)
+		s.onDisconnect(sid)
 	})
 
 	log.Printf("[%s] Sending auth challenge to %s", isoNow(), sid)
 	sock.Emit("auth-challenge", map[string]any{"challenge": challenge})
 }
 
-func (s *Server) onDisconnect(sock *socket.Socket, sid string) {
+func (s *Server) onDisconnect(sid string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	log.Printf("[%s] Client disconnected: %s", isoNow(), sid)
-
-	pairingCode := s.pairingCodes[sid]
-	device := s.authenticatedSockets[sid]
-
 	delete(s.pendingAuth, sid)
 	delete(s.pendingAuthIP, sid)
-	delete(s.authenticatedSockets, sid)
-	s.rate.CleanupSocketRateLimits(sid)
-	s.rate.UnregisterSocket(sid)
-
-	for transferID, offer := range s.pendingClipboardOffers {
-		if offer.SenderSocketID != sid && offer.ReceiverSocketID != sid {
-			continue
-		}
-		if offer.TimeoutTimer != nil {
-			offer.TimeoutTimer.Stop()
-		}
-		if offer.ReceiverSocketID == sid {
-			s.emitClipboardRejectedLocked(offer, "unavailable")
-		} else {
-			s.logOffer(offer, store.PhaseCancelled)
-		}
-		delete(s.pendingClipboardOffers, transferID)
-	}
-
-	if pairingCode != "" {
-		group, err := s.store.GetGroup(pairingCode)
-		if err == nil && group != nil {
-			disconnected, err := s.store.DisconnectDevice(sid)
-			if err == nil && disconnected != nil {
-				log.Printf("[%s] Device '%s' disconnected from group %s", isoNow(), disconnected.DeviceName, redact.Code(pairingCode))
-				s.emitDevicesUpdatedForGroupMinimal(pairingCode)
-			}
-		}
-	}
-	delete(s.pairingCodes, sid)
 	delete(s.sockets, sid)
+	s.rate.UnregisterSocket(sid)
+	s.signOutLocked(sid)
+}
+
+// signOutLocked forgets that a connection belongs to a device.
+func (s *Server) signOutLocked(sid string) {
+	device := s.authenticatedSockets[sid]
+	if device == nil {
+		return
+	}
+	delete(s.authenticatedSockets, sid)
+	delete(s.online, device.DeviceID)
 	s.v2DropSocket(sid)
-	if device != nil {
-		s.knownDevicesChangedLocked(device.DeviceID)
-	}
-}
-
-// cancelClipboardOffersForSocketsLocked cancels pending offers for socketIDs.
-func (s *Server) cancelClipboardOffersForSocketsLocked(socketIDs map[string]bool, reason string) {
-	if len(socketIDs) == 0 {
-		return
-	}
-	for id, offer := range s.pendingClipboardOffers {
-		senderHit := socketIDs[offer.SenderSocketID]
-		receiverHit := socketIDs[offer.ReceiverSocketID]
-		if !senderHit && !receiverHit {
-			continue
-		}
-		if offer.TimeoutTimer != nil {
-			offer.TimeoutTimer.Stop()
-		}
-		if receiverHit && !senderHit {
-			s.emitClipboardRejectedLocked(offer, reason)
-		} else {
-			s.logOffer(offer, store.PhaseCancelled)
-		}
-		delete(s.pendingClipboardOffers, id)
-	}
-}
-
-// cancelClipboardOffersBetweenDevicesLocked cancels pending offers between two devices.
-func (s *Server) cancelClipboardOffersBetweenDevicesLocked(a, b, reason string) {
-	for id, o := range s.pendingClipboardOffers {
-		if (o.SenderDeviceID == a && o.Receiver.DeviceID == b) || (o.SenderDeviceID == b && o.Receiver.DeviceID == a) {
-			if o.TimeoutTimer != nil {
-				o.TimeoutTimer.Stop()
-			}
-			s.emitClipboardRejectedLocked(o, reason)
-			delete(s.pendingClipboardOffers, id)
-		}
-	}
-}
-
-// socketIDsForDeviceLocked returns all authenticated sockets of a device.
-func (s *Server) socketIDsForDeviceLocked(deviceID string) map[string]bool {
-	ids := map[string]bool{}
-	for sid, dev := range s.authenticatedSockets {
-		if dev != nil && dev.DeviceID == deviceID {
-			ids[sid] = true
-		}
-	}
-	return ids
-}
-
-// evictDeviceSocketsLocked de-authenticates and removes every other socket of
-// deviceID from its group, cancelling its pending clipboard offers.
-func (s *Server) evictDeviceSocketsLocked(deviceID, keepSID string, removedBy map[string]any, reason string) {
-	ids := s.socketIDsForDeviceLocked(deviceID)
-	delete(ids, keepSID)
-	if len(ids) == 0 {
-		return
-	}
-	for sid := range ids {
-		if code := s.pairingCodes[sid]; code != "" && s.socketByID(sid) != nil {
-			s.socketByID(sid).Leave(socket.Room(code))
-		}
-		if removedBy != nil && s.socketByID(sid) != nil {
-			s.socketByID(sid).Emit("device-removed", map[string]any{"removedBy": removedBy})
-		}
-		delete(s.pairingCodes, sid)
-		delete(s.authenticatedSockets, sid)
-		delete(s.pendingAuth, sid)
-		delete(s.pendingAuthIP, sid)
-	}
-	s.cancelClipboardOffersForSocketsLocked(ids, reason)
+	s.endMeetingsOf(device.DeviceID)
+	s.peersChanged(device.DeviceID)
 }
 
 // onEvent wraps a socket event listener with panic protection and the server lock.
@@ -526,7 +416,7 @@ func ackRetry(ack socket.Ack, code, message string, retryAfterMs int64) {
 }
 
 func ackRateLimited(ack socket.Ack, result ratelimit.Result) {
-	ackRetry(ack, "rate_limited", "Too many requests. Please wait "+strconv.FormatInt(retrySeconds(result.RetryAfterMs), 10)+" seconds.", result.RetryAfterMs)
+	ackRetry(ack, "rate_limited", "Too many requests. Please wait "+strconv.FormatInt((result.RetryAfterMs+999)/1000, 10)+" seconds.", result.RetryAfterMs)
 }
 
 func getString(m map[string]any, key string) (string, bool) {
@@ -538,37 +428,27 @@ func getString(m map[string]any, key string) (string, bool) {
 	return s, ok
 }
 
-func getMap(m map[string]any, key string) (map[string]any, bool) {
-	v, ok := m[key]
-	if !ok {
+// getBytes reads a base64 field.
+func getBytes(m map[string]any, key string, longest int) ([]byte, bool) {
+	text, ok := getString(m, key)
+	if !ok || text == "" || base64.StdEncoding.DecodedLen(len(text)) > longest+2 {
 		return nil, false
 	}
-	mm, ok := v.(map[string]any)
-	return mm, ok
+	b, err := base64.StdEncoding.DecodeString(text)
+	return b, err == nil && len(b) <= longest
 }
 
-func isTruthy(v any) bool {
+func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+
+func extractChunkBytes(v any) ([]byte, bool) {
 	switch t := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return t
-	case string:
-		return len(t) > 0
-	case float64:
-		return t != 0
-	case int:
-		return t != 0
-	case int64:
-		return t != 0
+	case []byte:
+		return t, true
+	case types.BufferInterface:
+		return t.Bytes(), true
 	default:
-		return true
+		return nil, false
 	}
-}
-
-func getTruthy(m map[string]any, key string) bool {
-	v, ok := m[key]
-	return ok && isTruthy(v)
 }
 
 // toSafeInt returns an int64 when v is a safe JS integer number.
@@ -592,16 +472,6 @@ func toSafeInt(v any) (int64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-func stringPtr(v string) *string { return &v }
-
-func normalizePublicKey(publicKey string) string {
-	decoded, err := base64.StdEncoding.DecodeString(publicKey)
-	if err != nil {
-		return publicKey
-	}
-	return base64.StdEncoding.EncodeToString(decoded)
 }
 
 func stripPort(address string) string {
@@ -692,50 +562,39 @@ func clientIPFromRequest(r *http.Request) string {
 	return "unknown"
 }
 
-func (s *Server) isAuthenticated(sid string) bool {
-	_, ok := s.authenticatedSockets[sid]
-	return ok
-}
-
-func (s *Server) getAuthenticatedDevice(sid string) *authenticatedDevice {
-	return s.authenticatedSockets[sid]
-}
-
-func (s *Server) getPairingCode(sid string) string {
-	return s.pairingCodes[sid]
-}
-
-func (s *Server) setPairingCode(sid, code string) {
-	if code == "" {
-		delete(s.pairingCodes, sid)
-		return
-	}
-	s.pairingCodes[sid] = code
-}
-
-// currentGroupMembershipLocked confirms that the authenticated device on sid
-// still has a devices row in its claimed group. Stale in-memory pairing state
-// for departed or removed devices is cleared so handlers fail closed.
-func (s *Server) currentGroupMembershipLocked(sid string) (string, *store.DeviceRecord, bool) {
-	pairingCode := s.pairingCodes[sid]
-	device := s.authenticatedSockets[sid]
-	if pairingCode == "" || device == nil {
-		return "", nil, false
-	}
-	member, err := s.store.GetDeviceInGroup(device.DeviceID, pairingCode)
-	if err != nil {
-		log.Printf("[%s] Failed to verify group membership for %s: %v", isoNow(), device.DeviceID, err)
-		return "", nil, false
-	}
-	if member == nil {
-		log.Printf("[%s] Clearing stale pairing state for %s in group %s", isoNow(), device.DeviceID, redact.Code(pairingCode))
-		if sock := s.socketByID(sid); sock != nil {
-			sock.Leave(socket.Room(pairingCode))
+// handle registers a command of a device that has signed in.
+func (s *Server) handle(sock *socket.Socket, sid, event, limit string, fn func(p map[string]any, ack socket.Ack, d *authenticatedDevice)) {
+	s.onEvent(sock, event, func(args []any) {
+		p, ack := splitArgs(args)
+		if rc := s.rate.CheckSocketRateLimit(sid, limit); !rc.Allowed {
+			ackRateLimited(ack, rc)
+			return
 		}
-		delete(s.pairingCodes, sid)
-		return "", nil, false
-	}
-	return pairingCode, member, true
+		device := s.authenticatedSockets[sid]
+		if device == nil {
+			ackFail(ack, "unauthenticated", "Authentication required")
+			return
+		}
+		if waiting := device.meter.waiting(); waiting > 2*config.MostUnsent {
+			log.Printf("[%s] Device %s does not read its answers", isoNow(), device.DeviceID)
+			go sock.Disconnect(true)
+			return
+		} else if waiting > config.MostUnsent {
+			ackRetry(ack, "capacity", "This connection is too slow for so many answers", 1000)
+			return
+		}
+		fn(p, func(answer []any, err error) {
+			device.meter.add(sizeOf(answer))
+			if ack != nil {
+				ack(answer, err)
+			}
+		}, device)
+	})
+}
+
+func ackStorage(ack socket.Ack, err error) {
+	log.Printf("[%s] Storage failed: %v", isoNow(), err)
+	ackFail(ack, "storage", "The storage of the relay is unavailable")
 }
 
 // emitTo sends an event to one connection. The caller must hold s.mu.
@@ -745,22 +604,21 @@ func (s *Server) currentGroupMembershipLocked(sid string) (string, *store.Device
 // to commands would get lost.
 func (s *Server) emitTo(sid, event string, data map[string]any) {
 	if sock := s.socketByID(sid); sock != nil {
+		if device := s.authenticatedSockets[sid]; device != nil {
+			device.meter.add(sizeOf(data))
+		}
 		sock.Emit(event, data)
 	}
 }
 
-// emitToGroupLocked sends an event to every connected member except one.
-func (s *Server) emitToGroupLocked(code, exceptSID, event string, data map[string]any) {
-	members, err := s.store.GetDevicesByGroup(code)
-	if err != nil {
-		log.Printf("[%s] Failed reading group devices: %v", isoNow(), err)
-		return
+// emitToDevice sends an event to a device if it is connected.
+func (s *Server) emitToDevice(deviceID, event string, data map[string]any) bool {
+	device := s.online[deviceID]
+	if device == nil {
+		return false
 	}
-	for _, member := range members {
-		if member.SocketID != nil && *member.SocketID != exceptSID {
-			s.emitTo(*member.SocketID, event, data)
-		}
-	}
+	s.emitTo(device.SID, event, data)
+	return true
 }
 
 func (s *Server) socketByID(sid string) *socket.Socket {
@@ -777,62 +635,4 @@ func (s *Server) socketByID(sid string) *socket.Socket {
 		}
 	}
 	return nil
-}
-
-// emitDevicesUpdatedForGroup sends devices-updated with full device info.
-func (s *Server) emitDevicesUpdatedForGroup(pairingCode string) {
-	s.emitDevicesUpdatedForGroupMode(pairingCode, true)
-}
-
-// emitDevicesUpdatedForGroupMinimal mirrors the disconnect handler variant.
-func (s *Server) emitDevicesUpdatedForGroupMinimal(pairingCode string) {
-	s.emitDevicesUpdatedForGroupMode(pairingCode, false)
-}
-
-func (s *Server) emitDevicesUpdatedForGroupMode(pairingCode string, includeIdentity bool) {
-	s.emitDevicesUpdatedForGroupExcept(pairingCode, includeIdentity, "")
-}
-
-// The requester reconciles its mutation via the command ACK, not an unsolicited broadcast.
-func (s *Server) emitDevicesUpdatedForGroupExcept(pairingCode string, includeIdentity bool, exceptSID string) {
-	if pairingCode == "" {
-		return
-	}
-	devices, err := s.store.GetDevicesByGroup(pairingCode)
-	if err != nil {
-		log.Printf("[%s] Failed to get devices for group %s: %v", isoNow(), redact.Code(pairingCode), err)
-		return
-	}
-	for _, viewer := range devices {
-		if viewer.SocketID == nil || *viewer.SocketID == "" || *viewer.SocketID == exceptSID {
-			continue
-		}
-		list := make([]map[string]any, 0, len(devices))
-		for _, d := range devices {
-			var action any
-			if kd, err := s.store.GetKnownDevice(d.DeviceID, viewer.DeviceID); err == nil && kd != nil {
-				action = kd.Action
-			}
-			device := map[string]any{
-				"deviceId":               d.DeviceID,
-				"deviceName":             d.DeviceName,
-				"platform":               d.Platform,
-				"isConnected":            d.SocketID != nil,
-				"incomingTransferAction": action,
-			}
-			if includeIdentity {
-				device["publicKey"] = nullableStringValue(d.PublicKey)
-				device["fingerprint"] = nullableStringValue(d.Fingerprint)
-			}
-			list = append(list, device)
-		}
-		s.emitTo(*viewer.SocketID, "devices-updated", map[string]any{"devices": list})
-	}
-}
-
-func nullableStringValue(v *string) any {
-	if v == nil {
-		return nil
-	}
-	return *v
 }

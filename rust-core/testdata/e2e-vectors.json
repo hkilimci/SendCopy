@@ -14,6 +14,408 @@
     ],
     "name": "sample"
   },
+  "keys": [
+    {
+      "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "AwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "AwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "BQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "BQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "BgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "BgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "BwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "BwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "CgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "CgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "CwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "CwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "DAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "DAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "DQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "DQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "DgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "DgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "DwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "DwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "EgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "EgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "EwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "EwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "FAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "FAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "FQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "FQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "FgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": false
+    },
+    {
+      "key": "FgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": false
+    },
+    {
+      "key": "FwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "valid": true
+    },
+    {
+      "key": "FwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
+      "valid": true
+    },
+    {
+      "key": "4P///////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "4P////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "4f///////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "4f////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "4v///////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "4v////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "4////////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "4/////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "5P///////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "5P////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "5f///////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "5f////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "5v///////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "5v////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "5////////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "5/////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "6P///////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "6P////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "6f///////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "6f////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "6v///////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "6v////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "6////////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "6/////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "7P///////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "7P////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "7f///////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "7f////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "7v///////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "7v////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "7////////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "7/////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "8P///////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "8P////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "8f///////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "8f////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "8v///////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "8v////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "8////////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "8/////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "9P///////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "9P////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "9f///////////////////////////////////////38=",
+      "valid": false
+    },
+    {
+      "key": "9f////////////////////////////////////////8=",
+      "valid": false
+    },
+    {
+      "key": "9v///////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "9v////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "9////////////////////////////////////////38=",
+      "valid": true
+    },
+    {
+      "key": "9/////////////////////////////////////////8=",
+      "valid": true
+    },
+    {
+      "key": "JuiVj8KyJ7BFw/SJ8u+Y8NXfrAXTxjM5sTgCiG1T/AU=",
+      "valid": false
+    },
+    {
+      "key": "JuiVj8KyJ7BFw/SJ8u+Y8NXfrAXTxjM5sTgCiG1T/IU=",
+      "valid": false
+    },
+    {
+      "key": "xxdqcD1N2E+6PAt2DRBnDyogU/osOczGTsf9d5KsA3o=",
+      "valid": false
+    },
+    {
+      "key": "xxdqcD1N2E+6PAt2DRBnDyogU/osOczGTsf9d5KsA/o=",
+      "valid": false
+    }
+  ],
   "login": {
     "challenge": "challenge",
     "origin": "wss://relay.example",
@@ -342,6 +744,7 @@
       "record": "AAABBAAAABVzZW5kY29weS9lMmUvMS9yZWNvcmQAAAAgEeU54HfVMJx9PRDmQQWiKuqAWDPIurrctgLPKoZ3HNkAAAAIAAAAAAAAAAoAAAAgRcO49QW3AdyI0JzcNgJ08OTIA1R5YSz2oQrWGuPEZVMAAAADYWRkAAAAIOxNgbCRHqez/URRhZjrAe2iuGkRVy27CgVvmurMIhRTAAAAIBUWcFCADa5od1pbqvdT0feJiLR9kg+qzABgvVcJjJZ1AAAAIDMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzAAAAIAoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKAAAAQDxa+mmaWmLnSPM6QV4N2huwiwsu4/h5V7N+02aVBi3xQQ0eJDqaYSp5yYWVwPo3tADtPWgMnl6iY9QOGWbkrgo="
     }
   ],
+  "session": "AAAAbgAAABZzZW5kY29weS9lMmUvMS9zZXNzaW9uAAAAIOxNgbCRHqez/URRhZjrAe2iuGkRVy27CgVvmurMIhRTAAAAIAkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJAAAACAAAAAAAAAAHAAAAQBnjzAbUHBwhx9i35nfsBWM1WZNgV9dchzkVxTLgh2x5IeOtKKmmb2jhYqqtmFPZEOzdVOnG6+GCvYDvPjnMpgM=",
   "signatures": [
     {
       "key": "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",

@@ -13,11 +13,14 @@ Bridges: `rust-core/native/swift`, `rust-core/native/android`, `rust-core/native
 
 ## Host contract
 
+This is ABI version 4, for the end-to-end encryption. The apps still use the commands of version 3; [the plan](auto-send-plani.md) says when each of them changes.
+
 ### Engine and threads
 
-- Create one engine and one Ed25519 seed. Keep the seed in Keychain, Android Keystore-backed storage or Windows DPAPI-protected storage, and never log it.
-- The core derives a key for each relay from the seed, so that no relay can sign in to another one as this device. The address of the relay is a part of it. All addresses of the device itself (`localhost`, `127.0.0.1`) count as one relay, and the relay of SendCopy uses the seed itself.
-- `sc_engine_connect` once per session. After that the core reconnects and rejoins the group by itself; the host must not open a second connection. If `reattach` fails for another reason than `membership_unavailable`, disconnect and try again later, so that the device never looks online without its group.
+- Create one engine and one seed with `sc_seed_generate`. Keep the seed in Keychain, Android Keystore-backed storage or Windows DPAPI-protected storage, and never log it. It opens the state of the device.
+- The configuration of `sc_engine_connect` names a folder, `stateDirectory`. The core alone writes there: its keys, the member log, the saved devices and the open transfers, all encrypted with the seed. Leave the folder out of backups. Only one engine can use it at a time; another one gets the reason `state_in_use`.
+- The reason `state_damaged` means that the seed does not fit the folder or that the state cannot be read. Ask the user, and then connect with `reset: true`. The device is a new one after that and has to join its group again.
+- `sc_engine_connect` once per session. After that the core reconnects and catches up with its group by itself; the host must not open a second connection. The reason `wrong_origin` means that the relay does not know its own address (`RELAY_ORIGINS`).
 - `disconnect` does not stop a `sc_engine_connect` that is still running. The core finishes it and is connected afterwards. A host that lets the user end an attempt must check after the attempt whether the connection is still wanted, and otherwise call `disconnect` again.
 - Commands block and may overlap on one engine. Use one thread for short commands, one for `next_event`, and one per running transfer. Never call from the UI thread.
 - Transfers run on the calling thread. Give it a large stack (the Mac client uses 8 MB); debug builds overflow 512 KB.
@@ -32,19 +35,47 @@ Bridges: `rust-core/native/swift`, `rust-core/native/android`, `rust-core/native
 | Event | Do |
 |---|---|
 | `core-offline` | Show offline. Running transfers continue on their own after a short outage |
-| `core-resync` | Connected again, or the event queue overflowed. Read everything again: `pending_offers`, `one_time_status`, and `reattach` if `cause` is `overflow`. If that `reattach` fails, disconnect and connect again. `membership: "lost"` means that this device is no longer in the group |
-| `transfer-v2-offers` | Replace the whole offer list with `pending_offers`. An offer that is gone was withdrawn or has expired |
-| `one-time-file-ready-to-send` | Someone entered the code: start `send_resumable_file` with route `one-time` |
-| `clipboard-incoming` | Show the text offer with its sender. The relay drops it after two minutes without an answer, and sends no event for that |
-| `devices-updated`, `device-removed`, `clipboard-update` | Update the UI |
+| `core-resync` | Connected again, or the event queue overflowed. Read everything again: `devices`, `meeting`, `join_requests`, `pending_offers` |
+| `devices-changed` | Replace everything about devices with `devices` |
+| `offers-changed` | Replace the whole offer list with `pending_offers`. An offer that is gone was withdrawn or has expired |
+| `requests-changed` | Read `join_requests` |
+| `meeting` | The user has to do something, or the meeting is over. See [Meetings](#meetings) |
+| `member-added` | `{deviceId, deviceName, addedBy}`. Show it. Without `addedBy` this device added it, so offer `undo_join` |
+| `removed-from-group` | `{by}`. The core has forgotten the group already |
+
+These events carry content. The core keeps up to 64 of them; it refuses more, and then the sender hears that the text did not arrive:
+
+| Event | Data |
+|---|---|
+| `text` | `{messageId, deviceId, deviceName, text}` |
+| `text-waiting` | The same, but the user has to agree first: `answer_text`. The last 16 wait until the app ends |
+| `text-answered` | `{messageId, deviceId, deviceName, accepted}` for a text of this device that was `waiting` |
+
+### Meetings
+
+Two devices meet once, and then they know each other's key. `enter_code` takes whatever the user typed or scanned: the four words or the QR code of a group, or the six digits or the QR code for one file. `show_group_code` and `create_one_time_code` return `{qr, code, validitySeconds}` to show; call `hide_code` when the window closes. A QR code works for one device and needs no further step.
+
+After typed codes the event `meeting` (and the command of the same name) has `{stage, purpose, role}`, with `purpose` `join` or `transfer` and `role` `guest` or `host`:
+
+| Stage | Show |
+|---|---|
+| `waiting` | The other device has to act. A request to join waits for up to an hour while the app is open |
+| `show-number` | Guest: `number`, six digits. The user types them on the other device |
+| `enter-number` | Host: a field for the number and `deviceName`. Say that the number is on the screen of the new device, and never show one here. `enter_number` |
+| `confirm` | Guest: ask whether the other device has accepted the number. `confirm_number` only after a yes of the user |
+| `finishing` | A moment of patience |
+| `done` | `{deviceId, deviceName, platform}`. After a `transfer` the host sends the file now with `send_file` |
+| `failed` | `{reason, message}` |
+
+A member sees typed requests in `join_requests` without any name, because nothing is known about the device yet. `open_request` starts the meeting, `decline_request` ends it. `cancel_meeting` works in every stage but `finishing`, where the reason is `too_late` once both devices have agreed: `done` or `failed` follows in a moment, and `undo_join` takes it back. After three failures within ten minutes the core refuses new meetings with `retry_later`.
 
 ### Transfers
 
-- Save the transfer ID, path and target before `send_resumable_file`, and the offer and destination before `receive_resumable_file`. Repeating the same command with the same ID continues where it stopped, also after an app restart.
+- Save the transfer ID, path and target before `send_file`, and the ID and destination before `receive_file`. The core keeps the key of the file itself. Repeating the same command with the same ID continues where it stopped, also after an app restart.
 - Let received content reach durable storage before deleting it. A clipboard bundle stays on disk until its content is in the saved history. Until then the same transfer returns the content again.
 - "Receive all" covers the files of one sender until two minutes after the last transfer under it. A file that the user accepts alone does not extend it.
 - One stopped transfer must not block others. Send files to one device one after another, and to different devices at the same time. Receiving never waits.
-- `pending_offers` lists offers; `reject_resumable` declines one. `discard_resumable` ends a transfer for both devices and deletes its partial file; the local part also works offline.
+- `pending_offers` lists offers; `reject_transfer` declines one. `discard_transfer` ends a transfer for both devices and deletes its partial file; the local part also works offline.
 
 ### Errors
 
@@ -55,7 +86,7 @@ A failed command returns `{code, message, reason?, retryAfterMs?, transferId?}`.
 | `transport`, `disconnected`, `timeout`, `retry_later`, `busy` | Continue later with the same ID, without asking the user |
 | `delivery_unknown` | The other side may be finished. Keep the ID and repeat; never start a new transfer automatically |
 | `cancelled` | Cancelled on this device |
-| `declined`, `peer_cancelled`, `not_accepted`, `expired`, `unavailable` | The ID is closed for good. Sending again needs a new ID and the user's decision. A one-time code is valid for one ID, so such a transfer ends and needs a new code |
+| `declined`, `peer_cancelled`, `not_accepted`, `expired`, `unavailable`, `removed` | The ID is closed for good. `removed` means that one of the devices left the group or deleted the other one. Sending again needs a new ID and the user's decision. A one-time code is valid for one ID, so such a transfer ends and needs a new code |
 | `conflict`, or `integrity` for a transfer that this device sends | The file has changed since the transfer started. Sending the new version needs a new ID |
 | `destination_exists` | Repeat with the same ID and another destination |
 | `too_large`, `quota_exceeded`, `relay_full` | The relay does not carry the file, and the devices did not reach each other for 10 minutes. Stop, show the message and offer to retry with the same ID |
@@ -64,19 +95,20 @@ A failed command returns `{code, message, reason?, retryAfterMs?, transferId?}`.
 
 If the received content is already saved on this device, an error never means that the transfer failed. Continue later after connection trouble, repeat after `delivery_unknown`, and end the transfer as saved after every other error.
 
-`receive_resumable_file` returns `confirmation: "confirmed"`, or `"saved_unconfirmed"` if the file is saved but the sender does not know yet. Repeat the command later to confirm. `"saved_closed"` means that the file is saved and that the relay has closed the transfer, so there is nothing left to confirm: keep the content and end the transfer.
+`receive_file` returns `confirmation: "confirmed"`, or `"saved_unconfirmed"` if the file is saved but the sender does not know yet. Repeat the command later to confirm. `"saved_closed"` means that the file is saved and that the relay has closed the transfer, so there is nothing left to confirm: keep the content and end the transfer.
 
 ### Commands
 
-- Pairing: `generate_pairing_code` (with `approval: true` each new device needs a member's yes), `pair`, `reattach` (existing membership only), `leave_group`, `remove_device`, `update_device_info` (also without a group; after `core-resync`, send it again if the user changed the name meanwhile, because the core signs in with the old one). `open_pairing` lets new devices join without approval for 10 minutes; no app uses it.
-- Joining: `pair` fails with the reason `approval_required` when a member must accept the device first. Then wait for the event `join-answered`, or ask with `join_state`, and send `pair` again after `approved`. `cancel_join` withdraws the request. Members read `join_requests` after `join-requests-changed` and answer with `answer_join`. Save the code of a pending request, because it must survive a restart. If `pair` fails for another reason after `approved`, the group is full, for example: end the request, because each new attempt gets the same answer.
-- A pairing code is four lowercase words joined by `-`. Do not show it on the page of the devices. A button opens a dialog with a QR code, whose content is the plain code, the four words, and the buttons Copy and Done. A copied code stays out of the history and out of the group. Give each word its own box: a space or hyphen goes to the next box, and a pasted code fills all four.
-- Known devices: `known_devices`, `contacts` (devices of the last codes that are not saved), `add_known_device`, `update_known_device` (action, tag), `delete_known_device`. Read both lists again after `known-devices-changed`.
-- Text: `send_text`, `send_text_to_group`, `clipboard_accept`, `clipboard_reject`.
-- Files: `send_resumable_file` (path, name, targetDeviceId, transferId, route `paired`/`known`/`one-time`, optional oneTimeCode, disableLan, lanBind), `receive_resumable_file` (offer, destination, optional spareBytes: free space that the app needs besides the file, for example for a copy), `pending_offers`, `resumable_status`, `reject_resumable`, `cancel_resumable`, `discard_resumable`.
+- `devices` returns `{device, group, saved, contacts}`. `group` is null or `{pairingCode, isStopped, warning, members}`, and `saved` has `{rule, tag}` for each device. `warning` means that the devices know different versions of the group: name the device in it if there is one, and offer to leave the group. Names come from the devices themselves and are verified.
+- Group: `create_group`, `leave_group`, `remove_device`, `undo_join` (takes back the addition of a device, with everybody that came in through it). If `leave_group` fails, offer `forget_group`: it always works and changes only this device. The words of the group change after each removal.
+- The words of a group are four lowercase words joined by `-`. Do not show them on the page of the devices. A button opens a dialog with the QR code, the four words, and the buttons Copy and Done. Copied words stay out of the history and out of the group. Give each word its own box: a space or hyphen goes to the next box, and a pasted code fills all four.
+- Saved devices: `save_device` (deviceId, rule `ask`, `allow` or `deny`, optional tag) for one of `contacts` or a member, `update_device`, `forget_device`. The rule is about what the other device sends here. To send in both directions, both users save the other device. `isConnected` is true if this device can send to it now.
+- `rename` (deviceName, platform) also works without a group.
+- Text: `send_text` (deviceId, text) and `send_text_to_group` return `{deviceId, state, messageId}` for each device. `state` is `received`, `waiting` (the other user has to agree), `offline`, or `unconfirmed`: no receipt came within 15 seconds, so say that the text may not have arrived. A text has at most 400,000 bytes.
+- Files: `send_file` (transferId, deviceId, path, name, optional mediaType, content `file` or `clipboard`, disableLan, lanBind) takes the way that the devices have: group, saved device or one-time code. `receive_file` (transferId, destination, optional spareBytes: free space that the app needs besides the file, for example for a copy). `pending_offers` returns `{transferId, senderDeviceId, senderDeviceName, fileName, mediaType, content, fileSize, needsApproval, expiresAt}`; the file name is only a text for people and never a path. Also `transfer_status`, `reject_transfer`, `cancel_transfer`, `discard_transfer`.
 - Relay traffic: `relay_usage` returns `{groupBytes, groupLimit?, resetsAt}`. Without `groupLimit` the relay does not limit groups, and the settings show nothing. The traffic of all groups is only in the Monitor. The days of the relay are in UTC. The event `relay-usage-warning` has the same fields; tell the user once.
 - The apps have no size limit of their own. The core checks the free space of the receiver.
-- One-time codes: `create_one_time_file`, `claim_one_time_transfer`, `one_time_status`. Text and images are sent by code as a clipboard bundle; the relay stores no text. Neither device needs a group. Three codes a minute can be entered per connection.
+- One-time codes: text and images are sent by code as a clipboard bundle. Neither device needs a group. Three codes a minute can be entered per connection.
 - Local: `pack_clipboard_bundle`, `unpack_clipboard_bundle`, `lan_addresses`, `disconnect`.
 
 ## Releases

@@ -1,10 +1,10 @@
-//! C ABI v3. The host owns credential storage and calls the blocking
+//! C ABI v4. The host owns credential storage and calls the blocking
 //! connect/command APIs off the UI thread. Commands on one handle may overlap:
 //! a host sends, receives and waits for events on separate threads. Handles are
 //! registry IDs rather than exposed Rust addresses.
 use crate::{
-    available_lan_ipv4, remove_partial, Client, DeviceAction, DeviceInfo, Error, FileRoute,
-    Identity, LanPreference, Result, ResumableOffer, ResumableOptions, TransferControl,
+    available_lan_ipv4, e2e, remove_partial, Client, Content, Error, FileToSend, LanPreference, Result, Rule, Settings,
+    TransferControl, TransferOptions,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -121,8 +121,8 @@ fn to_json(value: impl Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|_| Error::Protocol("cannot encode response".into()))
 }
 
-fn options(request: &Value) -> Result<ResumableOptions> {
-    let mut options = ResumableOptions::default();
+fn options(request: &Value) -> Result<TransferOptions> {
+    let mut options = TransferOptions::default();
     if let Some(bind) = request["lanBind"].as_str() {
         options.lan_preference = LanPreference::Bind(bind.parse()
             .map_err(|_| Error::Invalid("invalid LAN IPv4 address".into()))?);
@@ -182,7 +182,7 @@ impl Drop for Transfer<'_> {
 
 /// ABI version, not server protocol version.
 #[no_mangle]
-pub extern "C" fn sc_abi_version() -> u32 { 3 }
+pub extern "C" fn sc_abi_version() -> u32 { 4 }
 
 #[no_mangle]
 pub extern "C" fn sc_engine_create() -> u64 {
@@ -195,24 +195,33 @@ pub extern "C" fn sc_engine_create() -> u64 {
     })).unwrap_or(0)
 }
 
-/// Write a new 32-byte private seed into host-owned secure-storage input.
-/// The host must persist it once, never log it, and clear transient copies.
+/// Writes 32 random bytes into a buffer of the host, which keeps them in the
+/// secure storage of the system. They open the state of this device, so the host
+/// stores them once, never logs them, and clears its copies.
+///
+/// # Safety
+/// `out` is a writable buffer of `length` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn sc_seed_generate(out: *mut u8, length: usize) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
         if out.is_null() || length != 32 { return 0; }
-        let seed = Zeroizing::new(Identity::generate_seed());
-        std::ptr::copy_nonoverlapping(seed.as_ptr(), out, 32);
+        let key: Zeroizing<[u8; 32]> = Zeroizing::new(e2e::random());
+        std::ptr::copy_nonoverlapping(key.as_ptr(), out, 32);
         1
     })).unwrap_or(0)
 }
 
-/// Configuration JSON: server, deviceId, deviceName, platform. Seed is a
-/// separate raw 32-byte buffer, never serialized to JSON.
+/// Configuration JSON: server, stateDirectory, deviceName, platform, reset?. The
+/// core keeps its state encrypted in the directory, which belongs to it alone
+/// and stays out of backups. The key from `sc_seed_generate` is a separate raw
+/// buffer, never serialized to JSON.
+///
+/// # Safety
+/// `config` and `key` are readable buffers of the given lengths for this call.
 #[no_mangle]
 pub unsafe extern "C" fn sc_engine_connect(
     handle: u64, config: *const u8, config_length: usize,
-    seed: *const u8, seed_length: usize,
+    key: *const u8, key_length: usize,
 ) -> *mut c_char {
     output(|| {
         let engine = get(handle)?;
@@ -220,16 +229,17 @@ pub unsafe extern "C" fn sc_engine_connect(
         if engine.client().is_some() {
             return Err(Error::Invalid("disconnect before reconnecting".into()));
         }
-        if seed.is_null() || seed_length != 32 { return Err(Error::Invalid("invalid seed buffer".into())); }
-        let local = Zeroizing::new(<[u8; 32]>::try_from(slice::from_raw_parts(seed, seed_length))
-            .map_err(|_| Error::Invalid("invalid seed length".into()))?);
+        if key.is_null() || key_length != 32 { return Err(Error::Invalid("invalid key buffer".into())); }
+        let key = Zeroizing::new(<[u8; 32]>::try_from(slice::from_raw_parts(key, key_length))
+            .map_err(|_| Error::Invalid("invalid key length".into()))?);
         let config = read_json(config, config_length)?;
-        let identity = Identity::from_seed(DeviceInfo::new(
-            string(&config,"deviceId")?, string(&config,"deviceName")?, string(&config,"platform")?,
-        )?, &local)?;
-        let server = string(&config,"server")?;
-        let client = runtime()?.block_on(Client::connect(server, &identity))?;
-        let result = json!({"device":client.device(),"fingerprint":client.fingerprint()});
+        let settings = Settings {
+            server: string(&config,"server")?.into(), folder: string(&config,"stateDirectory")?.into(),
+            name: string(&config,"deviceName")?.into(), platform: string(&config,"platform")?.into(),
+            reset: config["reset"].as_bool().unwrap_or(false),
+        };
+        let client = runtime()?.block_on(Client::connect(&settings, &key))?;
+        let result = json!({"device":client.device()});
         engine.replace_client(Some(client));
         Ok(result)
     })
@@ -253,112 +263,82 @@ async fn dispatch(engine: &Engine, request: Value) -> Result<Value> {
     if op == "unpack_clipboard_bundle" {
         return to_json(crate::clipboard_bundle::unpack(Path::new(string(&request,"path")?),Path::new(string(&request,"directory")?))?);
     }
-    if op == "discard_resumable" {
+    if op == "discard_transfer" {
         // The local part also works offline.
         if let Some(destination) = request["destination"].as_str() {
             remove_partial(string(&request,"transferId")?,Path::new(destination)).await?;
         }
     }
     let client = engine.client().ok_or(Error::Disconnected)?;
+    let done = |()| Value::Null;
     match op {
-        "generate_pairing_code" => Ok(json!({"pairingCode":
-            if request["approval"].as_bool().unwrap_or(false) { client.generate_closed_pairing_code().await? }
-            else { client.generate_pairing_code().await? }})),
-        "join_state" => Ok(json!({"state":client.join_state(string(&request,"pairingCode")?).await?})),
-        "cancel_join" => { client.cancel_join().await?; Ok(Value::Null) }
-        "join_requests" => client.join_requests().await,
-        "answer_join" => {
-            let accept = request["accept"].as_bool().ok_or_else(|| Error::Invalid("missing accept".into()))?;
-            client.answer_join(string(&request,"deviceId")?,accept).await?;
-            Ok(Value::Null)
-        }
-        "open_pairing" => client.open_pairing().await,
-        "pair" => client.pair(string(&request,"pairingCode")?).await,
-        "reattach" => { client.reattach(string(&request,"pairingCode")?).await?; Ok(Value::Null) }
-        "leave_group" => { client.leave_group().await?; Ok(Value::Null) }
-        "remove_device" => { client.remove_device(string(&request,"deviceId")?).await?; Ok(Value::Null) }
-        "update_device_info" => {
-            client.update_device_info(string(&request,"deviceName")?.into(),string(&request,"platform")?.into()).await?;
-            Ok(Value::Null)
-        }
-        "known_devices" => client.known_devices().await,
-        "relay_usage" => client.relay_usage().await,
-        "check_known_device" => client.check_known_device(string(&request,"deviceId")?).await,
-        "add_known_device" => {
-            let device: DeviceInfo = serde_json::from_value(request["device"].clone())
-                .map_err(|_| Error::Invalid("invalid device".into()))?;
-            let action: DeviceAction = serde_json::from_value(request["action"].clone())
-                .map_err(|_| Error::Invalid("invalid device action".into()))?;
-            client.add_known_device(&device,request["fingerprint"].as_str(),action,request["tag"].as_str()).await
-        }
-        "set_known_device_action" => {
-            let action: DeviceAction = serde_json::from_value(request["action"].clone())
-                .map_err(|_| Error::Invalid("invalid device action".into()))?;
-            client.set_known_device_action(string(&request,"knownDeviceId")?,action).await?;
-            Ok(Value::Null)
-        }
-        "update_known_device" => {
-            let action: Option<DeviceAction> = serde_json::from_value(request["action"].clone())
-                .map_err(|_| Error::Invalid("invalid device action".into()))?;
-            client.update_known_device(string(&request,"knownDeviceId")?,action,request["tag"].as_str()).await?;
-            Ok(Value::Null)
-        }
-        "contacts" => client.contacts().await,
-        "delete_known_device" => { client.delete_known_device(string(&request,"knownDeviceId")?).await?; Ok(Value::Null) }
-        "send_text" => client.send_text(string(&request,"targetDeviceId")?,string(&request,"text")?,
-            request["knownDevice"].as_bool().unwrap_or(false)).await,
-        "send_text_to_group" => client.send_text_to_group(string(&request,"text")?).await,
-        "clipboard_accept" => { client.accept_clipboard(string(&request,"offerId")?).await?; Ok(Value::Null) }
-        "clipboard_reject" => { client.reject_clipboard(string(&request,"offerId")?).await?; Ok(Value::Null) }
         "next_event" => {
             let event = client.next_event(timeout(&request)).await?;
             Ok(json!({"name":event.name,"data":event.data}))
         }
-        "create_one_time_file" => client.create_one_time_file(string(&request,"name")?,request["fileSize"].as_u64().ok_or_else(||Error::Invalid("missing fileSize".into()))?,request["mimeType"].as_str()).await,
-        "claim_one_time_transfer" => client.claim_one_time_transfer(string(&request,"code")?).await,
-        "one_time_status" => client.one_time_status(string(&request,"code")?).await,
-        "pending_offers" => to_json(client.pending_offers(ResumableOptions::default()).await?),
-        "resumable_status" => to_json(client.resumable_status(string(&request,"transferId")?,ResumableOptions::default()).await?),
-        "reject_resumable" => {
-            client.reject_resumable(string(&request,"transferId")?,ResumableOptions::default()).await?;
-            Ok(Value::Null)
+        // Devices
+        "devices" => Ok(client.devices()),
+        "rename" => client.rename(string(&request,"deviceName")?,string(&request,"platform")?).await.map(done),
+        "create_group" => client.create_group().await.map(done),
+        "leave_group" => client.leave_group().await.map(done),
+        "forget_group" => client.forget_group().await.map(done),
+        "remove_device" => client.remove_device(string(&request,"deviceId")?).await.map(done),
+        "undo_join" => client.undo_join(string(&request,"deviceId")?).await.map(done),
+        "save_device" => client.save_device(string(&request,"deviceId")?,Rule::parse(string(&request,"rule")?)?,request["tag"].as_str().unwrap_or("")).await.map(done),
+        "update_device" => {
+            let rule = request["rule"].as_str().map(Rule::parse).transpose()?;
+            client.update_device(string(&request,"deviceId")?,rule,request["tag"].as_str()).await.map(done)
         }
-        "cancel_resumable" => {
-            client.cancel_resumable(string(&request,"transferId")?,ResumableOptions::default()).await?;
-            Ok(Value::Null)
+        "forget_device" => client.forget_device(string(&request,"deviceId")?).await.map(done),
+        // Meetings
+        "meeting" => Ok(client.meeting()),
+        "enter_code" => client.enter_code(string(&request,"code")?).await,
+        "confirm_number" => client.confirm_number().await.map(done),
+        "cancel_meeting" => client.cancel_meeting().await.map(done),
+        "show_group_code" => client.show_group_code().await,
+        "create_one_time_code" => client.create_one_time_code().await,
+        "hide_code" => { client.hide_code(); Ok(Value::Null) }
+        "join_requests" => Ok(client.join_requests()),
+        "open_request" => client.open_request(string(&request,"meetingId")?).await.map(done),
+        "decline_request" => client.decline_request(string(&request,"meetingId")?).await.map(done),
+        "enter_number" => client.enter_number(string(&request,"number")?).await.map(done),
+        // Texts
+        "send_text" => to_json(client.send_text(string(&request,"deviceId")?,string(&request,"text")?).await?),
+        "send_text_to_group" => to_json(client.send_text_to_group(string(&request,"text")?).await?),
+        "answer_text" => {
+            let accept = request["accept"].as_bool().ok_or_else(|| Error::Invalid("missing accept".into()))?;
+            Ok(json!({"text":client.answer_text(string(&request,"messageId")?,accept).await?}))
         }
-        "discard_resumable" => {
-            client.discard_resumable(string(&request,"transferId")?,None,ResumableOptions::default()).await?;
-            Ok(Value::Null)
-        }
-        "send_resumable_file" => {
-            let id=string(&request,"transferId")?;
-            let transfer=engine.begin(id,"send")?;
-            let target_device_id=string(&request,"targetDeviceId")?.to_owned();
-            let route=match request["route"].as_str().unwrap_or("paired") {
-                "paired"=>FileRoute::Paired{target_device_id},
-                "known"=>FileRoute::Known{target_device_id},
-                "one-time"=>FileRoute::OneTime{target_device_id,code:string(&request,"oneTimeCode")?.into()},
-                _=>return Err(Error::Invalid("unknown file route".into())),
+        // Files
+        "relay_usage" => client.relay_usage().await,
+        "pending_offers" => to_json(client.pending_offers(TransferOptions::default()).await?),
+        "transfer_status" => to_json(client.transfer_status(string(&request,"transferId")?,TransferOptions::default()).await?),
+        "reject_transfer" => client.reject_transfer(string(&request,"transferId")?,TransferOptions::default()).await.map(done),
+        "cancel_transfer" => client.cancel_transfer(string(&request,"transferId")?,TransferOptions::default()).await.map(done),
+        "discard_transfer" => client.discard_transfer(string(&request,"transferId")?,None,TransferOptions::default()).await.map(done),
+        "send_file" => {
+            let id = string(&request,"transferId")?;
+            let transfer = engine.begin(id,"send")?;
+            let file = FileToSend {
+                transfer_id: id, device_id: string(&request,"deviceId")?, path: Path::new(string(&request,"path")?), name: string(&request,"name")?,
+                media_type: request["mediaType"].as_str().unwrap_or(""), content: Content::parse(request["content"].as_str().unwrap_or("file"))?,
             };
-            let file=Box::pin(client.send_resumable_file_on_route(Path::new(string(&request,"path")?),string(&request,"name")?,
-                route,id,options(&request)?,&transfer.control,|bytes,total|transfer.progress(bytes,total))).await?;
-            to_json(file)
+            to_json(Box::pin(client.send_file(file,options(&request)?,&transfer.control,|bytes,total|transfer.progress(bytes,total))).await?)
         }
-        "receive_resumable_file" => {
-            let offer:ResumableOffer=serde_json::from_value(request["offer"].clone())
-                .map_err(|_|Error::Invalid("invalid resumable offer".into()))?;
-            let id=offer.transfer_id.clone();
-            let transfer=engine.begin(&id,"receive")?;
-            let file=Box::pin(client.receive_resumable_file(offer,Path::new(string(&request,"destination")?),
-                options(&request)?,&transfer.control,|bytes,total|transfer.progress(bytes,total))).await?;
-            to_json(file)
+        "receive_file" => {
+            let id = string(&request,"transferId")?;
+            let transfer = engine.begin(id,"receive")?;
+            to_json(Box::pin(client.receive_file(id,Path::new(string(&request,"destination")?),
+                options(&request)?,&transfer.control,|bytes,total|transfer.progress(bytes,total))).await?)
         }
         _ => Err(Error::Invalid("unknown command".into())),
     }
 }
 
 /// Blocking command. Commands on the same handle may run at the same time.
+///
+/// # Safety
+/// `input` is a readable buffer of `length` bytes for this call.
 #[no_mangle]
 pub unsafe extern "C" fn sc_engine_call(handle: u64, input: *const u8, length: usize) -> *mut c_char {
     output(|| {
@@ -409,8 +389,8 @@ pub extern "C" fn sc_engine_close(handle: u64) -> i32 {
     })).unwrap_or(0)
 }
 
-/// Safety: pointer must be a non-null string returned by this ABI, exactly
-/// once. Null is accepted as a no-op. Never free it via the host allocator.
+/// # Safety
+/// `pointer` must be a non-null string returned by this ABI, exactly once. Null is accepted as a no-op. Never free it via the host allocator.
 #[no_mangle]
 pub unsafe extern "C" fn sc_string_free(pointer: *mut c_char) {
     if !pointer.is_null() { drop(CString::from_raw(pointer)); }
@@ -432,16 +412,16 @@ mod tests {
 
     #[test]
     fn abi_lifecycle_and_errors_are_explicit() {
-        assert_eq!(sc_abi_version(), 3);
+        assert_eq!(sc_abi_version(), 4);
         let handle = sc_engine_create();
         assert_ne!(handle,0);
-        let mut seed = [0;32];
-        assert_eq!(unsafe {sc_seed_generate(seed.as_mut_ptr(), seed.len())},1);
-        assert_ne!(seed,[0;32]);
+        let mut key = [0;32];
+        assert_eq!(unsafe {sc_seed_generate(key.as_mut_ptr(), key.len())},1);
+        assert_ne!(key,[0;32]);
         assert_eq!(take(sc_engine_progress(handle))["value"],json!({}));
         let bad = take(unsafe {sc_engine_call(handle,b"{".as_ptr(),1)});
         assert_eq!(bad["error"]["code"],"invalid_input");
-        let input = br#"{"op":"known_devices"}"#;
+        let input = br#"{"op":"devices"}"#;
         assert_eq!(take(unsafe {sc_engine_call(handle,input.as_ptr(),input.len())})["error"]["code"],"disconnected");
         assert_eq!(sc_engine_close(handle),1);
         assert_eq!(sc_engine_close(handle),0);

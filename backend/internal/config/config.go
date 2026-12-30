@@ -12,18 +12,19 @@ const (
 	// TransferTimeout is the idle deadline of an accepted transfer. Receiver
 	// progress renews it, up to TransferMaxLifetime after the offer.
 	TransferTimeout     = 10 * time.Minute
-	TransferMaxLifetime = 12 * time.Hour
-	// DirectTransferTimeout and DirectMaxLifetime replace them while the relay
-	// may not carry the file, so that both devices have time to come back to
-	// the same network.
+	TransferMaxLifetime = 7 * 24 * time.Hour
+	// DirectTransferTimeout replaces it while the relay may not carry the file,
+	// so that both devices have time to come back to the same network.
 	DirectTransferTimeout = 24 * time.Hour
-	DirectMaxLifetime     = 7 * 24 * time.Hour
 	// VerifyRate is the slowest expected speed in bytes per second at which a
 	// receiver checks a complete file. It makes no progress meanwhile.
 	VerifyRate = 20 * 1024 * 1024
 	// TransferReceiptRetention keeps terminal states readable, so a peer that
 	// lost the last reply can still learn the outcome.
 	TransferReceiptRetention = time.Hour
+	// SignedReceiptRetention is how long the receipt of a complete file waits
+	// for a sender that is offline.
+	SignedReceiptRetention = 7 * 24 * time.Hour
 
 	// MaxFileSize only rejects nonsense. The real limit of a direct transfer is
 	// the free space of the receiver.
@@ -31,6 +32,9 @@ const (
 	// MaxRelayFileSize is the largest file that may use the relay.
 	MaxRelayFileSize = int64(50) << 30 // 50 GB
 	ChunkSize        = 256 * 1024      // 256KB
+	// ChunkOverhead is what an encrypted chunk is longer than its part of the
+	// file: the nonce and the tag.
+	ChunkOverhead = 40
 	// TransferWindow is how many chunks past the receiver's durable cursor may
 	// be in flight. It decouples throughput from the round-trip time.
 	TransferWindow = 16
@@ -42,6 +46,7 @@ const (
 	// TransferMaxWait bounds how long a status or pull request is parked.
 	TransferMaxWait = 25 * time.Second
 
+	// TransferMaxRows limits how many finished transfers the relay remembers.
 	TransferMaxRows              = 100000
 	TransferMaxOpen              = 4096
 	TransferMaxOpenPerIP         = 64
@@ -54,10 +59,8 @@ const (
 	OneTimeTransferValidity = 60 * time.Second
 	// OneTimeClaimValidity is how long a claimed code waits for the creator to
 	// prepare the file and offer it.
-	OneTimeClaimValidity           = 10 * time.Minute
-	OneTimeTransferCodeLength      = 6
-	OneTimeTransferMaxFailedClaims = 5
-	OneTimeTransferLockDuration    = 5 * time.Minute
+	OneTimeClaimValidity      = 10 * time.Minute
+	OneTimeTransferCodeLength = 6
 )
 
 // Authentication settings.
@@ -72,37 +75,46 @@ const (
 	MaxClaimFailuresGlobal = 100
 )
 
-// Device limits.
-type DeviceLimits struct {
-	GroupDevices int
-	KnownDevices int
-}
-
-const DefaultSubscriptionType = "free"
-
-var DeviceLimitsByType = map[string]DeviceLimits{
-	"free": {GroupDevices: 5, KnownDevices: 50},
-}
+// KnownDevices is how many devices one device can save.
+const KnownDevices = 50
 
 // WebSocket settings.
 const MaxHTTPBufferSize = 512 * 1024 // 512KB - Safe for 256KB chunks + overhead
 
 // Pairing settings.
 const (
-	PairingCodeWordCount = 4
-	// PairingJoinWindow is how long new devices can join with a pairing code.
-	// Members stay paired; any of them can open the window again.
-	PairingJoinWindow         = 10 * time.Minute
+	PairingCodeWordCount      = 4
 	MaxCodeGenerationAttempts = 10
-	// JoinRequestValidity is how long a device waits for the approval of a
-	// member, and how long an approval waits for the device.
+	// JoinRequestValidity is how long a device waits until somebody opens its
+	// request to join.
 	JoinRequestValidity     = time.Hour
 	MaxJoinRequestsPerGroup = 10
+	// MaxQRRequestsPerDevice is how many devices may ask the one that shows a QR
+	// code at the same time. Only one of them has scanned it.
+	MaxQRRequestsPerDevice = 4
+	// MaxListedRequests keeps the answer small, whoever asks how often.
+	MaxListedRequests = 20
+	// MeetingValidity is how long two devices have to finish a meeting.
+	MeetingValidity = 2 * time.Minute
+	// MaxMeetingMessage limits each message of a meeting.
+	MaxMeetingMessage = 2 * 1024
+	// AnswerValidity is how long a device may answer a message.
+	AnswerValidity = 24 * time.Hour
+	// MostUnsent is how many bytes may wait for a slow connection. A device that
+	// goes on asking without reading loses its connection.
+	MostUnsent = 16 * 1024 * 1024
+	// GroupPageRecords is how many records of a member log one answer has, and
+	// GroupUploadRecords how many fit into one message of a device.
+	GroupPageRecords   = 500
+	GroupUploadRecords = 1000
+	// MaxCardLength and MaxSealedOffer limit what the relay stores.
+	MaxCardLength  = 1024
+	MaxSealedOffer = 8 * 1024
 )
 
-// ContactRetention is how long two devices that exchanged a one-time code can
-// save each other as known devices.
-const ContactRetention = 30 * 24 * time.Hour
+// IdentityRetention is how long the relay remembers a device that does not come
+// back, and a group in which nobody is left.
+const IdentityRetention = 365 * 24 * time.Hour
 
 // Settings of the log of finished transfers, which exists only on a relay with
 // an admin token.
@@ -113,12 +125,6 @@ const (
 	AdminTokenMinLength = 32
 )
 
-// Cryptography settings.
-const (
-	PublicKeyLength         = 32
-	FingerprintSuffixLength = 8
-)
-
 // Limit describes a fixed-window rate limit.
 type Limit struct {
 	Window time.Duration
@@ -127,11 +133,15 @@ type Limit struct {
 
 // HTTPLimits are per-IP HTTP endpoint limits.
 var HTTPLimits = map[string]Limit{
-	"groupInfo": {Window: 60 * time.Second, Max: 30},
-	"health":    {Window: 60 * time.Second, Max: 120},
+	"health": {Window: 60 * time.Second, Max: 120},
 	// Only requests without the right token count.
 	"adminApi": {Window: 60 * time.Second, Max: 30},
 }
+
+// AddLimit is how often devices can be added to one group. Without it a member
+// could fill the log, and then nobody can join any more. It counts for the
+// group, because a member can add as many invented devices as it likes.
+var AddLimit = Limit{Window: time.Hour, Max: 20}
 
 // OneTimeTransferClaimIdentityLimit limits claim attempts per IP + device identity.
 var OneTimeTransferClaimIdentityLimit = Limit{Window: 60 * time.Second, Max: 3}
@@ -146,60 +156,44 @@ const OneTimeTransferRetentionGrace = 5 * time.Minute
 
 // SocketLimits are per-socket WebSocket event limits.
 var SocketLimits = map[string]Limit{
-	"v2Offer":   {Window: 60 * time.Second, Max: 120},
-	"v2List":    {Window: 60 * time.Second, Max: 600},
-	"v2Control": {Window: 60 * time.Second, Max: 600},
-	"v2put":     {Window: 60 * time.Second, Max: 60000},
-	"v2pull":    {Window: 60 * time.Second, Max: 60000},
-	"v2usage":   {Window: 60 * time.Second, Max: 60},
-	"v2ack":     {Window: 60 * time.Second, Max: 60000},
-	"v2status":  {Window: 60 * time.Second, Max: 10000},
-	// CRITICAL: Authentication & Security-Sensitive Events
-	"authChallenge":             {Window: 60 * time.Second, Max: 5},
-	"authResponse":              {Window: 60 * time.Second, Max: 5},
-	"claimOneTimeTransfer":      {Window: 60 * time.Second, Max: 3},
-	"generatePairingCode":       {Window: 60 * time.Second, Max: 3},
-	"openPairing":               {Window: 60 * time.Second, Max: 10},
-	"getJoinRequests":           {Window: 60 * time.Second, Max: 120},
-	"answerJoinRequest":         {Window: 60 * time.Second, Max: 20},
-	"getJoinState":              {Window: 60 * time.Second, Max: 30},
-	"cancelJoinRequest":         {Window: 60 * time.Second, Max: 10},
-	"getContacts":               {Window: 60 * time.Second, Max: 120},
-	"pairDevice":                {Window: 60 * time.Second, Max: 5},
-	"leaveGroup":                {Window: 60 * time.Second, Max: 3},
-	"removeDevice":              {Window: 60 * time.Second, Max: 3},
-	"removeDeviceStatus":        {Window: 60 * time.Second, Max: 20},
-	"createOneTimeFile":         {Window: 60 * time.Second, Max: 10},
-	"oneTimeStatus":             {Window: 60 * time.Second, Max: 60},
-	"addKnownDevice":            {Window: 60 * time.Second, Max: 10},
-	"syncClipboard":             {Window: 60 * time.Second, Max: 30},
-	"deleteClipboardItem":       {Window: 60 * time.Second, Max: 30},
-	"updateDeviceInfo":          {Window: 60 * time.Second, Max: 10},
-	"getKnownDevices":           {Window: 60 * time.Second, Max: 120},
-	"checkKnownDevice":          {Window: 60 * time.Second, Max: 60},
-	"updateKnownDeviceSettings": {Window: 60 * time.Second, Max: 20},
-	"deleteKnownDevice":         {Window: 60 * time.Second, Max: 20},
-	"clipboardAccept":           {Window: 60 * time.Second, Max: 20},
-	"clipboardReject":           {Window: 60 * time.Second, Max: 20},
-	"ping":                      {Window: 60 * time.Second, Max: 60},
+	"v2Offer":       {Window: 60 * time.Second, Max: 120},
+	"v2List":        {Window: 60 * time.Second, Max: 600},
+	"v2Control":     {Window: 60 * time.Second, Max: 600},
+	"v2put":         {Window: 60 * time.Second, Max: 60000},
+	"v2pull":        {Window: 60 * time.Second, Max: 60000},
+	"v2usage":       {Window: 60 * time.Second, Max: 60},
+	"v2ack":         {Window: 60 * time.Second, Max: 60000},
+	"v2status":      {Window: 60 * time.Second, Max: 10000},
+	"authChallenge": {Window: 60 * time.Second, Max: 5},
+	"authResponse":  {Window: 60 * time.Second, Max: 5},
+	"announce":      {Window: 60 * time.Second, Max: 20},
+	"allowSenders":  {Window: 60 * time.Second, Max: 60},
+	"peers":         {Window: 60 * time.Second, Max: 300},
+	"groupRead":     {Window: 60 * time.Second, Max: 300},
+	"groupAppend":   {Window: 60 * time.Second, Max: 60},
+	"groupCreate":   {Window: time.Hour, Max: 10},
+	"createCode":    {Window: 60 * time.Second, Max: 10},
+	"claimCode":     {Window: 60 * time.Second, Max: 3},
+	"meetAsk":       {Window: 60 * time.Second, Max: 10},
+	"meetRequests":  {Window: 60 * time.Second, Max: 300},
+	"meetMessage":   {Window: 60 * time.Second, Max: 60},
+	// A text for a whole group is one message for each member, and each of them
+	// answers.
+	"message": {Window: 60 * time.Second, Max: 300},
+	"ping":    {Window: 60 * time.Second, Max: 60},
 }
 
 // SocketIPLimits are IP-based limits for security-sensitive socket events.
 var SocketIPLimits = map[string]Limit{
-	"authChallenge":             {Window: 60 * time.Second, Max: 30},
-	"authResponse":              {Window: 60 * time.Second, Max: 30},
-	"claimOneTimeTransfer":      {Window: 60 * time.Second, Max: 20},
-	"generatePairingCode":       {Window: 60 * time.Second, Max: 10},
-	"openPairing":               {Window: 60 * time.Second, Max: 30},
-	"pairDevice":                {Window: 60 * time.Second, Max: 20},
-	"leaveGroup":                {Window: 60 * time.Second, Max: 20},
-	"removeDevice":              {Window: 60 * time.Second, Max: 20},
-	"createOneTimeFile":         {Window: 60 * time.Second, Max: 60},
-	"v2Offer":                   {Window: 60 * time.Second, Max: 600},
-	"updateKnownDeviceSettings": {Window: 60 * time.Second, Max: 120},
-	"deleteKnownDevice":         {Window: 60 * time.Second, Max: 120},
-	"syncClipboard":             {Window: 60 * time.Second, Max: 180},
-	"deleteClipboardItem":       {Window: 60 * time.Second, Max: 180},
-	"clipboardAccept":           {Window: 60 * time.Second, Max: 120},
-	"clipboardReject":           {Window: 60 * time.Second, Max: 120},
+	"authChallenge": {Window: 60 * time.Second, Max: 30},
+	"authResponse":  {Window: 60 * time.Second, Max: 30},
+	"allowSenders":  {Window: 60 * time.Second, Max: 300},
+	"groupRead":     {Window: 60 * time.Second, Max: 1200},
+	"groupAppend":   {Window: 60 * time.Second, Max: 300},
+	"groupCreate":   {Window: time.Hour, Max: 60},
+	"createCode":    {Window: 60 * time.Second, Max: 60},
+	"claimCode":     {Window: 60 * time.Second, Max: 20},
+	"meetAsk":       {Window: 60 * time.Second, Max: 30},
+	"v2Offer":       {Window: 60 * time.Second, Max: 600},
+	"message":       {Window: 60 * time.Second, Max: 1800},
 }

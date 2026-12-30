@@ -124,9 +124,6 @@ func main() {
 
 	srv := server.New(db)
 	srv.StartBackground()
-	if _, err := db.ClearAllSocketIDs(); err != nil {
-		log.Printf("Failed to clear stale socket ids: %v", err)
-	}
 
 	addr := net.JoinHostPort(host, port)
 	httpServer := &http.Server{

@@ -1,8 +1,8 @@
 //! Transitional, deliberately narrow Engine.IO v4 / Socket.IO v5 adapter.
-//! Default namespace, WebSocket transport, JSON events, and commands and ACKs
+//! Default namespace, WebSocket transport, and events, commands and ACKs in JSON
 //! that may carry a single binary "chunk" attachment. Unsupported packet
 //! shapes fail closed.
-use crate::{events::{Event, EventQueue}, Error, Result, CHUNK_SIZE};
+use crate::{events::{Event, EventQueue}, Error, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -69,7 +69,8 @@ enum Packet {
     Disconnected,
     Ping(String),
     Event(Event),
-    /// An ACK whose chunk follows in the next binary message.
+    /// An event or an ACK whose chunk follows in the next binary message.
+    ChunkEvent(Event),
     ChunkAck(u64, Value),
     Ack(u64, Value),
 }
@@ -122,7 +123,13 @@ fn parse_event(body: &str) -> Result<Event> {
     let name = parts.pop().unwrap().as_str()
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .ok_or_else(|| protocol("invalid event name"))?.to_owned();
-    Ok(Event { name, data })
+    Ok(Event { name, data, chunk: None })
+}
+
+/// Takes the place of the chunk out of the JSON part.
+fn take_placeholder(data: &mut Value) -> Result<()> {
+    let chunk = data.as_object_mut().and_then(|object| object.remove("chunk"));
+    if chunk == Some(json!({"_placeholder": true, "num": 0})) { Ok(()) } else { Err(protocol("invalid binary placeholder")) }
 }
 
 fn parse_ack(rest: &str) -> Result<(u64, Value)> {
@@ -155,11 +162,13 @@ fn parse_text(text: &str) -> Result<Packet> {
     }
     if let Some(rest) = text.strip_prefix("461-") {
         let (id, mut data) = parse_ack(rest)?;
-        let chunk = data.as_object_mut().and_then(|object| object.remove("chunk"));
-        if chunk != Some(json!({"_placeholder": true, "num": 0})) {
-            return Err(protocol("invalid binary placeholder"));
-        }
+        take_placeholder(&mut data)?;
         return Ok(Packet::ChunkAck(id, data));
+    }
+    if let Some(body) = text.strip_prefix("451-") {
+        let mut event = parse_event(body)?;
+        take_placeholder(&mut event.data)?;
+        return Ok(Packet::ChunkEvent(event));
     }
     if text.starts_with("44") {
         return Err(protocol("namespace connection refused"));
@@ -219,6 +228,17 @@ pub(crate) async fn connect(server: &str, events: Arc<EventQueue>) -> Result<Ses
 }
 
 impl Session {
+    /// A connection that has ended already.
+    pub fn none() -> Self {
+        let (commands, _) = mpsc::channel(1);
+        Self { commands, challenge: watch::channel(None).1, stop: watch::Sender::new(true), reported: AtomicBool::new(true) }
+    }
+
+    /// A command without binary data.
+    pub async fn ask(&self, name: &str, data: Value) -> Result<Value> {
+        self.request(name, data, None, crate::COMMAND_TIMEOUT).await.map(|reply| reply.data)
+    }
+
     pub async fn request(&self, name: &str, data: Value, chunk: Option<Bytes>, timeout: Duration) -> Result<Reply> {
         let (reply, result) = oneshot::channel();
         let deadline = Instant::now().checked_add(timeout)
@@ -245,6 +265,9 @@ impl Session {
     pub fn report_closed(&self) -> bool { !self.reported.swap(true, Ordering::AcqRel) }
 }
 
+/// What waits for the binary message that belongs to it.
+enum Header { Ack(u64, Value), Event(Event) }
+
 fn outcome(data: Value, chunk: Option<Bytes>) -> Result<Reply> {
     if data["success"] == true { return Ok(Reply { data, chunk }); }
     let reason = data["code"].as_str().unwrap_or("rejected").to_owned();
@@ -265,7 +288,7 @@ async fn actor(
 ) {
     let mut pending = HashMap::<u64, Pending>::new();
     let mut next_id = 1u64;
-    let mut chunk_header: Option<(u64, Value)> = None;
+    let mut header: Option<Header> = None;
     let mut heartbeat_deadline = Instant::now() + heartbeat;
     let mut tick = time::interval(Duration::from_millis(100));
 
@@ -283,7 +306,7 @@ async fn actor(
                         let _ = command.reply.send(Err(Error::Busy));
                         continue;
                     }
-                    if command.chunk.as_ref().is_some_and(|bytes| bytes.is_empty() || bytes.len() > CHUNK_SIZE) {
+                    if command.chunk.as_ref().is_some_and(|bytes| bytes.is_empty() || bytes.len() > MAX_MESSAGE) {
                         let _ = command.reply.send(Err(Error::Invalid("invalid chunk length".into())));
                         continue;
                     }
@@ -313,7 +336,7 @@ async fn actor(
                                 Packet::Disconnected => return Err(Error::Disconnected),
                                 packet => {
                                     // No interleaved event/ACK may split a binary header and its attachment.
-                                    if chunk_header.is_some() {
+                                    if header.is_some() {
                                         return Err(protocol("missing binary attachment"));
                                     }
                                     match packet {
@@ -321,12 +344,13 @@ async fn actor(
                                         Packet::Ack(id, data) => if let Some(waiter) = pending.remove(&id) {
                                             let _ = waiter.reply.send(outcome(data, None));
                                         },
-                                        Packet::ChunkAck(id, data) => chunk_header = Some((id, data)),
+                                        Packet::ChunkAck(id, data) => header = Some(Header::Ack(id, data)),
+                                        Packet::ChunkEvent(event) => header = Some(Header::Event(event)),
                                         Packet::Event(event) => match event.name.as_str() {
                                             "auth-challenge" => {
                                                 let _ = challenge.send(event.data["challenge"].as_str().map(str::to_owned));
                                             },
-                                            "auth-success" | "pong" => (),
+                                            "pong" => (),
                                             _ => events.push(event),
                                         },
                                         _ => (),
@@ -335,12 +359,11 @@ async fn actor(
                             }
                         },
                         Message::Binary(bytes) => {
-                            let (id, data) = chunk_header.take().ok_or_else(|| protocol("unexpected binary attachment"))?;
-                            if bytes.is_empty() || bytes.len() > CHUNK_SIZE {
-                                return Err(protocol("invalid binary chunk size"));
-                            }
-                            if let Some(waiter) = pending.remove(&id) {
-                                let _ = waiter.reply.send(outcome(data, Some(bytes)));
+                            match header.take().ok_or_else(|| protocol("unexpected binary attachment"))? {
+                                Header::Ack(id, data) => if let Some(waiter) = pending.remove(&id) {
+                                    let _ = waiter.reply.send(outcome(data, Some(bytes)));
+                                },
+                                Header::Event(event) => events.push(Event { chunk: Some(bytes), ..event }),
                             }
                         },
                         Message::Ping(bytes) => write(&mut socket, Message::Pong(bytes)).await?,
@@ -435,6 +458,8 @@ mod tests {
         assert!(parse_text("461-9[{\"success\":true}]").is_err());
         assert!(parse_text("462-9[{\"success\":true}]").is_err());
         assert!(parse_text("451-[\"binary-event\",{}]").is_err());
+        let Packet::ChunkEvent(event) = parse_text("451-[\"message\",{\"a\":1,\"chunk\":{\"_placeholder\":true,\"num\":0}}]").unwrap() else { panic!("expected event") };
+        assert_eq!((event.name.as_str(), event.data), ("message", json!({"a":1})));
         assert!(parse_text("431[]").is_err());
         let encoded = encode_command(9, "transfer-v2-put", json!({"chunkIndex":0}), true).unwrap();
         assert!(encoded.starts_with("451-9["));

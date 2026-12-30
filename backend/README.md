@@ -1,8 +1,10 @@
 # SendCopy Backend
 
 Go relay server for SendCopy. It speaks the Socket.IO v4 protocol to the
-Rust core and native clients and exposes an HTTP API. Device metadata, groups, known
-devices, and one-time transfers are stored in SQLite.
+Rust core over WebSockets and exposes an HTTP API. All content is
+[encrypted end to end](../docs/encryption-protocol.md): the relay carries it, but
+cannot read or change it. The signed member logs of the groups, the cards of the
+devices, one-time codes and open transfers are stored in SQLite.
 
 ## Requirements
 
@@ -27,6 +29,7 @@ Environment variables:
 | `PORT` | `3000` | HTTP/Socket.IO port |
 | `HOST` | `0.0.0.0` | Bind address |
 | `DB_PATH` | — | Explicit SQLite path override |
+| `RELAY_ORIGINS` | — | The addresses under which devices know this relay, separated by commas, for example `relay.example.com`. The sign-in of a device names the address, so no other relay can use it here. Without this setting only programs on the same computer can sign in |
 | `RELAY_GROUP_QUOTA_GB` | — | File traffic of a group per month in GiB, for example `5`. Empty or `0` is no limit |
 | `RELAY_TOTAL_QUOTA_GB` | — | File traffic of the whole relay per month in GiB, for example `350`. The apps do not show it; the [Monitor](../docs/native-apps.md#monitor) does. Empty or `0` is no limit |
 | `RELAY_QUOTA_RESET_DAY` | `1` | Day of the month, 1 to 28, on which both quotas start again at 00:00 UTC. Use the billing day of the host |
@@ -45,9 +48,9 @@ cd backend
 go test ./...
 ```
 
-The test suite covers migrations against a legacy SQLite schema, one-time
-claim lockouts, crypto auth/pairing/clipboard/file/known-device flows over a
-real Socket.IO connection, and the HTTP routes.
+The tests use a real Socket.IO connection. Package `e2e` runs the test values that
+the Rust core wrote (`rust-core/testdata/e2e-vectors.json`), because relay and
+devices have to judge signatures and member logs in exactly the same way.
 
 ## Project Structure
 
@@ -56,11 +59,11 @@ backend/
 ├── main.go                    # Server entrypoint (HTTP + Socket.IO + cleanup jobs)
 └── internal/
     ├── config/                # Constants and rate-limit configuration
-    ├── crypto/                # Ed25519 challenge/signature/fingerprint helpers
+    ├── e2e/                   # Signed cards, session announcements and member logs
     ├── pairing/               # EFF Diceware 4-word pairing codes (embedded wordlist)
     ├── ratelimit/             # HTTP and socket rate limiters
     ├── server/                # HTTP routes, Socket.IO handlers, shared state
-    └── store/                 # SQLite schema, migrations, and data access
+    └── store/                 # SQLite schema and data access
 ```
 
 ## HTTP Endpoints
@@ -70,110 +73,93 @@ All endpoints return JSON. Rate limits are per client IP (fixed 60 s window).
 | Method & Path | Auth | Limit | Response |
 | --- | --- | --- | --- |
 | `GET /health` | — | 120/min | `{status: "ok", timestamp}` |
-| `GET /group/:code` | — | 30/min | `{valid: true}` or `404 {error}` |
-
 | `GET /api/admin/stats` | `Bearer <admin-token>` | wrong tokens: 30/min | Groups, devices, open transfers, and sums of the transfers. `since` (Unix milliseconds) and `group` (ID) limit the transfers. `shift` (0 to 59) is for time zones whose hours start at another minute than those of UTC |
 | `GET /api/admin/transfers` | `Bearer <admin-token>` | wrong tokens: 30/min | `{transfers, more}`, newest first, at most 200. Filters: `since`, `before` (ID, for the next page), `group`, `device`, `kind`, `route`, `transport`, `outcome`, `limit` |
 
 ## Socket.IO Events
 
-The server implements Socket.IO v4 with polling and WebSocket transports.
+The server implements Socket.IO v4 with the WebSocket transport.
 Payloads are JSON objects; request events acknowledge with
 `{success: true, ...}` or `{success: false, error, ...}`.
 
-### Connection & Authentication
+Keys, records and messages are base64 in JSON, except the binary `chunk`.
+
+### Sign-in
 
 1. On connect the server emits `auth-challenge {challenge}` (30 s validity).
-2. Client sends `auth-response {deviceId, publicKey, signature, deviceInfo}`
-   where `signature` is the Ed25519 signature of the challenge string and
-   `publicKey` is base64 of the 32-byte key.
-3. Server verifies the signature, enforces a global 1:1 `deviceId`/public key
-   binding across groups, acknowledges `{success, fingerprint}`, and emits
-   `auth-success {fingerprint, message}`.
-4. Heartbeat: `ping` → server emits `pong`.
+   `get-auth-challenge` returns the same one again.
+2. The client sends `auth-response {origin, signature, card, session}`. The
+   signature covers the origin and the challenge, the card has the name and the
+   key of the device, and the session announcement has the key that content for it
+   is sealed to now. The ID of a device follows from its key.
+3. A new connection of the same device ends the old one.
 
-Authenticated sockets are required for pairing, clipboard, one-time, known
-device, and file events unless noted otherwise.
+`announce {card, session}` brings a new name or a new session key. Everything
+below needs a sign-in.
 
-### Pairing Events
-
-| Event | Payload | Success ack / emitted events |
-| --- | --- | --- |
-| `generate-pairing-code` | `{approval?}` | `{success, pairingCode, validitySeconds?}` (4 EFF words joined by `-`). With `approval: true` every new device needs a member's yes. Without it, new devices can join for 10 min |
-| `open-pairing` | none | Member only; lets new devices join without approval for 10 min. A device that was removed from the group always needs approval |
-| `pair-device` | `{pairingCode, deviceInfo:{deviceId, deviceName, platform}}` | `{success, pairingCode, deviceCount, verifiedDeviceId, subscriptionType}`; emits `device-paired` and `devices-updated` to group viewers. A device that is not admitted gets the reason `approval_required`, and its request waits for 1 hour |
-| `get-join-state` | `{pairingCode}` | `{success, state}`: `pending`, `approved` or `none`. After `approved` the device sends `pair-device` again |
-| `cancel-join-request` | none | Withdraws the requests of this device |
-| `get-join-requests` | none | Member only; `{success, requests:[{deviceId, deviceName, platform, fingerprint, expiresAt}]}` |
-| `answer-join-request` | `{deviceId, accept}` | Any member; the requester receives `join-answered {pairingCode, accepted}`. An accepted device keeps its place for 1 hour, so a member cannot accept more devices than the group has room for |
-| `leave-group` | none | `{success}`; emits `device-left` / deletes empty group |
-| `remove-device` | `{targetDeviceId}` | `{success}`; target receives `device-removed`, group receives `device-left` |
-| `update-device-info` | `{deviceInfo:{deviceName, platform}}` | `{success}`; works also without a group; broadcasts `devices-updated` |
-
-`join-requests-changed` tells the members to read the requests again. A group
-holds at most 10 waiting requests. A removed device can ask to join the same
-group again.
-
-`devices-updated` contains `devices:[{deviceId, deviceName, platform,
-publicKey, fingerprint, isConnected, incomingTransferAction}]`.
-`incomingTransferAction` is the action the listed device set for the viewer
-(`ask`, `allow`, `deny`, `oneTimeCode`, or `null`).
-
-### Clipboard Events
+### Peers
 
 | Event | Payload | Behavior |
 | --- | --- | --- |
-| `sync-clipboard` | `{id, text, timestamp, targetDeviceId?, knownDeviceTransfer?}` | Group broadcast/targeted relay via `clipboard-update`; known-device routing by `targetDeviceId` respects receiver action (`allow` immediate, `ask` creates approval, `deny`/`oneTimeCode` rejected with `requiresOneTimeCode`) |
-| `clipboard-accept` | `{clipboardTransferId}` | Receiver only; emits `clipboard-update` to receiver and `clipboard-accepted` to sender |
-| `clipboard-reject` | `{clipboardTransferId}` | Receiver only; emits `clipboard-rejected {reason: "declined"}` to sender |
-| `delete-clipboard-item` | `{id}` | Broadcasts `clipboard-item-deleted {id}` to group except sender |
+| `get-peers` | `{deviceIds}` | `{peers:[{card, session}]}`: everybody that this device may send to. `session` is null while a device is not connected. Devices without a common group are only in it if this device names them, so strangers cannot fill the list |
+| `allow-senders` | `{deviceIds}` | Replaces the list of the devices that may send here without a group, at most 50. It only stops strangers early; the device itself decides |
 
-Approval offers emit `clipboard-incoming` to the receiver and expire after
-`TransferOfferTimeout` (2 min), emitting `clipboard-rejected {reason: "timeout"}`.
-Disconnecting the receiver emits `clipboard-rejected {reason: "unavailable"}`.
+`peers-changed` tells a device to read its peers again.
 
-### One-Time Transfers
+### Groups
 
-| Event | Payload | Behavior |
-| --- | --- | --- |
-| `create-one-time-file` | `{fileName, fileSize, mimeType?}` | Validates file params; ack `{success, code, fileName, fileSize, expiresAt, validitySeconds}` |
-| `claim-one-time-transfer` | `{code}` | Claims the code and keeps it for 10 min; repeating the claim is safe. Ack has `transferType`, `creatorDeviceId`, `senderDeviceName`, and file details. The creator gets `one-time-file-ready-to-send {code, fileName, fileSize, receiverDeviceId, receiverDeviceName}` |
-| `one-time-status` | `{code}` | Either participant; includes `receiverDeviceId` and `receiverDeviceName` once claimed |
-
-Claim lockout: 5 failed claims lock the code for 5 minutes; claim attempts are
-rate limited per socket, per IP, and per IP + device identity. Same-group and
-self-claims are rejected.
-
-### Known Devices
-
-Devices that exchange a one-time code become contacts for 30 days, so that each
-can save the other. When one of them saves, the other one gets an entry with the
-action `ask`. A known device can send without a code when the receiver's entry
-allows it: `ask` needs an answer for each transfer, `allow` needs none, and
-`oneTimeCode` or `deny` refuses. `isConnected` is true only when both devices
-have saved each other. `known-devices-changed` tells a device to read its lists
-again. Inside a group these settings have no effect.
+A group is a log of records that its members sign. The relay checks every record,
+but it cannot make one. It names the group with the hash of the first record.
+Anybody can add the key of a stranger to a group of their own. So a membership
+counts for the relay only after the device itself has read the log, and a device
+takes part in one group: the one that it asked for last.
 
 | Event | Payload | Behavior |
 | --- | --- | --- |
-| `add-known-device` | `{knownDeviceInfo:{deviceId, deviceName, platform, fingerprint?}, settings?:{transferType?, action?, tag?}}` | Upsert known device; ack `{success, knownDevice}`; notifies remote device `known-device-remote-action-updated` |
-| `get-known-devices` | none | Ack `{success, knownDevices:[...]}` including `remoteAction` |
-| `get-contacts` | none | Ack `{success, contacts:[{deviceId, deviceName, platform, fingerprint, metAt}]}` with devices that are not saved yet |
-| `update-known-device-settings` | `{knownDeviceId, settings:{deviceName?, transferType?, action?, tag?}}` | Partial update; `tag: null` or empty clears tag; notifies remote device on action change |
-| `delete-known-device` | `{knownDeviceId}` | Deletes entry and notifies remote device with `remoteAction: null` |
-| `check-known-device` | `{targetDeviceId}` | Ack `{success, isKnown, knownDevice}` |
+| `group-read` | `{groupId, from}` | `{records, length, pairingCode?}`, at most 500 records. An upload can have 1000. A device that was removed sees the log up to its removal. `unknown_group` for everybody else |
+| `group-append` | `{groupId, from, records}` | Adds records, or makes the group with the first one. Records that are there already are fine. `conflict` if others came first, `log_rule` if a record is not allowed. A group can get 20 additions an hour, and only a member can make a group |
+
+`group-changed {groupId}` tells everybody who takes part to read the log again.
+After each removal the group gets new words.
+
+### Meetings
+
+Two devices that do not know each other yet exchange a few messages. The relay
+finds the other device by the code, forwards the messages and stores nothing. A
+meeting ends with the connection of either device and two minutes after the answer.
+
+| Event | Payload | Behavior |
+| --- | --- | --- |
+| `create-one-time-code` | none | `{code, expiresAt, validitySeconds}`, six digits for 60 s. It replaces an unused one |
+| `meet-ask` | `{meetingId, purpose, code, message, hostId?}` | `join` with the four words of a group reaches all members for up to an hour, or with `hostId` only that one. `transfer` uses up a one-time code. The two devices then may send to each other for 10 min or until their transfer is over |
+| `get-meet-requests` | none | `{requests:[{meetingId, purpose, code, message, expiresAt}]}` that this device can answer |
+| `meet-answer` | `{meetingId, message}` | The first answer counts; later ones get `answered` |
+| `meet-message` | `{meetingId, message}` | Goes to the other side as the event `meet-message` |
+| `meet-end` | `{meetingId}` | Ends the meeting or declines the request. The other side gets `meet-ended {meetingId, reason}` |
+
+`meet-requests-changed` tells a device to read the requests again. Wrong one-time
+codes are limited per device, per IP address and for the whole relay.
+
+### Messages
+
+`message {to, session, answer, chunk}` hands a sealed message to a connected
+device, which gets the event `message {chunk, card, session}` with the card and the
+session of the sender. `offline` and `stale_session` mean that nothing was
+delivered. With `answer: true` a receipt may go back for 24 h after a message, also
+to a device that accepts nothing from here. The relay cannot check whether it is a
+receipt, but the receiver does.
 
 ### File Transfer Events
 
-File transfer uses only the `transfer-v2-*` event namespace. See [V2 protocol specification](../docs/transfer-protocol.md) for states, routes, expiry, refusal codes and LAN.
+File transfer uses the `transfer-v2-*` events. See the [transfer protocol](../docs/transfer-protocol.md) for states, routes, expiry, refusal codes and LAN.
 
 ### Limits
 
-Device limits default to the `free` plan: 5 devices per group and 50
-known devices. Per-socket and per-IP fixed-window limits
-cover pairing, auth, claims, clipboard, and file events. Empty groups
-are purged daily at 23:59 local time and expired one-time codes are cleaned up
-every 30 seconds.
+A group has at most 5 devices, and a device can save 50 others. Fixed-window limits
+per device and per IP address cover sign-in, groups, meetings, messages and files.
+A device that reads slower than it asks gets `capacity` above 16 MB of waiting
+answers and loses its connection above 32 MB. The relay forgets a device after a
+year without a sign-in, and a group when none of its devices is left.
 
 ## Statistics
 
@@ -187,10 +173,11 @@ it logs nothing, and the admin API answers `404`.
 
 | Logged | Never logged |
 | --- | --- |
-| Start and end, size, bytes that arrived | File names, file contents and digests |
-| Kind (file, text, image or rich text), route, way (relay, LAN or both), result | Texts |
-| ID of the group; ID, name and platform of both devices | Pairing codes, one-time codes, IP addresses |
+| Start and end, size, bytes that arrived | File names and file contents, which the relay does not know |
+| Kind (file or text; an image from the clipboard counts as a file), route, way (relay, LAN or both), result | Texts |
+| ID of the group; ID, name and platform of both devices | Words of groups, one-time codes, IP addresses |
 
+- The size of a text is the one after encryption, at least 256 bytes.
 - A text to a group is one transfer for each device that gets it.
 - Rows are deleted after 365 days. The table keeps at most 200,000 rows, which
   need about 40 MB. Above that, the device that sent the most loses its oldest
@@ -236,10 +223,10 @@ backend/deploy/deploy.sh root@SERVER
 
 ### Address
 
-Choose the final address of the relay before devices use it. The apps have
-another key for each address, and the relay binds a device to its first key. After
-a change of the address, it refuses the devices that it already knows, and only an
-empty database lets them in again.
+Devices sign in with the address that they use, and the relay accepts only those in
+`RELAY_ORIGINS`. Groups and devices do not depend on the address, so it can change
+later: add the new one to the setting before the devices use it. `setup.sh` writes
+the setting.
 
 Use HTTPS in production, restrict the default `Access-Control-Allow-Origin: *`
 CORS setting for browser deployments, and protect the SQLite volume.

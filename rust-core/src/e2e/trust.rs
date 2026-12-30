@@ -1,7 +1,7 @@
 //! What this device knows about others, and every decision that follows from it: whose content it accepts, whom it
 //! sends to, and what has to be stored first. The relay brings the material, but it decides nothing.
-use super::codec::{array, broken, decode, encode, join, list, number, Hash};
-use super::files::Offer;
+use super::codec::{array, broken, decode, encode, hash, join, list, number, text, Hash};
+use super::files::{FileResult, Offer};
 use super::keys::{next_counter, Announcement, Card, DeviceKey, DeviceSecret, SessionKeys};
 use super::log::{Action, Followed, MemberLog};
 use super::meeting::{GroupPoint, Me, Met};
@@ -11,6 +11,12 @@ use std::{collections::{HashMap, HashSet, VecDeque}, time::{Duration, Instant}};
 use zeroize::Zeroizing;
 
 const MOST_SAVED: usize = 50;
+/// Devices from one-time codes that the user can still save.
+const MOST_CONTACTS: usize = 20;
+/// Files that arrived. A second offer with the same ID is a repetition.
+const MOST_FINISHED: usize = 200;
+/// The longest name that the user gives to a saved device.
+const MOST_TAG: usize = 1_024;
 /// Enough for the receipts that are still on their way.
 const MOST_SENT: usize = 1_000;
 /// A device that is only behind catches up before this.
@@ -21,18 +27,29 @@ const PATIENCE: Duration = Duration::from_secs(30);
 pub enum Rule { Allow, Ask, Deny }
 
 impl Rule {
-    fn name(self) -> &'static [u8] { match self { Self::Allow => b"allow", Self::Ask => b"ask", Self::Deny => b"deny" } }
+    pub fn name(self) -> &'static str { match self { Self::Allow => "allow", Self::Ask => "ask", Self::Deny => "deny" } }
 
-    fn parse(name: &[u8]) -> Result<Self> {
-        match name { b"allow" => Ok(Self::Allow), b"ask" => Ok(Self::Ask), b"deny" => Ok(Self::Deny), _ => Err(broken("unknown rule")) }
+    pub fn parse(name: &str) -> Result<Self> {
+        match name { "allow" => Ok(Self::Allow), "ask" => Ok(Self::Ask), "deny" => Ok(Self::Deny), _ => Err(Error::Invalid("unknown rule".into())) }
     }
 }
+
+/// A device that this one accepts content from without a group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved { pub key: DeviceKey, pub rule: Rule, pub tag: String }
+
+/// The way of a file between two devices. The relay and both devices name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way { Group, Known, OneTime }
+
+/// How long the relay connects two devices after a one-time code, if no file follows.
+const ONE_TIME: Duration = Duration::from_secs(10 * 60);
 
 /// Which side of a one-time code this device is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side { Host, Guest }
 
-struct OneTime { peer: DeviceKey, side: Side, transfer: Option<String> }
+struct OneTime { peer: DeviceKey, side: Side, transfer: Option<String>, until: Instant }
 
 /// Content from another device that this one accepts.
 #[derive(Debug, PartialEq, Eq)]
@@ -44,6 +61,8 @@ pub struct Message {
     pub body: Body,
     /// The user has to agree first.
     pub ask: bool,
+    /// The way that the sender has signed.
+    pub way: Way,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,7 +75,13 @@ pub enum Arrival {
 }
 
 /// One copy of a message, for one device.
-pub struct Outgoing { pub receiver: DeviceKey, pub id: MessageId, pub bytes: Vec<u8> }
+pub struct Outgoing {
+    pub receiver: DeviceKey,
+    /// The key of the receiver that opens it.
+    pub session: [u8; 32],
+    pub id: MessageId,
+    pub bytes: Vec<u8>,
+}
 
 /// Why the group stands still.
 #[derive(Debug, PartialEq, Eq)]
@@ -79,7 +104,10 @@ pub struct Trust {
     card: Card,
     counter: u64,
     group: Option<MemberLog>,
-    saved: Vec<(DeviceKey, Rule)>,
+    saved: Vec<Saved>,
+    /// The newest one comes first.
+    contacts: Vec<Card>,
+    finished: VecDeque<String>,
     cards: HashMap<DeviceKey, Card>,
     /// Phones that may send verification codes to this device.
     code_senders: HashSet<DeviceKey>,
@@ -112,7 +140,7 @@ impl Trust {
 
     fn with(seed: Zeroizing<[u8; 32]>, secret: DeviceSecret, card: Card, now: Instant) -> Self {
         Self {
-            seed, secret, card, counter: 0, group: None, saved: Vec::new(), cards: HashMap::new(), code_senders: HashSet::new(),
+            seed, secret, card, counter: 0, group: None, saved: Vec::new(), contacts: Vec::new(), finished: VecDeque::new(), cards: HashMap::new(), code_senders: HashSet::new(),
             sessions: SessionKeys::new(now), own: None, announcements: HashMap::new(), one_time: None, sent: VecDeque::new(), is_current: false,
             unknown_heads: HashMap::new(), diverged: None, is_changed: true, generation: 0, writing: VecDeque::new(), stored: Stored::default(),
         }
@@ -122,7 +150,7 @@ impl Trust {
 
     /// The state of an earlier start. An error means that the device has to begin again with a new seed.
     pub fn open(package: &[u8], now_ms: u64, now: Instant) -> Result<Self> {
-        let [generation, seed, card, counter, records, saved, cards, code_senders] = decode("state", package)?;
+        let [generation, seed, card, counter, records, saved, cards, code_senders, contacts, finished] = decode("state", package)?;
         let seed = Zeroizing::new(array(seed)?);
         let secret = DeviceSecret::from_seed(&seed);
         let card = Card::open(card)?;
@@ -136,11 +164,13 @@ impl Trust {
             trust.group = Some(log);
         }
         for entry in list(saved)? {
-            let [key, rule] = super::codec::split(entry)?;
-            trust.saved.push((DeviceKey::parse(key)?, Rule::parse(rule)?));
+            let [key, rule, tag] = super::codec::split(entry)?;
+            trust.saved.push(Saved { key: DeviceKey::parse(key)?, rule: Rule::parse(text(rule)?)?, tag: text(tag)?.to_owned() });
         }
         for card in list(cards)? { let card = Card::open(card)?; trust.cards.insert(card.key, card); }
         for key in list(code_senders)? { trust.code_senders.insert(DeviceKey::parse(key)?); }
+        for card in list(contacts)? { trust.contacts.push(Card::open(card)?); }
+        for id in list(finished)? { trust.finished.push_back(text(id)?.to_owned()); }
         trust.stored = trust.snapshot();
         trust.announce(now_ms);
         Ok(trust)
@@ -152,12 +182,14 @@ impl Trust {
         self.generation += 1;
         self.writing.push_back((self.generation, self.snapshot()));
         let records = join(&self.group.iter().flat_map(MemberLog::records).map(|record| record.bytes()).collect::<Vec<_>>());
-        let saved: Vec<Vec<u8>> = self.saved.iter().map(|(key, rule)| join(&[key.bytes(), rule.name()])).collect();
+        let saved: Vec<Vec<u8>> = self.saved.iter().map(|saved| join(&[saved.key.bytes(), saved.rule.name().as_bytes(), saved.tag.as_bytes()])).collect();
         let cards = join(&self.cards.values().map(Card::bytes).collect::<Vec<_>>());
         let senders = join(&self.code_senders.iter().map(|key| &key.bytes()[..]).collect::<Vec<_>>());
+        let contacts = join(&self.contacts.iter().map(Card::bytes).collect::<Vec<_>>());
+        let finished = join(&self.finished.iter().map(String::as_bytes).collect::<Vec<_>>());
         Some((self.generation, Zeroizing::new(encode("state", &[
             &self.generation.to_be_bytes(), &*self.seed, self.card.bytes(), &self.counter.to_be_bytes(), &records,
-            &join(&saved.iter().map(Vec::as_slice).collect::<Vec<_>>()), &cards, &senders,
+            &join(&saved.iter().map(Vec::as_slice).collect::<Vec<_>>()), &cards, &senders, &contacts, &finished,
         ]))))
     }
 
@@ -172,11 +204,13 @@ impl Trust {
     /// The app could not write. The next [`Trust::package`] has everything again.
     pub fn not_stored(&mut self) { self.is_changed = true; }
 
+    pub fn is_changed(&self) -> bool { self.is_changed }
+
     fn snapshot(&self) -> Stored {
         Stored {
             counter: self.counter,
             members: self.group.iter().flat_map(MemberLog::members).map(|member| member.key).collect(),
-            saved: self.saved.iter().map(|(key, _)| *key).collect(),
+            saved: self.saved.iter().map(|saved| saved.key).collect(),
         }
     }
 
@@ -188,8 +222,9 @@ impl Trust {
 
     pub fn login(&self, origin: &str, challenge: &str) -> [u8; 64] { self.secret.login(origin, challenge) }
 
-    pub fn rename(&mut self, name: &str) -> Result<()> {
-        self.card = Card::create(&self.secret, name, &self.card.platform, self.card.version + 1)?;
+    pub fn rename(&mut self, name: &str, platform: &str) -> Result<()> {
+        if (name, platform) == (&self.card.name, &self.card.platform) { return Ok(()); }
+        self.card = Card::create(&self.secret, name, platform, self.card.version + 1)?;
         self.is_changed = true;
         Ok(())
     }
@@ -230,10 +265,13 @@ impl Trust {
     }
 
     /// Takes a session announcement from the relay. An older one than ours changes nothing.
-    pub fn learn_announcement(&mut self, bytes: &[u8]) -> Result<()> {
+    /// The key of the device, if this one knows it.
+    pub fn learn_announcement(&mut self, bytes: &[u8]) -> Result<Option<DeviceKey>> {
         let announcement = Announcement::open(bytes)?;
-        if self.knows(&announcement.key) { self.keep_announcement(announcement); }
-        Ok(())
+        let key = announcement.key;
+        if !self.knows(&key) { return Ok(None); }
+        self.keep_announcement(announcement);
+        Ok(Some(key))
     }
 
     fn keep_announcement(&mut self, announcement: Announcement) {
@@ -242,32 +280,55 @@ impl Trust {
         }
     }
 
+    /// A device that this one knows, by its name for the relay.
+    pub fn find(&self, device_id: &str) -> Option<DeviceKey> {
+        self.group.iter().flat_map(MemberLog::members).map(|member| member.key).chain(self.saved.iter().map(|saved| saved.key))
+            .chain(self.one_time.iter().map(|one| one.peer)).chain(self.contacts.iter().map(|card| card.key)).find(|key| key.device_id() == device_id)
+    }
+
     fn knows(&self, key: &DeviceKey) -> bool {
         self.is_member(key) || self.rule(key).is_some() || self.one_time.as_ref().is_some_and(|one| one.peer == *key)
     }
 
     pub fn name(&self, key: &DeviceKey) -> Option<&str> { self.cards.get(key).map(|card| card.name.as_str()) }
 
-    pub fn rule(&self, key: &DeviceKey) -> Option<Rule> { self.saved.iter().find(|(saved, _)| saved == key).map(|(_, rule)| *rule) }
+    pub fn card_of(&self, key: &DeviceKey) -> Option<&Card> { self.cards.get(key) }
+
+    pub fn saved(&self) -> &[Saved] { &self.saved }
+
+    pub fn rule(&self, key: &DeviceKey) -> Option<Rule> { self.saved.iter().find(|saved| saved.key == *key).map(|saved| saved.rule) }
+
+    /// Devices of one-time codes that are neither saved nor in the group. The user can save them.
+    pub fn contacts(&self) -> impl Iterator<Item = &Card> { self.contacts.iter().filter(|card| self.rule(&card.key).is_none() && !self.is_member(&card.key)) }
 
     /// Saves a device after a meeting.
     pub fn save(&mut self, card: &Card, rule: Rule) -> Result<()> {
         if self.rule(&card.key).is_none() {
             if self.saved.len() == MOST_SAVED { return Err(Error::Invalid("too many saved devices".into())); }
-            self.saved.push((card.key, rule));
+            self.saved.push(Saved { key: card.key, rule, tag: String::new() });
         }
+        self.contacts.retain(|contact| contact.key != card.key);
         self.keep_card(card.clone());
         self.set_rule(&card.key, rule);
         Ok(())
     }
 
     pub fn set_rule(&mut self, key: &DeviceKey, rule: Rule) {
-        for (saved, old) in &mut self.saved { if saved == key { *old = rule; } }
+        for saved in &mut self.saved { if saved.key == *key { saved.rule = rule; } }
         self.is_changed = true;
     }
 
+    /// The name that the user gives to a saved device. Nobody else sees it.
+    pub fn set_tag(&mut self, key: &DeviceKey, tag: &str) -> Result<()> {
+        if tag.len() > MOST_TAG { return Err(Error::Invalid("the name is too long".into())); }
+        for saved in &mut self.saved { if saved.key == *key { tag.trim().clone_into(&mut saved.tag); } }
+        self.is_changed = true;
+        Ok(())
+    }
+
     pub fn forget(&mut self, key: &DeviceKey) {
-        self.saved.retain(|(saved, _)| saved != key);
+        self.saved.retain(|saved| saved.key != *key);
+        self.contacts.retain(|contact| contact.key != *key);
         self.drop_strangers();
     }
 
@@ -366,7 +427,13 @@ impl Trust {
         self.drop_strangers();
     }
 
-    fn is_stopped(&self) -> bool { self.group.is_none() || !self.is_current || self.diverged.is_some() || !self.unknown_heads.is_empty() }
+    /// The relay refuses our version of the group without showing its own.
+    pub fn diverge(&mut self, now: Instant) { if self.group.is_some() { self.diverged.get_or_insert(now); } }
+
+    /// The relay has another version of the group, so this device cannot change it any more.
+    pub fn is_diverged(&self) -> bool { self.diverged.is_some() }
+
+    pub fn is_stopped(&self) -> bool { self.group.is_none() || !self.is_current || self.diverged.is_some() || !self.unknown_heads.is_empty() }
 
     /// What to tell the user when the group stands still for longer than a device needs to catch up.
     pub fn warning(&self, now: Instant) -> Option<Warning> {
@@ -378,38 +445,108 @@ impl Trust {
     // ---- One-time codes
 
     /// After a meeting with the purpose `transfer`. It replaces an earlier one.
-    pub fn begin_one_time(&mut self, met: &Met, side: Side) {
-        self.one_time = Some(OneTime { peer: met.card.key, side, transfer: None });
+    pub fn begin_one_time(&mut self, met: &Met, side: Side, now: Instant) {
+        self.one_time = Some(OneTime { peer: met.card.key, side, transfer: None, until: now + ONE_TIME });
+        self.contacts.retain(|contact| contact.key != met.card.key);
+        self.contacts.insert(0, met.card.clone());
+        self.contacts.truncate(MOST_CONTACTS);
+        self.is_changed = true;
         self.meet(met);
     }
 
-    /// The transfer is over, or both devices have it in their stored lists.
-    pub fn end_one_time(&mut self) {
+    /// This transfer is over, or both devices have it in their stored lists. A meeting with another device goes on.
+    pub fn end_one_time(&mut self, transfer: &str) {
+        if self.one_time.as_ref().is_none_or(|one| one.transfer.as_deref() != Some(transfer)) { return; }
         self.one_time = None;
         self.drop_strangers();
     }
 
+    /// The meeting has led to nothing.
+    pub fn forget_one_time(&mut self, peer: &DeviceKey) {
+        if self.one_time.as_ref().is_none_or(|one| one.peer != *peer) { return; }
+        self.one_time = None;
+        self.drop_strangers();
+    }
+
+    /// Nobody has used the code for a file. True if that changed something.
+    pub fn expire_one_time(&mut self, now: Instant) -> bool {
+        if self.one_time.as_ref().is_none_or(|one| one.transfer.is_some() || now < one.until) { return false; }
+        self.one_time = None;
+        self.drop_strangers();
+        true
+    }
+
+    /// The way for a file. A one-time code comes before a saved device, because that one may not have saved this device.
+    /// It counts for this one file.
+    pub fn way_for_file(&mut self, receiver: &DeviceKey, transfer: &str) -> Result<Way> {
+        if self.is_settled_member(receiver) && !self.is_stopped() { return Ok(Way::Group); }
+        match &mut self.one_time {
+            Some(one) if one.peer == *receiver && one.side == Side::Host && one.transfer.as_deref().is_none_or(|known| known == transfer) => {
+                one.transfer = Some(transfer.to_owned());
+                Ok(Way::OneTime)
+            }
+            _ => self.way_to(receiver),
+        }
+    }
+
     // ---- Messages
 
-    /// Seals a message for every other member that has announced a session.
-    pub fn seal_for_group(&mut self, body: &Body) -> Result<Vec<Outgoing>> {
-        let point = self.point().ok_or_else(|| Error::Invalid("this device is in no group".into()))?;
-        if self.is_stopped() { return Err(stopped()); }
-        let me = self.key();
-        let receivers: Vec<DeviceKey> = self.group.iter().flat_map(MemberLog::members).map(|member| member.key)
-            .filter(|key| *key != me && self.stored.members.contains(key) && self.announcements.contains_key(key)).collect();
-        receivers.iter().map(|key| self.seal(key, &Route::Group(point), body)).collect()
+    /// The other members, also those that are not connected.
+    pub fn others(&self) -> Vec<DeviceKey> {
+        self.group.iter().flat_map(MemberLog::members).map(|member| member.key).filter(|key| *key != self.key()).collect()
     }
 
-    /// Seals a message for one device over the first route that both have: group, saved, one-time.
+    /// Seals a message for one device over the first way that both have: group, saved, one-time.
     pub fn seal_for(&mut self, receiver: &DeviceKey, body: &Body) -> Result<Outgoing> {
-        let route = if self.is_settled_member(receiver) && !self.is_stopped() { Route::Group(self.point().expect("a member has a group")) }
-            else if self.stored.saved.contains(receiver) && self.rule(receiver).is_some() { Route::Known }
-            else if self.one_time.as_ref().is_some_and(|one| one.peer == *receiver) { Route::OneTime }
-            else if self.is_member(receiver) { return Err(stopped()); }
-            else { return Err(Error::Invalid("this device does not know the receiver".into())); };
+        self.seal_on(receiver, self.way_to(receiver)?, body)
+    }
+
+    /// Seals a message for one device over the way that it already has. The receiver checks whether it is still allowed.
+    pub fn seal_on(&mut self, receiver: &DeviceKey, way: Way, body: &Body) -> Result<Outgoing> {
+        let route = match way {
+            Way::Group => Route::Group(self.point().filter(|_| !self.is_stopped()).ok_or_else(stopped)?), Way::Known => Route::Known, Way::OneTime => Route::OneTime,
+        };
         self.seal(receiver, &route, body)
     }
+
+    pub fn sign_receipt(&self, offer: &Offer, result: FileResult) -> Vec<u8> { offer.receipt(&self.secret, result) }
+
+    pub fn way_to(&self, receiver: &DeviceKey) -> Result<Way> {
+        if self.is_settled_member(receiver) && !self.is_stopped() { Ok(Way::Group) }
+        else if self.stored.saved.contains(receiver) && self.rule(receiver).is_some() { Ok(Way::Known) }
+        else if self.one_time.as_ref().is_some_and(|one| one.peer == *receiver) { Ok(Way::OneTime) }
+        else if self.is_member(receiver) { Err(stopped()) }
+        else { Err(Error::rejected("unknown_device", "This device does not know the other one.")) }
+    }
+
+    /// What a file on this way rests on. The file ends as soon as this changes: a member that was removed and joined again,
+    /// or a device that was saved again, does not continue it.
+    pub fn standing(&self, peer: &DeviceKey, way: Way, is_sender: bool) -> Option<Hash> {
+        match way {
+            Way::Group => {
+                let log = self.group.as_ref()?;
+                Some(hash(&encode("standing", &[&log.group(), &log.lineage(&self.key())?, &log.lineage(peer)?])))
+            }
+            // The rule is about what the other device sends here.
+            Way::Known => self.rule(peer).filter(|rule| is_sender || *rule != Rule::Deny).map(|_| [1; 32]),
+            // Both have agreed to this one file, and nothing can take that back but cancelling.
+            Way::OneTime => Some([2; 32]),
+        }
+    }
+
+    /// Whether the user has to agree to a file from this device.
+    pub fn asks(&self, sender: &DeviceKey, way: Way) -> bool { way == Way::Known && self.rule(sender) != Some(Rule::Allow) }
+
+    // ---- Files that arrived
+
+    pub fn finish(&mut self, transfer: &str) {
+        if self.is_finished(transfer) { return; }
+        if self.finished.len() == MOST_FINISHED { self.finished.pop_front(); }
+        self.finished.push_back(transfer.to_owned());
+        self.is_changed = true;
+    }
+
+    pub fn is_finished(&self, transfer: &str) -> bool { self.finished.iter().any(|id| id == transfer) }
 
     /// Answers a message. That needs no permission, because the other device waits for it.
     pub fn receipt(&self, sender: &DeviceKey, message: MessageId, outcome: Outcome) -> Result<Outgoing> {
@@ -417,15 +554,15 @@ impl Trust {
         let route = if self.is_member(sender) { Route::Group(self.point().expect("a member has a group")) }
             else if self.rule(sender).is_some() { Route::Known } else { Route::OneTime };
         let (id, bytes) = seal(&self.secret, session, &route, &Body::Receipt { message, outcome })?;
-        Ok(Outgoing { receiver: *sender, id, bytes })
+        Ok(Outgoing { receiver: *sender, session: session.session, id, bytes })
     }
 
     fn seal(&mut self, receiver: &DeviceKey, route: &Route, body: &Body) -> Result<Outgoing> {
         let session = self.announcements.get(receiver).ok_or_else(offline)?;
-        let (id, bytes) = seal(&self.secret, session, route, body)?;
+        let (name, (id, bytes)) = (session.session, seal(&self.secret, session, route, body)?);
         if self.sent.len() == MOST_SENT { self.sent.pop_front(); }
         self.sent.push_back((id, *receiver));
-        Ok(Outgoing { receiver: *receiver, id, bytes })
+        Ok(Outgoing { receiver: *receiver, session: name, id, bytes })
     }
 
     /// Opens a message, if its sender may send it. `has_read_log` says that the log was read because of this message.
@@ -452,7 +589,8 @@ impl Trust {
             Body::Offer(offer) => route != Route::OneTime || self.is_the_one_transfer(&Offer::open(offer)?.transfer),
         };
         if !is_welcome { return Err(refused()); }
-        Ok(Arrival::New(Message { sender, name: self.name(&sender).map(str::to_owned), id, body, ask: ask.unwrap_or(false) }))
+        let way = match route { Route::Group(_) => Way::Group, Route::Known => Way::Known, Route::OneTime => Way::OneTime };
+        Ok(Arrival::New(Message { sender, name: self.name(&sender).map(str::to_owned), id, body, ask: ask.unwrap_or(false), way }))
     }
 
     fn is_the_one_transfer(&mut self, transfer: &str) -> bool {
@@ -481,9 +619,9 @@ impl Trust {
     }
 }
 
-fn stopped() -> Error { Error::Rejected { reason: "group_stopped".into(), message: "The group cannot be used until all devices know the same members.".into() } }
+fn stopped() -> Error { Error::rejected("group_stopped", "The group cannot be used until all devices know the same members.") }
 
-fn offline() -> Error { Error::Rejected { reason: "offline".into(), message: "The other device is not connected.".into() } }
+pub(crate) fn offline() -> Error { Error::rejected("offline", "The other device is not connected.") }
 
 #[cfg(test)]
 mod tests {
@@ -576,7 +714,8 @@ mod tests {
     #[test]
     fn a_text_reaches_the_whole_group_and_is_answered() {
         let (mut devices, _) = group(&["Mac", "Phone", "PC"]);
-        let copies = devices[0].trust.seal_for_group(&hello()).unwrap();
+        let others = devices[0].trust.others();
+        let copies: Vec<Outgoing> = others.iter().map(|key| devices[0].trust.seal_for(key, &hello()).unwrap()).collect();
         assert_eq!(copies.len(), 2);
         for copy in copies {
             let receiver = devices.iter().position(|device| device.key() == copy.receiver).unwrap();
@@ -646,18 +785,18 @@ mod tests {
     #[test]
     fn an_invented_head_stops_the_group_until_its_author_is_removed() {
         let (mut devices, mut relay) = group(&["Mac", "Phone", "Liar"]);
-        let liar = devices.pop().unwrap();
+        let (liar, phone) = (devices.pop().unwrap(), devices[1].key());
         let mac = &mut devices[0];
         let point = GroupPoint { group: liar.trust.point().unwrap().group, head: [66; 32] };
         let (_, bytes) = seal(&liar.trust.secret, mac.trust.announcement().unwrap(), &Route::Group(point), &hello()).unwrap();
         assert_eq!(mac.receive(&bytes).unwrap(), Arrival::ReadLog);
         mac.follow(&relay).unwrap();
         assert!(mac.trust.receive(&bytes, true, mac.now).is_err());
-        assert!(mac.trust.seal_for_group(&hello()).is_err());
+        assert!(mac.trust.seal_for(&phone, &hello()).is_err());
         assert_eq!((mac.trust.warning(mac.now), mac.trust.warning(mac.now + PATIENCE)), (None, Some(Warning::Member(liar.key()))));
         assert!(relay.append(mac.trust.change(Action::Remove, &liar.key()).unwrap()), "removing works while the group stands still");
         mac.follow(&relay).unwrap();
-        assert!(mac.trust.seal_for_group(&hello()).is_ok() && mac.trust.warning(mac.now + PATIENCE).is_none());
+        assert!(mac.trust.seal_for(&phone, &hello()).is_ok() && mac.trust.warning(mac.now + PATIENCE).is_none());
     }
 
     #[test]
@@ -674,15 +813,16 @@ mod tests {
     fn another_version_of_the_group_stops_it() {
         let (mut devices, mut relay) = group(&["Mac", "Phone", "Thief"]);
         let mut forked = relay.clone();
-        assert!(forked.append(devices[2].trust.change(Action::Remove, &devices[1].key()).unwrap()));
+        let phone = devices[1].key();
+        assert!(forked.append(devices[2].trust.change(Action::Remove, &phone).unwrap()));
         let mac = &mut devices[0];
         assert!(relay.append(mac.trust.change(Action::Remove, &DeviceSecret::from_seed(&[3; 32]).public()).unwrap()));
         mac.follow(&relay).unwrap();
         assert_eq!(mac.follow(&forked).unwrap(), Followed::Diverged);
-        assert!(mac.trust.seal_for_group(&hello()).is_err());
+        assert!(mac.trust.seal_for(&phone, &hello()).is_err());
         assert_eq!(mac.trust.warning(mac.now + PATIENCE), Some(Warning::Unclear));
         mac.follow(&relay).unwrap();
-        assert!(mac.trust.seal_for_group(&hello()).is_ok(), "the relay has the right log again");
+        assert!(mac.trust.seal_for(&phone, &hello()).is_ok(), "the relay has the right log again");
     }
 
     #[test]
@@ -750,25 +890,49 @@ mod tests {
     fn a_one_time_code_brings_one_file_and_nothing_else() {
         let (mut mac, mut guest) = (Device::new(1, "Mac"), Device::new(2, "Guest"));
         let (met_guest, met_mac) = meeting(&mac, &guest, Purpose::Transfer);
-        mac.trust.begin_one_time(&met_guest, Side::Host);
-        guest.trust.begin_one_time(&met_mac, Side::Guest);
+        mac.trust.begin_one_time(&met_guest, Side::Host, mac.now);
+        guest.trust.begin_one_time(&met_mac, Side::Guest, guest.now);
         let offer = || Offer::new("a.pdf", "", Content::File, 5, [1; 32]).unwrap().body();
         let first = Body::Offer(offer());
         let mut send = |guest: &mut Device, body: &Body| { let bytes = mac.sends(&guest.key(), body); guest.receive(&bytes) };
         assert!(send(&mut guest, &hello()).is_err());
         assert!(is_new(send(&mut guest, &first)) && is_new(send(&mut guest, &first)), "sealed again for the same transfer");
         assert!(send(&mut guest, &Body::Offer(offer())).is_err(), "a second file");
-        guest.trust.end_one_time();
+        let Body::Offer(body) = &first else { unreachable!() };
+        guest.trust.end_one_time(&Offer::open(body).unwrap().transfer);
         assert!(send(&mut guest, &first).is_err());
         assert!(guest.trust.seal_for(&met_mac.card.key, &hello()).is_err());
+    }
+
+    #[test]
+    fn a_one_time_code_counts_for_one_file_of_one_device() {
+        let (mut mac, guest, other) = (Device::new(1, "Mac"), Device::new(2, "Guest"), Device::new(3, "Other"));
+        let (first, _) = meeting(&mac, &guest, Purpose::Transfer);
+        // Also for a device that the Mac has saved, because that one may not have saved the Mac.
+        mac.trust.save(&first.card, Rule::Ask).unwrap();
+        mac.write();
+        mac.trust.begin_one_time(&first, Side::Host, mac.now);
+        assert_eq!(mac.trust.way_for_file(&guest.key(), "one").unwrap(), Way::OneTime);
+        assert_eq!(mac.trust.way_for_file(&guest.key(), "one").unwrap(), Way::OneTime);
+        assert_eq!(mac.trust.way_for_file(&guest.key(), "two").unwrap(), Way::Known);
+        let (second, _) = meeting(&mac, &other, Purpose::Transfer);
+        mac.trust.begin_one_time(&second, Side::Host, mac.now);
+        mac.trust.end_one_time("one");
+        mac.trust.forget_one_time(&guest.key());
+        assert_eq!(mac.trust.way_for_file(&other.key(), "three").unwrap(), Way::OneTime, "the end of the first file does not touch it");
+        mac.trust.end_one_time("three");
+        assert!(mac.trust.way_for_file(&other.key(), "three").is_err());
+        mac.trust.begin_one_time(&second, Side::Host, mac.now);
+        assert!(!mac.trust.expire_one_time(mac.now) && mac.trust.expire_one_time(mac.now + ONE_TIME));
+        assert!(mac.trust.way_for_file(&other.key(), "four").is_err(), "nobody used the code in time");
     }
 
     #[test]
     fn the_guest_of_a_code_cannot_send() {
         let (mut mac, mut guest) = (Device::new(1, "Mac"), Device::new(2, "Guest"));
         let (met_guest, met_mac) = meeting(&mac, &guest, Purpose::Transfer);
-        mac.trust.begin_one_time(&met_guest, Side::Host);
-        guest.trust.begin_one_time(&met_mac, Side::Guest);
+        mac.trust.begin_one_time(&met_guest, Side::Host, mac.now);
+        guest.trust.begin_one_time(&met_mac, Side::Guest, guest.now);
         let bytes = guest.sends(&mac.key(), &Body::Offer(Offer::new("a", "", Content::File, 5, [1; 32]).unwrap().body()));
         assert!(mac.receive(&bytes).is_err());
     }
@@ -816,7 +980,7 @@ mod tests {
         phone.trust.learn_announcement(old_session.bytes()).unwrap();
         let bytes = phone.sends(&mac.key(), &hello());
         assert_eq!(mac.receive(&bytes).unwrap(), Arrival::ReadLog, "the old announcement did not win");
-        assert!(mac.trust.seal_for_group(&hello()).is_err());
+        assert!(mac.trust.seal_for(&phone.key(), &hello()).is_err());
         mac.follow(&relay).unwrap();
         assert!(is_new(mac.trust.receive(&bytes, true, mac.now)));
     }
@@ -862,5 +1026,44 @@ mod tests {
         let (second, _) = trust.package().unwrap();
         trust.stored(second);
         assert!(second > first && trust.announcement().is_some());
+    }
+
+    /// A file that runs ends with the membership of either device, and does not go on when it joins again.
+    #[test]
+    fn a_file_stands_on_one_membership() {
+        let (mut devices, mut relay) = group(&["Mac", "Phone"]);
+        let (mac, phone) = devices.split_at_mut(1);
+        let (mac, phone) = (&mut mac[0], &mut phone[0]);
+        let (mine, theirs) = (mac.trust.standing(&phone.key(), Way::Group, true).unwrap(), phone.trust.standing(&mac.key(), Way::Group, true).unwrap());
+        assert!(relay.append(mac.trust.change(Action::Remove, &phone.key()).unwrap()));
+        mac.follow(&relay).unwrap();
+        phone.follow(&relay).unwrap();
+        assert_eq!((mac.trust.standing(&phone.key(), Way::Group, true), phone.trust.standing(&mac.key(), Way::Group, true)), (None, None));
+        join(mac, phone, &mut relay);
+        assert_ne!(mac.trust.standing(&phone.key(), Way::Group, true).unwrap(), mine);
+        assert_ne!(phone.trust.standing(&mac.key(), Way::Group, true).unwrap(), theirs);
+        let mut third = Device::new(9, "PC");
+        let before = mac.trust.standing(&phone.key(), Way::Group, true);
+        join(mac, &mut third, &mut relay);
+        assert_eq!(mac.trust.standing(&phone.key(), Way::Group, true), before, "other members do not matter");
+    }
+
+    #[test]
+    fn a_contact_can_be_saved_later() {
+        let (mut mac, friend) = (Device::new(1, "Mac"), Device::new(2, "Friend"));
+        let (met, _) = meeting(&mac, &friend, Purpose::Transfer);
+        mac.trust.begin_one_time(&met, Side::Host, mac.now);
+        mac.trust.forget_one_time(&friend.key());
+        mac.restart();
+        let card = mac.trust.contacts().next().unwrap().clone();
+        assert_eq!((card.name.as_str(), mac.trust.find(&friend.key().device_id())), ("Friend", Some(friend.key())));
+        assert!(mac.trust.way_to(&friend.key()).is_err(), "a contact has no rights");
+        mac.trust.save(&card, Rule::Ask).unwrap();
+        mac.trust.set_tag(&card.key, " Ayşe ").unwrap();
+        mac.trust.finish("one");
+        mac.restart();
+        assert_eq!(mac.trust.saved(), [Saved { key: friend.key(), rule: Rule::Ask, tag: "Ayşe".into() }]);
+        assert!(mac.trust.contacts().next().is_none() && mac.trust.is_finished("one") && !mac.trust.is_finished("two"));
+        assert_eq!(mac.trust.way_to(&friend.key()).unwrap(), Way::Known);
     }
 }

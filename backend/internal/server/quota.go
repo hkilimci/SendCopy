@@ -110,7 +110,7 @@ func (s *Server) v2Admit(ack socket.Ack, t *store.ResumableTransfer) bool {
 				ackFail(ack, "storage", "Transfer storage unavailable")
 				return false
 			}
-			rest := t.Size - t.NextChunk*config.ChunkSize
+			rest := v2Rest(t)
 			if s.quota.total > 0 && usage.Total+usage.TotalReserved+rest > s.quota.total {
 				blocked = blockedTotal
 			} else if s.quota.group > 0 && usage.Group+usage.GroupReserved+rest > s.quota.group {
@@ -167,21 +167,12 @@ func (s *Server) v2SaveUsage(live *v2Live) {
 	if err != nil || usage.Group < limit || usage.Group-bytes >= limit {
 		return
 	}
-	devices := []string{live.sender}
-	if record, err := s.store.GetDeviceByDeviceID(live.sender); err == nil && record != nil {
-		if group, err := s.store.GetDevicesByGroup(record.PairingCode); err == nil {
-			devices = devices[:0]
-			for _, device := range group {
-				devices = append(devices, device.DeviceID)
-			}
-		}
+	devices, err := s.store.GroupMates(live.sender)
+	if err != nil {
+		log.Printf("[%s] Cannot read a group: %v", isoNow(), err)
 	}
-	for _, device := range devices {
-		for sid := range s.socketIDsForDeviceLocked(device) {
-			if sock := s.socketByID(sid); sock != nil {
-				sock.Emit("relay-usage-warning", s.usageState(usage))
-			}
-		}
+	for _, device := range append(devices, live.sender) {
+		s.emitToDevice(device, "relay-usage-warning", s.usageState(usage))
 	}
 }
 

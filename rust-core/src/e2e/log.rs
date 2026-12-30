@@ -118,6 +118,16 @@ impl MemberLog {
 
     pub fn has(&self, key: &DeviceKey) -> bool { self.members.iter().any(|member| member.key == *key) }
 
+    /// The meetings that brought a member into the group, as one value.
+    pub fn lineage(&self, key: &DeviceKey) -> Option<Vec<u8>> { self.members.iter().find(|member| member.key == *key).map(|member| member.lineage.concat()) }
+
+    /// The device that brought a member into the group and the meeting for it. The first member has none. A second
+    /// meeting of a member has changed nothing, so it does not count here.
+    pub fn added_by(&self, key: &DeviceKey) -> Option<(DeviceKey, Hash)> {
+        let meeting = self.members.iter().find(|member| member.key == *key)?.lineage.last()?;
+        self.records.iter().find(|record| record.action == Action::Add(*meeting)).map(|record| (record.actor, *meeting))
+    }
+
     /// Whether this meeting has added its guest already.
     pub fn has_added(&self, meeting: &Hash) -> bool { self.adds.contains_key(meeting) }
 
@@ -231,6 +241,18 @@ mod tests {
     }
 
     fn add(log: &mut MemberLog, actor: u8, subject: u8, meeting: u8) -> Result<()> { change(log, actor, Action::Add([meeting; 32]), subject) }
+
+    #[test]
+    fn a_second_meeting_does_not_hide_the_first() {
+        let mut log = MemberLog::create(&device(1));
+        add(&mut log, 1, 2, 12).unwrap();
+        add(&mut log, 2, 3, 23).unwrap();
+        add(&mut log, 1, 3, 13).unwrap();
+        let key = device(3).public();
+        assert_eq!((log.added_by(&key), log.added_by(&device(1).public())), (Some((device(2).public(), [23; 32])), None));
+        change(&mut log, 1, Action::Undo([23; 32]), 3).unwrap();
+        assert_eq!((members(&log), log.added_by(&key)), (vec![1, 2], None));
+    }
 
     fn members(log: &MemberLog) -> Vec<u8> {
         log.members().iter().map(|member| (1..100).find(|n| device(*n).public() == member.key).unwrap()).collect()
