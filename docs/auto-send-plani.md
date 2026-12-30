@@ -1,6 +1,6 @@
 # Uçtan uca şifreleme ve Auto Send planı
 
-Tarih: 30 Aralık 2026. Durum: taslak, kod yazılmadı. Tasarım bir kez ayrı bir ajana inceletildi; bulgular bu metne işlendi (bkz. "İncelemenin değiştirdikleri").
+Tarih: 30 Aralık 2026, son güncelleme 31 Aralık 2026. Durum: Adım 1–3 bitti, Adım 4–6 yazılıyor. Tasarım bir kez ayrı bir ajana inceletildi; bulgular bu metne işlendi (bkz. "İncelemenin değiştirdikleri").
 
 ## Hedef
 
@@ -125,7 +125,7 @@ Android denemesinin sonuçları:
 - **Mac:** kodun kimden geldiği gösterilir ("482913, Banka, Pixel 5'ten"), çünkü kullanıcı neyi onayladığını görmelidir. Kod panoya `ClipboardAccess.writePrivate` ile yazılır, geçmişe girmez, Universal Clipboard ile diğer cihazlara geçmez (`currentHostOnly`, bugün ayarlı değil) ve değişmediyse bir dakika sonra silinir.
 - **Kabul:** Mac bu türü yalnız kullanıcının açtığı telefonlardan ve yalnız kod biçimindeyse kabul eder. Yoksa bir üye bu yolla panoya iz bırakmadan metin koyabilir.
 - **Hedef:** telefon bilgisayarı adıyla değil kartıyla hatırlar.
-- **Bluetooth görünürlüğü:** Mac, kurulum penceresi açıkken kendini duyurur; telefon yalnız SendCopy duyurusunu arar. Bu denenmedi. Olmazsa pencere Mac'in Bluetooth ayarlarını açar; bu yol denendi ve çalışıyor.
+- **Bluetooth görünürlüğü:** bilgisayarın Bluetooth ayarları açıkken telefon onu bulur; Mac'teki düğme bu ayarları açar. Bu yol Pixel 5 ile denendi. Mac'in kendini duyurması yapılmadı: ek bir izin ister ve denenmedi.
 
 ## Adımlar
 
@@ -166,7 +166,7 @@ QR ile sorusuz katılma, güvenlik sayısı ekranları, tek seferlik koda QR, sa
 
 ### Adım 5: Auto Send
 
-Önce kısa Bluetooth duyurusu denemesi. Sonra dinleyici, kod tanıma, kurulum ekranı ve Mac'te özel pano.
+Dinleyici, kod tanıma, kurulum ekranı ve Mac'te özel pano.
 
 **Bitti sayılır:** Pixel 5'te ekran kapalıyken gelen gerçek SMS'in kodu Mac panosunda. Android 16 emülatöründe eşleşmeli akış çalışıyor. Telefon uzun süre boştayken de denendi. Tanıma testleri denemedeki yedi mesajı ve karşı örnekleri geçiyor.
 

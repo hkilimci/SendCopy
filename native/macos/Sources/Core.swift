@@ -122,15 +122,18 @@ struct DeviceGroup:Equatable{
     /// The four words. They are nil until the relay has answered.
     let code:String?
     let members:[Peer]
-    /// Why nothing is sent now.
+    /// Why nothing is sent until the user does something.
     let problem:String?
+    /// Nothing is sent before the core has read who is in the group. That takes a moment after the start.
+    let isChecking:Bool
     init?(_ v:[String:Any]?){
         guard let v else{return nil}
         code=v["pairingCode"] as? String;members=(v["members"] as? [[String:Any]] ?? []).compactMap(Peer.init)
         if let warning=v["warning"] as? [String:Any]{
             if let name=warning["deviceName"] as? String{problem="\(name) knows a different version of this group, so nothing is sent. Leave the group on one of the two devices and join again."}
             else{problem="The devices of this group do not agree on its members, so nothing is sent. Leave the group and join again."}
-        }else{problem=v["isStopped"] as? Bool==true ? "Checking the group…":nil}
+        }else{problem=nil}
+        isChecking=problem==nil && v["isStopped"] as? Bool==true
     }
 }
 /// What happens when a saved device sends something. Each device decides this for itself.

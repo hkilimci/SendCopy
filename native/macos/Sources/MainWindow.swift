@@ -154,7 +154,8 @@ struct DevicesView:View {
                 if let group=model.group{
                     Section{
                         if let problem=group.problem{Label(problem,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
-                        if group.members.isEmpty{Text("No other devices yet. Add one with the button below.").foregroundStyle(.secondary)}
+                        else if group.isChecking{Text("Checking the group…").foregroundStyle(.secondary)}
+                        else if group.members.isEmpty{Text("No other devices yet. Add one with the button below.").foregroundStyle(.secondary)}
                         ForEach(group.members){peer in
                             target(peer){
                                 Circle().fill(peer.online ? Color.green:Color.secondary).frame(width:8,height:8)
@@ -167,7 +168,7 @@ struct DevicesView:View {
                     }header:{Text("Devices")}footer:{Text("Drop files on a device to send them. Everything is encrypted from device to device.").font(.caption).foregroundStyle(.secondary)}
                     Section("Group"){
                         LabeledContent{
-                            Button("Add a device…"){model.showsGroupCode=true}.disabled(group.code==nil || group.problem != nil)
+                            Button("Add a device…"){model.showsGroupCode=true}.disabled(group.code==nil || group.problem != nil || group.isChecking)
                                 .popover(isPresented:$model.showsGroupCode,arrowEdge:.bottom){GroupCodeView(model:model)}
                         }label:{Text("New device");Text("It scans a QR code or enters four words.")}
                         LabeledContent("This Mac"){Button("Leave group…",role:.destructive){confirmLeave=true}.disabled(model.busy)}

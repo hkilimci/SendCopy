@@ -164,7 +164,7 @@ struct Smoke{
         try check(device.rule == .deny && device.state=="ios" && KnownDevice(["deviceId":"d","rule":"ask"])!.state.contains("has not saved this Mac") && KnownDevice(["deviceId":"d","rule":"new"])==nil,"saved devices")
         let group=DeviceGroup(["pairingCode":"a-b-c-d","isStopped":false,"members":[["deviceId":"p","deviceName":"Phone","platform":"android","isConnected":true,"sendsCodes":true]]])!
         try check(group.code=="a-b-c-d" && group.problem==nil && group.members[0].isPhone && group.members[0].sendsCodes && DeviceGroup(nil)==nil,"group")
-        try check(DeviceGroup(["isStopped":true])?.problem=="Checking the group…" && DeviceGroup(["warning":["deviceName":"PC"]])?.problem?.hasPrefix("PC knows a different version")==true && DeviceGroup(["warning":[String:Any]()])?.problem?.hasPrefix("The devices of this group do not agree")==true,"a group that does not send says why")
+        try check(DeviceGroup(["isStopped":true])?.isChecking==true && DeviceGroup(["isStopped":true])?.problem==nil && DeviceGroup(["warning":["deviceName":"PC"]])?.problem?.hasPrefix("PC knows a different version")==true && DeviceGroup(["warning":[String:Any]()])?.problem?.hasPrefix("The devices of this group do not agree")==true,"a group that does not send says why")
         func answer(_ state:String)->String?{SentText(["deviceId":"p","state":state])?.problem("Phone")}
         try check(answer("received")==nil && answer("unconfirmed")=="Phone may not have received the text." && answer("waiting")=="Phone has to accept the text." && SentText(["deviceId":"p","state":"new"])==nil,"what became of a text")
         let code=ReceivedCode(["code":"482913","source":"Banka","app":"Messages","deviceName":"Pixel"])!
