@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -135,6 +136,22 @@ func TestAFloodDoesNotPushOutOtherSenders(t *testing.T) {
 	}
 	if got := entries(t, db, LogFilter{}, 10); len(got) != 5 || got[4].Sender.ID != "a" || got[0].ID != 10 {
 		t.Fatalf("wrong rows are left: %+v", got)
+	}
+}
+
+func TestTheLimitAlsoHoldsWithoutABusySender(t *testing.T) {
+	db := openLog(t)
+	for i := range 40 {
+		if _, err := db.db.Exec(`INSERT INTO transfer_log (`+logColumns+`) VALUES ('file','paired','relay','completed',1,?,'n','p','r','n','p',1,1,?,?)`, fmt.Sprint("s", i%20), nowMs(), nowMs()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.CleanupTransferLog(time.Now().Add(-time.Hour), 25); err != nil {
+		t.Fatal(err)
+	}
+	var rows, senders int
+	if err := db.db.QueryRow("SELECT COUNT(*), COUNT(DISTINCT sender_id) FROM transfer_log").Scan(&rows, &senders); err != nil || rows != 25 || senders != 20 {
+		t.Fatalf("%d rows of %d senders are left: %v", rows, senders, err)
 	}
 }
 

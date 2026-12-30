@@ -32,6 +32,7 @@ enum Stage {
 struct Active {
     id: String,
     purpose: Purpose,
+    is_host: bool,
     code: String,
     stage: Stage,
     until: Instant,
@@ -52,9 +53,15 @@ pub(crate) struct Meetings { active: Option<Active>, shown: Option<Shown>, reque
 enum Next { Send(Vec<u8>), Wait, Guest(Met, Vec<u8>), Host(Met) }
 
 impl Active {
+    /// What every event about this meeting says. The host can have shown another code meanwhile, so it hears which one was used.
+    fn names(&self) -> Value {
+        let mut names = json!({"purpose": purpose_name(self.purpose), "role": if self.is_host { "host" } else { "guest" }});
+        if self.is_host && self.purpose == Purpose::Transfer { names["code"] = json!(self.code); }
+        names
+    }
+
     fn view(&self) -> Value {
-        let is_host = matches!(self.stage, Stage::Waits(_) | Stage::Compares(_) | Stage::Accepts(_) | Stage::Adds);
-        let mut view = json!({"purpose": purpose_name(self.purpose), "role": if is_host { "host" } else { "guest" }});
+        let mut view = self.names();
         match &self.stage {
             Stage::Asked(_) | Stage::Scanned(_) | Stage::Waits(_) => view["stage"] = json!("waiting"),
             Stage::Shows(shows) => { view["stage"] = json!("show-number"); view["number"] = json!(shows.number()); }
@@ -132,7 +139,7 @@ impl Client {
             let host_id = host.as_ref().map(|guest| guest.host().device_id());
             let ask = json!({"meetingId": b64(id), "purpose": purpose_name(purpose), "code": code, "hostId": host_id, "message": b64(message)});
             meetings.active = Some(Active {
-                id: b64(id), purpose, code, until: now + if is_typed_join { LONGEST_REQUEST } else { LONGEST },
+                id: b64(id), purpose, is_host: false, code, until: now + if is_typed_join { LONGEST_REQUEST } else { LONGEST },
                 stage: stage.or(host.map(Stage::Scanned)).expect("one of the two"), ask: is_typed_join.then(|| ask.clone()),
             });
             ask
@@ -261,7 +268,7 @@ impl Client {
             let Ok((stage, answer)) = made else { return };
             let purpose = shown.purpose;
             meetings.shown = None;
-            meetings.active = Some(Active { id: id.clone(), purpose, code: code.to_owned(), stage, until: now + LONGEST, ask: None });
+            meetings.active = Some(Active { id: id.clone(), purpose, is_host: true, code: code.to_owned(), stage, until: now + LONGEST, ask: None });
             answer
         };
         self.show_meeting();
@@ -280,7 +287,7 @@ impl Client {
             let request = &meetings.requests[at];
             let (waits, answer) = Request::read(&request.asked)?.answer(trust.me()?, &request.code, point, Instant::now())?;
             let Waiting { id, code, .. } = meetings.requests.remove(at);
-            meetings.active = Some(Active { id: id.clone(), purpose: Purpose::Join, code, stage: Stage::Waits(waits), until: Instant::now() + LONGEST, ask: None });
+            meetings.active = Some(Active { id: id.clone(), purpose: Purpose::Join, is_host: true, code, stage: Stage::Waits(waits), until: Instant::now() + LONGEST, ask: None });
             (id, answer)
         };
         self.show_meeting();
@@ -433,10 +440,10 @@ impl Client {
         let session = self.session();
         if let Err(error) = result { return self.fail_meeting(Some(id), &session, &error); }
         let Some(active) = self.meetings().active.take_if(|active| active.id == id) else { return };
-        self.emit("meeting", json!({
-            "stage": "done", "purpose": purpose_name(active.purpose), "role": if side == Side::Host { "host" } else { "guest" },
-            "deviceId": met.card.key.device_id(), "deviceName": met.card.name, "platform": met.card.platform,
-        }));
+        let mut done = active.names();
+        done["stage"] = json!("done");
+        (done["deviceId"], done["deviceName"], done["platform"]) = (json!(met.card.key.device_id()), json!(met.card.name), json!(met.card.platform));
+        self.emit("meeting", done);
         if side == Side::Host { self.tell_end(&session, active.id); }
     }
 
@@ -448,7 +455,9 @@ impl Client {
 
     fn report_failure(&self, active: Option<Active>, session: &Session, error: &Error) {
         let Some(active) = active else { return };
-        self.emit("meeting", json!({"stage": "failed", "purpose": purpose_name(active.purpose), "reason": error.reason().unwrap_or("failed"), "message": error.to_string()}));
+        let mut failed = active.names();
+        (failed["stage"], failed["reason"], failed["message"]) = (json!("failed"), json!(error.reason().unwrap_or("failed")), json!(error.to_string()));
+        self.emit("meeting", failed);
         self.tell_end(session, active.id);
     }
 

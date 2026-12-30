@@ -80,14 +80,50 @@ func (c *meteredConn) Close() error {
 // memory, because the device reads slower than it asks. Socket.IO has no limit
 // for that.
 type connMeter struct {
-	written  atomic.Int64
-	expected int64 // what written will be when everything is out; under s.mu
+	written atomic.Int64
+	// The rest is under s.mu. Everything in the queue is counted as out once at
+	// least its shortest form on the wire was written. So an estimate that is
+	// too large ends with its message and does not add up.
+	queue []queued
+	wire  int64
+	size  int64
 }
 
-func (m *connMeter) add(bytes int) {
-	if m != nil {
-		m.expected = max(m.expected, m.written.Load()) + int64(bytes)
+type queued struct{ end, size int64 }
+
+func (m *connMeter) add(value any) {
+	if m == nil {
+		return
 	}
+	m.waiting() // forgets what is out, also for a device that only listens
+	m.wire = max(m.wire, m.written.Load()) + wireSize(value)
+	size := int64(sizeOf(value))
+	m.queue = append(m.queue, queued{m.wire, size})
+	m.size += size
+}
+
+// wireSize is the least that a value needs as JSON or as an attachment.
+func wireSize(value any) int64 {
+	size := int64(1)
+	switch v := value.(type) {
+	case string:
+		size += int64(len(v))
+	case []byte:
+		size += int64(len(v))
+	case []string:
+		for _, item := range v {
+			size += int64(len(item)) + 2
+		}
+	case []any:
+		for _, item := range v {
+			size += wireSize(item)
+		}
+	case map[string]any:
+		for key, item := range v {
+			size += int64(len(key)) + 3 + wireSize(item)
+		}
+	}
+	return size
 }
 
 // sizeOf estimates how much memory an answer or an event needs until the device
@@ -119,7 +155,16 @@ func (m *connMeter) waiting() int64 {
 	if m == nil {
 		return 0
 	}
-	return max(m.expected-m.written.Load(), 0)
+	written := m.written.Load()
+	out := 0
+	for out < len(m.queue) && m.queue[out].end <= written {
+		m.size -= m.queue[out].size
+		out++
+	}
+	if m.queue = m.queue[out:]; len(m.queue) == 0 {
+		m.queue = nil
+	}
+	return m.size
 }
 
 // strictParser refuses packets with more than one attachment. Socket.IO would

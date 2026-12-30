@@ -54,9 +54,9 @@ These events carry content. The core keeps up to 64 of them; it refuses more, an
 
 ### Meetings
 
-Two devices meet once, and then they know each other's key. `enter_code` takes whatever the user typed or scanned: the four words or the QR code of a group, or the six digits or the QR code for one file. `show_group_code` and `create_one_time_code` return `{qr, code, validitySeconds}` to show; call `hide_code` when the window closes. A QR code works for one device and needs no further step.
+Two devices meet once, and then they know each other's key. `enter_code` takes whatever the user typed or scanned: the four words or the QR code of a group, or the six digits or the QR code for one file. `show_group_code` and `create_one_time_code` return `{qr, code, validitySeconds}` to show; call `hide_code` when the window closes. The core shows one code at a time, so a new one ends the last. A QR code works for one device and needs no further step.
 
-After typed codes the event `meeting` (and the command of the same name) has `{stage, purpose, role}`, with `purpose` `join` or `transfer` and `role` `guest` or `host`:
+After typed codes the event `meeting` (and the command of the same name) has `{stage, purpose, role}`, with `purpose` `join` or `transfer` and `role` `guest` or `host`. The host of a `transfer` also gets `code`, the one-time code that was used. Compare it with the one whose content you hold: a late event can be about an earlier code.
 
 | Stage | Show |
 |---|---|
@@ -65,7 +65,7 @@ After typed codes the event `meeting` (and the command of the same name) has `{s
 | `enter-number` | Host: a field for the number and `deviceName`. Say that the number is on the screen of the new device, and never show one here. `enter_number` |
 | `confirm` | Guest: ask whether the other device has accepted the number. `confirm_number` only after a yes of the user |
 | `finishing` | A moment of patience |
-| `done` | `{deviceId, deviceName, platform}`. After a `transfer` the host sends the file now with `send_file` |
+| `done` | `{deviceId, deviceName, platform}`. After a `transfer` the host sends the content of this `code` now with `send_file` |
 | `failed` | `{reason, message}` |
 
 A member sees typed requests in `join_requests` without any name, because nothing is known about the device yet. `open_request` starts the meeting, `decline_request` ends it. `cancel_meeting` works in every stage but `finishing`, where the reason is `too_late` once both devices have agreed: `done` or `failed` follows in a moment, and `undo_join` takes it back. After three failures within ten minutes the core refuses new meetings with `retry_later`.
@@ -94,6 +94,7 @@ A failed command returns `{code, message, reason?, retryAfterMs?, transferId?}`.
 | Result | Meaning for a transfer |
 |---|---|
 | `transport`, `disconnected`, `timeout`, `retry_later`, `busy` | Continue later with the same ID, without asking the user |
+| `group_stopped` | The devices do not agree on the members of the group. Stop, show the message and offer to retry with the same ID |
 | `delivery_unknown` | The other side may be finished. Keep the ID and repeat; never start a new transfer automatically |
 | `cancelled` | Cancelled on this device |
 | `declined`, `peer_cancelled`, `not_accepted`, `expired`, `unavailable`, `removed` | The ID is closed for good. `removed` means that one of the devices left the group or deleted the other one. Sending again needs a new ID and the user's decision. A one-time code is valid for one ID, so such a transfer ends and needs a new code |
@@ -114,7 +115,7 @@ If the received content is already saved on this device, an error never means th
 - The words of a group are four lowercase words joined by `-`. Do not show them on the page of the devices. A button opens a dialog with the QR code, the four words, and the buttons Copy and Done. Copied words stay out of the history and out of the group. Give each word its own box: a space or hyphen goes to the next box, and a pasted code fills all four.
 - Saved devices: `save_device` (deviceId, rule `ask`, `allow` or `deny`, optional tag) for one of `contacts` or a member, `update_device`, `forget_device`. The rule is about what the other device sends here. To send in both directions, both users save the other device. `isConnected` is true if this device can send to it now.
 - `rename` (deviceName, platform) also works without a group.
-- Text: `send_text` (deviceId, text) and `send_text_to_group` return `{deviceId, state, messageId}` for each device. `state` is `received`, `waiting` (the other user has to agree), `offline`, or `unconfirmed`: no receipt came within 15 seconds, so say that the text may not have arrived. A text has at most 400,000 bytes.
+- Text: `send_text` (deviceId, text, optional `inGroup`: only if the device is in the group, not if it is only saved) and `send_text_to_group` return `{deviceId, state, messageId}` for each device. `state` is `received`, `waiting` (the other user has to agree), `offline`, or `unconfirmed`: no receipt came within 15 seconds, so say that the text may not have arrived. A text has at most 400,000 bytes.
 - Files: `send_file` (transferId, deviceId, path, name, optional mediaType, content `file` or `clipboard`, disableLan, lanBind) takes the way that the devices have: group, saved device or one-time code. `receive_file` (transferId, destination, optional spareBytes: free space that the app needs besides the file, for example for a copy). `pending_offers` returns `{transferId, senderDeviceId, senderDeviceName, fileName, mediaType, content, fileSize, needsApproval, expiresAt}`; the file name is only a text for people and never a path. Also `transfer_status`, `reject_transfer`, `cancel_transfer`, `discard_transfer`.
 - Relay traffic: `relay_usage` returns `{groupBytes, groupLimit?, resetsAt}`. Without `groupLimit` the relay does not limit groups, and the settings show nothing. The traffic of all groups is only in the Monitor. The days of the relay are in UTC. The event `relay-usage-warning` has the same fields; tell the user once.
 - The apps have no size limit of their own. The core checks the free space of the receiver.

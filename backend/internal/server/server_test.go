@@ -831,11 +831,11 @@ func TestADeviceThatDoesNotReadCostsLittleMemory(t *testing.T) {
 		p.ok(p.a.emitAck("transfer-v2-offer", with(v2OfferFor(p.b, data), "sealed", b64(make([]byte, config.MaxSealedOffer)))))
 	}
 	s.mu.Lock()
-	before := watched.expected
+	before := watched.wire
 	s.mu.Unlock()
 	p.ok(p.b.emitAck("transfer-v2-list", nil))
 	s.mu.Lock()
-	if counted := watched.expected - before; counted < 10*config.MaxSealedOffer {
+	if counted := watched.wire - before; counted < 10*config.MaxSealedOffer {
 		t.Errorf("a list of 10 long offers counts as %d bytes", counted)
 	}
 	s.mu.Unlock()

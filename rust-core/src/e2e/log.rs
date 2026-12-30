@@ -131,6 +131,9 @@ impl MemberLog {
     /// Whether this meeting has added its guest already.
     pub fn has_added(&self, meeting: &Hash) -> bool { self.adds.contains_key(meeting) }
 
+    /// Whether somebody is in the group because of this meeting.
+    pub fn has_brought(&self, meeting: &Hash) -> bool { self.members.iter().any(|member| member.lineage.contains(meeting)) }
+
     /// Where the record with this hash stands.
     pub fn place(&self, hash: &Hash) -> Option<u64> { self.places.get(hash).copied() }
 

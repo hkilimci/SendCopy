@@ -406,6 +406,7 @@ impl Trust {
         let me = self.key();
         let log = self.group.as_mut().ok_or_else(|| Error::Invalid("this device is in no group".into()))?;
         let before = log.head();
+        let senders: Vec<_> = self.code_senders.iter().map(|key| (*key, log.lineage(key))).collect();
         let followed = log.follow(start, records);
         let (is_in, has_grown) = (log.has(&me), log.head() != before);
         self.is_changed |= has_grown;
@@ -416,6 +417,8 @@ impl Trust {
         }
         if !is_in { self.leave_locally(); } else if has_grown {
             let log = self.group.as_ref().expect("checked above");
+            // A phone that was removed and came back is a new member, also when both happened while this device was away.
+            for (key, lineage) in senders { if log.lineage(&key) != lineage { self.code_senders.remove(&key); } }
             self.unknown_heads.retain(|_, (head, _)| log.place(head).is_none());
             self.drop_strangers();
         }
@@ -501,6 +504,12 @@ impl Trust {
     /// Seals a message for one device over the first way that both have: group, saved, one-time.
     pub fn seal_for(&mut self, receiver: &DeviceKey, body: &Body) -> Result<Outgoing> {
         self.seal_on(receiver, self.way_to(receiver)?, body)
+    }
+
+    /// Seals a message that is only for members of the group, also if the devices have saved each other.
+    pub fn seal_in_group(&mut self, receiver: &DeviceKey, body: &Body) -> Result<Outgoing> {
+        if !self.is_settled_member(receiver) { return Err(Error::rejected("unknown_device", "This device is not in the group.")); }
+        self.seal_on(receiver, Way::Group, body)
     }
 
     /// Seals a message for one device over the way that it already has. The receiver checks whether it is still allowed.
@@ -841,6 +850,42 @@ mod tests {
         phone.hears(mac);
         let third = phone.sends(&mac.key(), &code());
         assert!(mac.trust.code_senders.contains(&phone.key()) && !is_new(mac.receive(&third)), "after a start the log comes first");
+    }
+
+    #[test]
+    fn a_phone_that_comes_back_needs_a_new_yes_for_its_codes() {
+        let (mut devices, mut relay) = group(&["Mac", "Phone", "PC"]);
+        let mut phone = devices.remove(1);
+        devices[0].trust.allow_codes(&phone.key(), true);
+        // The Mac hears of the removal and of the return at the same time.
+        let pc = &mut devices[1];
+        assert!(relay.append(pc.trust.change(Action::Remove, &phone.key()).unwrap()));
+        pc.follow(&relay).unwrap();
+        phone.follow(&relay).unwrap();
+        join(pc, &mut phone, &mut relay);
+        let mac = &mut devices[0];
+        mac.follow(&relay).unwrap();
+        assert!(mac.trust.others().contains(&phone.key()) && !mac.trust.allows_codes(&phone.key()));
+        // Other changes of the group do not matter.
+        mac.trust.allow_codes(&phone.key(), true);
+        assert!(relay.append(devices[1].trust.change(Action::Leave, &devices[1].key()).unwrap()));
+        devices[0].follow(&relay).unwrap();
+        assert!(devices[0].trust.allows_codes(&phone.key()));
+    }
+
+    #[test]
+    fn content_for_the_group_does_not_take_another_way() {
+        let (mut devices, _) = group(&["Mac", "Phone"]);
+        let phone = devices.remove(1);
+        let mac = &mut devices[0];
+        mac.trust.save(phone.trust.card(), Rule::Ask).unwrap();
+        mac.write();
+        assert!(mac.trust.seal_in_group(&phone.key(), &hello()).is_ok());
+        mac.trust.diverge(mac.now);
+        assert_eq!(mac.trust.seal_in_group(&phone.key(), &hello()).err().unwrap().reason(), Some("group_stopped"));
+        assert!(mac.trust.seal_for(&phone.key(), &hello()).is_ok(), "the user has saved it");
+        mac.trust.leave_locally();
+        assert_eq!(mac.trust.seal_in_group(&phone.key(), &hello()).err().unwrap().reason(), Some("unknown_device"));
     }
 
     #[test]

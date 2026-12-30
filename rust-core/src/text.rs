@@ -47,11 +47,11 @@ pub struct SentText { pub device_id: String, pub state: Delivery, pub message_id
 fn is_offline(error: &Error) -> bool { matches!(error.reason(), Some("offline" | "not_authorized")) }
 
 impl Client {
-    /// Sends a text to one device and waits for its receipt.
-    pub async fn send_text(&self, device_id: &str, text: &str) -> Result<SentText> {
+    /// Sends a text to one device and waits for its receipt. `in_group` refuses a device that is only saved.
+    pub async fn send_text(&self, device_id: &str, text: &str, in_group: bool) -> Result<SentText> {
         let key = self.trust().find(device_id).ok_or_else(|| Error::rejected("unknown_device", "This device does not know the other one."))?;
         if self.trust().way_to(&key)? == Way::OneTime { return Err(Error::rejected("only_files", "A one-time code is only for a file.")); }
-        self.deliver(key, Body::Text(text.into())).await
+        self.deliver(key, Body::Text(text.into()), in_group).await
     }
 
     /// Sends a text to every other device of the group.
@@ -62,7 +62,7 @@ impl Client {
             trust.others()
         };
         join_all(others.into_iter().map(|key| async move {
-            match self.deliver(key, Body::Text(text.into())).await {
+            match self.deliver(key, Body::Text(text.into()), true).await {
                 Err(error) if is_offline(&error) => Ok(SentText { device_id: key.device_id(), state: Delivery::Offline, message_id: None }),
                 result => result,
             }
@@ -79,7 +79,7 @@ impl Client {
             while name.len() > LONGEST_NAME { name.pop(); }
             name.trim().to_owned()
         };
-        self.deliver(key, Body::Code { code: code.into(), source: short(source), app: short(app) }).await
+        self.deliver(key, Body::Code { code: code.into(), source: short(source), app: short(app) }, true).await
     }
 
     /// Whether verification codes from this member of the group reach the host.
@@ -90,11 +90,11 @@ impl Client {
         self.save().await
     }
 
-    async fn deliver(&self, receiver: DeviceKey, body: Body) -> Result<SentText> {
+    async fn deliver(&self, receiver: DeviceKey, body: Body, in_group: bool) -> Result<SentText> {
         let deadline = Instant::now() + RECEIPT_TIMEOUT;
         for is_last in [false, true] {
             if !self.is_online(&receiver) { return Err(offline()); }
-            let message = self.trust().seal_for(&receiver, &body)?;
+            let message = { let mut trust = self.trust(); if in_group { trust.seal_in_group(&receiver, &body) } else { trust.seal_for(&receiver, &body) } }?;
             let (sender, receipt) = oneshot::channel();
             lock(&self.0.texts).receipts.insert(message.id, sender);
             let sent = self.post(&message, deadline).await;
@@ -122,10 +122,17 @@ impl Client {
 
     /// Hands a message to the relay. Repeating it after a lost answer is safe, because the receiver knows its ID.
     async fn post(&self, message: &Outgoing, deadline: Instant) -> Result<()> {
+        let mut may_have_arrived = false;
         loop {
             let session = self.session();
-            let result = if session.is_closed() { Err(Error::Disconnected) } else { post_on(&session, message, false).await };
+            let result = if session.is_closed() { Err(Error::Disconnected) } else {
+                let result = post_on(&session, message, false).await;
+                may_have_arrived |= result.as_ref().is_err_and(needs_reconnect);
+                result
+            };
             match result {
+                // The receiver has started again, but it may have shown the text before. With a new ID it would come twice.
+                Err(error) if may_have_arrived && error.reason() == Some("stale_session") => return Err(Error::Disconnected),
                 Err(Error::RetryLater { after, .. }) if Instant::now() + after < deadline => time::sleep(after).await,
                 Err(error) if needs_reconnect(&error) && Instant::now() < deadline => self.reconnect(&session, deadline).await?,
                 result => return result,

@@ -166,7 +166,7 @@ hash   = H(T("record-hash", record))
 
 A device can be behind, or two versions of the group can exist. At first both look the same: the relay hands out a log that neither contains the last record of the device nor ends inside its own log, or a member signed a log head that is still unknown after reading the log.
 
-- The device then stops sending content to the group and accepting content from it. It goes on reading the log after each new connection and each change, and it goes on accepting valid records.
+- The device then stops sending content to the group and accepting content from it. A file that is on its way in the group stops after five seconds of this, and the user can go on with it later. It goes on reading the log after each new connection and each change, and it goes on accepting valid records.
 - It goes on as usual when its log contains every log head that it waited for, or when the members that signed the missing ones are removed.
 - After 30 seconds it tells its user. It names the member that signed the unknown head. If the reason is not clear, it says so and blames nobody.
 - It never chooses a version by itself. If the versions stay apart, the user leaves the group on this device and meets a member of the version that the user wants. If no version can go on, the users make a new group. Leaving after a conflict happens only on this device, because its log cannot be continued. The user can always do that, also without the relay.

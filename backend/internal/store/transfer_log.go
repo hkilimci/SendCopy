@@ -113,7 +113,7 @@ func (d *DB) LogText(route, sender, receiver string, size int) {
 }
 
 // CleanupTransferLog forgets old transfers. The limit of rows protects the disk
-// from a client that floods the relay. Above it the busiest sender loses its
+// from a client that floods the relay. Above it the busiest senders lose their
 // oldest rows, so that a flood does not push out the transfers of the others.
 func (d *DB) CleanupTransferLog(before time.Time, rows int64) error {
 	d.mu.Lock()
@@ -125,8 +125,9 @@ func (d *DB) CleanupTransferLog(before time.Time, rows int64) error {
 	if err := d.db.QueryRow("SELECT COUNT(*) FROM transfer_log").Scan(&count); err != nil || count <= rows {
 		return err
 	}
-	_, err := d.db.Exec(`DELETE FROM transfer_log WHERE id IN (SELECT id FROM transfer_log WHERE sender_id=
-		(SELECT sender_id FROM transfer_log GROUP BY sender_id ORDER BY COUNT(*) DESC LIMIT 1) ORDER BY id LIMIT ?)`, count-rows)
+	_, err := d.db.Exec(`DELETE FROM transfer_log WHERE id IN (SELECT id FROM
+		(SELECT id, ROW_NUMBER() OVER (PARTITION BY sender_id ORDER BY id DESC) AS place FROM transfer_log)
+		ORDER BY place DESC, id LIMIT ?)`, count-rows)
 	return err
 }
 

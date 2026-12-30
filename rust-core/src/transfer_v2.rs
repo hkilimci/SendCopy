@@ -33,6 +33,8 @@ const LAN_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const LAN_RECEIPT_INTERVAL: Duration = Duration::from_secs(1);
 /// Pause between two direct attempts while there is no other way.
 const LAN_PAUSE: Duration = Duration::from_secs(3);
+/// How long a file waits while the group cannot be used. Then it stops, and the user can go on with it later.
+const STOPPED_PATIENCE: Duration = Duration::from_secs(5);
 /// The slowest expected speed at which a receiver checks a complete file.
 const VERIFY_RATE: u64 = 20 * 1024 * 1024;
 /// A host that cancelled does not wait longer than this for the relay.
@@ -436,21 +438,18 @@ async fn is_saved(offer: &Offer, destination: &Path) -> bool {
     file_hash(&mut file, offer.size).await.is_ok_and(|hash| hash == offer.sha256)
 }
 
-async fn read_chunk(file: &mut File, size: u64, index: u64) -> Result<Vec<u8>> {
-    file.seek(SeekFrom::Start(offset(size, index))).await?;
-    let mut bytes = vec![0; chunk_len(size, index)];
-    file.read_exact(&mut bytes).await.map_err(|error| match error.kind() {
+async fn read_chunk(file: &Arc<std::fs::File>, size: u64, index: u64) -> Result<Vec<u8>> {
+    crate::disk::read_at(file, offset(size, index), chunk_len(size, index)).await.map_err(|error| match error.kind() {
         std::io::ErrorKind::UnexpectedEof => Error::Integrity("source file changed during the transfer".into()),
         _ => error.into(),
-    })?;
-    Ok(bytes)
+    })
 }
 
 /// Moves the verified partial to its final name without replacing any other
 /// file. Creating the name first reserves it, which also works on volumes
 /// without hard links such as exFAT.
-async fn publish(partial: &Path, destination: &Path, reserved: bool) -> Result<()> {
-    if !reserved { OpenOptions::new().write(true).create_new(true).open(destination).await?; }
+async fn publish(partial: &Path, destination: &Path) -> Result<()> {
+    OpenOptions::new().write(true).create_new(true).open(destination).await?;
     if let Err(error) = fs::rename(partial, destination).await {
         let _ = fs::remove_file(destination).await;
         return Err(error.into());
@@ -530,15 +529,23 @@ impl Client {
     }
 
     /// Ends when the two devices may no longer exchange this file: one was
-    /// removed from the group, or the receiver has deleted the sender.
+    /// removed from the group, or the receiver has deleted the sender. Also
+    /// when nobody knows who is in the group; then the file can go on later.
     async fn removed(&self, ticket: &Ticket) -> Error {
         let mut changes = self.0.trusted.subscribe();
+        let mut stopped: Option<Instant> = None;
         loop {
             if self.trust().standing(&ticket.peer, ticket.way, ticket.is_sender) != Some(ticket.standing) {
                 return Error::rejected("removed", "The transfer ended because the devices are no longer connected to each other.");
             }
+            // Reading the log again takes a moment and mostly ends it.
+            stopped = (ticket.way == Way::Group && self.trust().is_stopped()).then(|| stopped.unwrap_or_else(Instant::now));
             // The sender lives in the client, so it is still there.
-            let _ = changes.changed().await;
+            tokio::select! {
+                _ = changes.changed() => {}
+                _ = async { match stopped { Some(since) => time::sleep_until(since + STOPPED_PATIENCE).await, None => std::future::pending().await } } =>
+                    return Error::rejected("group_stopped", "The devices do not agree on the members of the group. Retry when that is solved."),
+            }
         }
     }
 
@@ -667,8 +674,12 @@ impl Client {
             _ = control.cancelled() => return Err(cancelled()),
             result = source_hash(file.path, &mut source, size) => result?,
         };
+        // From here on only this file counts, also if another one gets its name.
+        let source = Arc::new(source.into_std().await);
         // The app ended before it heard of the receipt.
         if self.trust().is_finished(id) {
+            // The relay deletes the only proof after the next step, so the end has to be on the disk.
+            self.save().await?;
             if self.0.store.read(&Ticket::name(id)?).is_ok_and(|ticket| ticket.is_some()) {
                 self.confirm_receipt(id, &options).await;
                 self.drop_ticket(id).await?;
@@ -680,10 +691,10 @@ impl Client {
             biased;
             _ = control.cancelled() => self.stop(id, options).await,
             error = self.removed(&ticket) => {
-                let _ = self.stop(id, options).await;
+                if is_over(&error) { let _ = self.stop(id, options).await; }
                 Err(error)
             }
-            result = self.send(file.path, &mut source, &ticket, &options, control, &mut progress) => match result {
+            result = self.send(&source, &ticket, &options, control, &mut progress) => match result {
                 // The receiver may have ended it because the file is damaged. Its receipt says so.
                 Err(error) if error.reason() == Some("peer_cancelled") => match self.transfer_status(id, options).await {
                     Ok(state) if state.receipt.is_some() => Ok(state),
@@ -764,7 +775,7 @@ impl Client {
         self.changed();
     }
 
-    async fn send(&self, path: &Path, file: &mut File, offer: &Ticket, options: &TransferOptions, control: &TransferControl, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
+    async fn send(&self, file: &Arc<std::fs::File>, offer: &Ticket, options: &TransferOptions, control: &TransferControl, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
         let id = offer.id();
         // An earlier run may have come further than the offer. Then no key of the receiver is needed.
         let mut state = match self.transfer_status(id, *options).await {
@@ -793,7 +804,7 @@ impl Client {
         let mut patience = Patience::new(options, control);
         while state.phase == "accepted" && !state.is_complete() {
             let before = state.next_chunk;
-            state = self.send_over_lan(path, offer, state, options, &mut patience, progress).await?;
+            state = self.send_over_lan(file, offer, state, options, &mut patience, progress).await?;
             // It broke off, but the devices do reach each other.
             if state.next_chunk > before { continue; }
             match self.v2_state("relay-start", json!({"transferId":id}), options).await {
@@ -817,12 +828,12 @@ impl Client {
     /// Offers a direct download from the receiver's cursor on, and waits until
     /// the file is complete or the attempt ends. If the relay does not carry
     /// the file, the offer stands until the devices reach each other.
-    async fn send_over_lan(&self, path: &Path, offer: &Ticket, mut state: TransferState, options: &TransferOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
+    async fn send_over_lan(&self, file: &Arc<std::fs::File>, offer: &Ticket, mut state: TransferState, options: &TransferOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
         let (id, size) = (offer.id(), offer.offer.size);
         let blocked = state.blocked.is_some();
         let addresses = lan::select_binds(options.lan_preference, size, blocked);
         if addresses.is_empty() { return Ok(state); }
-        let Ok(server) = LanServer::start(&addresses, path, &offer.offer).await else { return Ok(state) };
+        let Ok(server) = LanServer::start(&addresses, file, &offer.offer).await else { return Ok(state) };
         let announcement = server.offer();
         let payload = json!({"transferId":id, "lease":hex_id(&announcement.lease), "sealed":b64(offer.offer.seal_lan(announcement)?)});
         state = match self.v2_state("lan-start", payload, options).await {
@@ -855,7 +866,7 @@ impl Client {
 
     /// Keeps a window of chunks staged at the relay until the receiver has all
     /// of them and confirmed the file.
-    async fn send_over_relay(&self, file: &mut File, offer: &Ticket, mut state: TransferState, options: &TransferOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
+    async fn send_over_relay(&self, file: &Arc<std::fs::File>, offer: &Ticket, mut state: TransferState, options: &TransferOptions, patience: &mut Patience<'_>, progress: &mut impl FnMut(u64, u64)) -> Result<TransferState> {
         let (id, size) = (offer.id(), offer.offer.size);
         let total = count(size);
         let mut next = state.next_chunk;
@@ -928,7 +939,7 @@ impl Client {
                 Err(error) => Err(error),
             },
             error = self.removed(&ticket) => {
-                let _ = self.stop(id, options).await;
+                if is_over(&error) { let _ = self.stop(id, options).await; }
                 Err(error)
             }
             result = async {
@@ -936,7 +947,7 @@ impl Client {
                 self.fetch(&ticket, destination, &partial, &options, control, &mut progress).await
             } => result,
         };
-        let (state, reserved) = match result {
+        let (state, is_new) = match result {
             Ok(fetched) => fetched,
             Err(error) => {
                 if !is_over(&error) { return Err(error); }
@@ -950,7 +961,7 @@ impl Client {
             }
         };
         // From here on the file is complete, so cancelling has no effect.
-        if let Some(reserved) = reserved { publish(&partial, destination, reserved).await?; }
+        if is_new { publish(&partial, destination).await?; }
         self.trust().finish(id);
         self.save().await?;
         // The file is safe even if this receipt gets lost. Repeating the whole
@@ -982,31 +993,26 @@ impl Client {
         self.v2_state("finish", json!({"transferId": ticket.id(), "receipt": b64(receipt), "failed": result == FileResult::Failed}), options).await
     }
 
-    /// Downloads and verifies the partial file. The second value is `None` if
-    /// an earlier run already published it, or tells whether an earlier run
-    /// already reserved the destination name.
+    /// Downloads and verifies the partial file. The second value is false if an
+    /// earlier run already published it.
     #[allow(clippy::too_many_arguments)]
-    async fn fetch(&self, offer: &Ticket, destination: &Path, partial: &Path, options: &TransferOptions, control: &TransferControl, progress: &mut impl FnMut(u64, u64)) -> Result<(TransferState, Option<bool>)> {
+    async fn fetch(&self, offer: &Ticket, destination: &Path, partial: &Path, options: &TransferOptions, control: &TransferControl, progress: &mut impl FnMut(u64, u64)) -> Result<(TransferState, bool)> {
         let id = offer.id();
         let mut state = self.transfer_status(id, *options).await?;
         self.follow_state(offer, &state)?;
         let size = state.file_size;
         let total = count(size);
-        let mut reserved = false;
         match fs::symlink_metadata(destination).await {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
             Ok(found) => {
-                // Only a crash after the last chunk explains an existing file.
-                let taken = || Error::rejected("destination_exists", "A file with this name already exists.");
-                if state.next_chunk != total || !found.is_file() { return Err(taken()); }
-                if found.len() > 0 {
-                    if found.len() != size || file_hash(&mut File::open(destination).await?, size).await? != offer.offer.sha256 { return Err(taken()); }
-                    progress(size, size);
-                    return Ok((state, None));
-                }
-                if !fs::symlink_metadata(partial).await.is_ok_and(|meta| meta.is_file() && meta.len() == size) { return Err(taken()); }
-                reserved = true;
+                // Only a crash after the last chunk explains an existing file, and then it is this one. An empty file can
+                // be the reserved name of an earlier run or belong to somebody else, so it stays.
+                let is_ours = state.next_chunk == total && found.is_file() && found.len() == size
+                    && file_hash(&mut File::open(destination).await?, size).await? == offer.offer.sha256;
+                if !is_ours { return Err(Error::rejected("destination_exists", "A file with this name already exists.")); }
+                progress(size, size);
+                return Ok((state, false));
             }
         }
         if state.phase == "completed" { return Err(Error::Integrity("the received file is missing".into())); }
@@ -1047,7 +1053,7 @@ impl Client {
         // The sender may have cancelled while the file was being verified.
         state = self.transfer_status(id, *options).await?;
         self.follow_state(offer, &state)?;
-        Ok((state, Some(reserved)))
+        Ok((state, true))
     }
 
     /// Repeating this transfer cannot succeed: tell the sender and clean up.
@@ -1291,11 +1297,11 @@ mod tests {
         let (partial, destination) = (root.path().join("partial"), root.path().join("file"));
         fs::write(&partial, b"new").await.unwrap();
         fs::write(&destination, b"old").await.unwrap();
-        assert!(publish(&partial, &destination, false).await.is_err());
+        assert!(publish(&partial, &destination).await.is_err());
         assert_eq!(fs::read(&destination).await.unwrap(), b"old");
         assert_eq!(fs::read(&partial).await.unwrap(), b"new");
         fs::remove_file(&destination).await.unwrap();
-        publish(&partial, &destination, false).await.unwrap();
+        publish(&partial, &destination).await.unwrap();
         assert_eq!(fs::read(&destination).await.unwrap(), b"new");
         assert!(!partial.exists());
     }

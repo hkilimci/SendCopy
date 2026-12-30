@@ -12,7 +12,7 @@ const FARTHEST: usize = 80;
 /// A word that says what the number is. The text is folded, see [`fold`].
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(
     r"\b(?:kod|sifre|parola|dogrula|onay|code|codigo|codice|passcode|password|otp|pin\b|verif)").expect("a valid pattern"));
-/// Codes that nobody enters to sign in.
+/// Codes that nobody enters to sign in. The number next to one is not wanted either.
 static OTHER_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
     r"\b(?:posta|alan|ulke|indirim|kampanya|kupon|promosyon|hediye|davet|referans|hata|urun|qr|promo|discount|coupon|voucher|gift|referral|invite|zip|postal|area|country|error|product)[ -](?:kod|code)\w*").expect("a valid pattern"));
 /// Three and three digits, or four to eight together.
@@ -41,10 +41,8 @@ fn fold(text: &str) -> Vec<char> {
 /// The code that the user has to enter, without spaces and hyphens. None if there is none or it is not clear.
 pub fn find_code(text: &str) -> Option<String> {
     let folded: String = fold(text).into_iter().collect();
-    let words: Vec<(usize, usize)> = {
-        let others: Vec<_> = OTHER_CODE.find_iter(&folded).map(|found| found.range()).collect();
-        WORD.find_iter(&folded).map(|found| (found.start(), found.end())).filter(|(start, _)| !others.iter().any(|other| other.contains(start))).collect()
-    };
+    let others: Vec<_> = OTHER_CODE.find_iter(&folded).map(|found| found.range()).collect();
+    let words: Vec<(usize, usize)> = WORD.find_iter(&folded).map(|found| (found.start(), found.end())).filter(|(start, _)| !others.iter().any(|other| other.contains(start))).collect();
     let distance = |from: usize, to: usize| folded[from.min(to)..to.max(from)].chars().count();
     NUMBER.find_iter(&folded).filter(|found| {
         let (before, after) = (&folded[..found.start()], &folded[found.end()..]);
@@ -52,6 +50,11 @@ pub fn find_code(text: &str) -> Option<String> {
         // Google writes G-123456, and its page already shows the G.
         let is_google = before.ends_with("g-") && !is_part(before[..before.len() - 2].chars().next_back());
         !is_part(before.chars().next_back()) && !is_part(after.chars().next()) && !AFTER.is_match(after)
+            && !others.iter().any(|other| {
+                let between = if other.end <= found.start() { &folded[other.end..found.start()] } else { folded.get(found.end()..other.start).unwrap_or("") };
+                between.trim_matches([' ', ':', '-', '#', '.', '(', ')', '"', '\'']).split_whitespace().all(|word| matches!(word, "is" | "no" | "olan" | "ile" | "the" | "your"))
+                    && between.len() <= 12
+            })
             && (is_google || !BEFORE.is_match(before)) && (!MORE.is_match(after) || VALIDITY.is_match(after))
             // A number that every company in Turkey can have for its phone.
             && !(found.len() == 7 && found.as_str().starts_with("444"))
@@ -99,6 +102,7 @@ mod tests {
             "1234 ile biten kartınızın şifresi değişti", "**** 1234 kartınız onaylandı", "Your card ending in 1234 was verified", "Siparişiniz onaylandı, sipariş no: 12345678",
             "Order #12345678 is verified", "İndirim kodu: 2026YAZ ile alışveriş", "Kampanya kodu 20262026", "Posta kodu 34000", "Your zip code 94016", "Error code 5021",
             "Kargonuz 123456789012 takip numarası ile onaylandı", "Barkod 86912345", "Decoder 4500", "Kod: 12", "Kod: 123456789", "Kod AB12345",
+            "Your password was changed. ZIP code 94016.", "Şifreniz değişti. Posta kodu: 34000", "Onaylandı, 34000 posta kodu", "Parolanız yenilendi, kampanya kodunuz 445566",
             "Şifre değişikliği için sendcopy.cc/r/123456 adresini açın",
         ] { assert_eq!(find_code(text), None, "{text}"); }
         assert_eq!(find_code(&format!("Kodunuz {} 482913", "uzun ".repeat(30))), None, "too far away");

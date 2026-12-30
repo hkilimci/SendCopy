@@ -1,5 +1,27 @@
-//! Free space of the volume that receives a file.
-use std::path::Path;
+//! What the standard library does not have for files: the free space of a volume, and reading at a place.
+use std::{fs::File, io, path::Path, sync::Arc};
+
+/// Reads a part of a file without moving a common cursor, so several readers can share one open file.
+pub(crate) async fn read_at(file: &Arc<File>, offset: u64, length: usize) -> io::Result<Vec<u8>> {
+    let file = Arc::clone(file);
+    tokio::task::spawn_blocking(move || {
+        let mut bytes = vec![0; length];
+        let mut done = 0;
+        while done < length {
+            #[cfg(unix)]
+            let read = std::os::unix::fs::FileExt::read_at(&*file, &mut bytes[done..], offset + done as u64);
+            #[cfg(windows)]
+            let read = std::os::windows::fs::FileExt::seek_read(&*file, &mut bytes[done..], offset + done as u64);
+            match read {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(count) => done += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(bytes)
+    }).await.map_err(io::Error::other)?
+}
 
 /// Bytes that this user can still write, or `None` if the system does not say.
 #[cfg(unix)]

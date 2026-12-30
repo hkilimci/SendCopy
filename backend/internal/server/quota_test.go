@@ -59,6 +59,28 @@ func TestQuotaPeriod(t *testing.T) {
 	}
 }
 
+// What the receiver has confirmed is neither reserved nor stored for a moment.
+func TestQuotaHoldsForTwoFilesAtOnce(t *testing.T) {
+	p := newV2Pair(t)
+	first, second := v2Data(4, 0), v2Data(3, 0)
+	p.setQuota(relayQuota{group: int64(len(first)) + 5*config.ChunkOverhead + config.ChunkSize, resetDay: 1})
+	offer := v2OfferFor(p.b, first)
+	id := v2ID(offer)
+	p.ok(p.a.emitAck("transfer-v2-offer", offer))
+	p.ok(p.b.emitAck("transfer-v2-accept", id))
+	p.ok(p.a.emitAck("transfer-v2-relay-start", id))
+	for i := range 3 {
+		p.ok(p.a.emitAck("transfer-v2-put", with(id, "chunkIndex", i, "chunk", v2ChunkOf(first, i))))
+		p.ok(p.b.emitAck("transfer-v2-pull", with(id, "chunkIndex", i)))
+		p.ok(p.b.emitAck("transfer-v2-ack", with(id, "nextChunk", i+1)))
+	}
+	offer = v2OfferFor(p.a, second)
+	id = v2ID(offer)
+	p.ok(p.b.emitAck("transfer-v2-offer", offer))
+	p.ok(p.a.emitAck("transfer-v2-accept", id))
+	p.bad("quota_exceeded", p.b.emitAck("transfer-v2-relay-start", id))
+}
+
 func TestQuotaCountsRelayedFilesOfTheSendersGroup(t *testing.T) {
 	p := newV2Pair(t)
 	warnings := p.b.on("relay-usage-warning")

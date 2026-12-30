@@ -248,16 +248,16 @@ func (d *DB) SweepResumableTransfers() ([]ResumableTransfer, error) {
 	if _, err := d.db.Exec("DELETE FROM resumable_transfers WHERE phase NOT IN ('offered','accepted') AND expires_at<=?", now); err != nil {
 		return nil, err
 	}
-	// Finished transfers never stop new ones. Above the limit the busiest sender
-	// loses its oldest ones.
+	// Finished transfers never stop new ones. Above the limit the busiest senders
+	// lose their oldest ones.
 	var rows int64
 	if err := d.db.QueryRow("SELECT COUNT(*) FROM resumable_transfers").Scan(&rows); err != nil {
 		return nil, err
 	}
 	if rows > config.TransferMaxRows {
-		if _, err := d.db.Exec(`DELETE FROM resumable_transfers WHERE id IN (SELECT id FROM resumable_transfers WHERE phase NOT IN ('offered','accepted') AND sender_id=
-			(SELECT sender_id FROM resumable_transfers WHERE phase NOT IN ('offered','accepted') GROUP BY sender_id ORDER BY COUNT(*) DESC LIMIT 1)
-			ORDER BY created_at LIMIT ?)`, rows-config.TransferMaxRows); err != nil {
+		if _, err := d.db.Exec(`DELETE FROM resumable_transfers WHERE id IN (SELECT id FROM
+			(SELECT id, created_at, ROW_NUMBER() OVER (PARTITION BY sender_id ORDER BY created_at DESC, id) AS place FROM resumable_transfers WHERE phase NOT IN ('offered','accepted'))
+			ORDER BY place DESC, created_at LIMIT ?)`, rows-config.TransferMaxRows); err != nil {
 			return nil, err
 		}
 	}

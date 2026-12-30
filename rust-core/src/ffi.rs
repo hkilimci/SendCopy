@@ -304,7 +304,7 @@ async fn dispatch(engine: &Engine, request: Value) -> Result<Value> {
         "decline_request" => client.decline_request(string(&request,"meetingId")?).await.map(done),
         "enter_number" => client.enter_number(string(&request,"number")?).await.map(done),
         // Texts
-        "send_text" => to_json(client.send_text(string(&request,"deviceId")?,string(&request,"text")?).await?),
+        "send_text" => to_json(client.send_text(string(&request,"deviceId")?,string(&request,"text")?,request["inGroup"].as_bool().unwrap_or(false)).await?),
         "send_text_to_group" => to_json(client.send_text_to_group(string(&request,"text")?).await?),
         // Verification codes
         "send_code" => to_json(client.send_code(string(&request,"deviceId")?,string(&request,"code")?,request["source"].as_str().unwrap_or(""),request["app"].as_str().unwrap_or("")).await?),

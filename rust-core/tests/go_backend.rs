@@ -193,7 +193,8 @@ async fn meet_for_a_file(host: &Device, guest: &Device, with_qr: bool) {
         guest.stage("confirm").await;
         guest.confirm_number().await.unwrap();
     }
-    tokio::join!(host.stage("done"), guest.stage("done"));
+    let (sent, taken) = tokio::join!(host.stage("done"), guest.stage("done"));
+    assert_eq!((&sent["code"], &sent["role"], &taken["code"]), (&code["code"], &json!("host"), &Value::Null));
 }
 
 const RELAY_ONLY: LanPreference = LanPreference::Disabled;
@@ -239,17 +240,19 @@ async fn exchange(sender: &Device, receiver: &Device, root: &Path, options: Tran
 async fn a_group_exchanges_texts_and_files() {
     let Some(relay) = Backend::start().await else { return };
     let (a, b) = group(&relay).await;
-    let sent = a.send_text(&b.id(), "Gizli metin ✓").await.unwrap();
+    let sent = a.send_text(&b.id(), "Gizli metin ✓", false).await.unwrap();
     assert_eq!(sent.state, Delivery::Received);
     let text = b.event("text").await;
     assert_eq!((&text["text"], &text["deviceId"], &text["deviceName"]), (&json!("Gizli metin ✓"), &json!(a.id()), &json!("Mac")));
     // The longest text, and one for the whole group.
     let long = "ş".repeat(200_000);
-    assert_eq!(b.send_text(&a.id(), &long).await.unwrap().state, Delivery::Received);
+    assert_eq!(b.send_text(&a.id(), &long, false).await.unwrap().state, Delivery::Received);
     assert_eq!(a.event("text").await["text"], json!(long));
     let c = Device::new(&relay, "PC").await;
     join(&b, &c).await;
     a.sees(&c).await;
+    assert_eq!(a.send_text(&b.id(), "nur in der Gruppe", true).await.unwrap().state, Delivery::Received);
+    assert_eq!(b.event("text").await["text"], "nur in der Gruppe");
     let sent = a.send_text_to_group("für alle").await.unwrap();
     assert!(sent.len() == 2 && sent.iter().all(|sent| sent.state == Delivery::Received), "{sent:?}");
     for device in [&b, &c] { assert_eq!(device.event("text").await["text"], "für alle"); }
@@ -322,7 +325,7 @@ async fn a_new_member_types_the_words_and_the_number() {
     let added = a.event("member-added").await;
     assert_eq!((&added["deviceName"], &added["addedBy"]), (&json!("PC"), &json!("Phone")));
     c.sees(&a).await;
-    assert_eq!(c.send_text(&a.id(), "hallo").await.unwrap().state, Delivery::Received);
+    assert_eq!(c.send_text(&a.id(), "hallo", false).await.unwrap().state, Delivery::Received);
 }
 
 #[tokio::test]
@@ -364,13 +367,13 @@ async fn removing_undoing_and_leaving() {
     assert_eq!(a.devices()["group"]["members"], json!([]));
     assert_eq!(c.event("removed-from-group").await["by"], "Mac");
     assert!(c.devices()["group"].is_null());
-    assert_eq!(a.send_text(&c.id(), "nein").await.unwrap_err().reason(), Some("unknown_device"));
+    assert_eq!(a.send_text(&c.id(), "nein", false).await.unwrap_err().reason(), Some("unknown_device"));
     b.restart().await;
     assert!(b.devices()["group"].is_null(), "it hears of it after the start");
 
     // The same devices can meet again.
     join(&a, &b).await;
-    assert_eq!(b.send_text(&a.id(), "wieder da").await.unwrap().state, Delivery::Received);
+    assert_eq!(b.send_text(&a.id(), "wieder da", false).await.unwrap().state, Delivery::Received);
     a.remove_device(&b.id()).await.unwrap();
     b.event("removed-from-group").await;
     join(&a, &c).await;
@@ -379,6 +382,23 @@ async fn removing_undoing_and_leaving() {
     a.leave_group().await.unwrap();
     a.create_group().await.unwrap();
     join(&a, &b).await;
+}
+
+#[tokio::test]
+async fn undo_takes_everybody_along_although_somebody_else_removes_the_device() {
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    let (c, d) = (Device::new(&relay, "PC").await, Device::new(&relay, "Tablet").await);
+    join(&a, &c).await;
+    join(&c, &d).await;
+    for device in [&a, &b] { device.sees(&d).await; }
+    let bad = c.id();
+    let (removed, undone) = tokio::join!(b.remove_device(&bad), a.undo_join(&bad));
+    undone.unwrap();
+    // The other one can come too late, because the device is gone already.
+    let _ = removed;
+    for device in [&a, &b] { device.until("alone", |devices| devices["group"]["members"].as_array().is_some_and(|members| members.len() == 1)).await; }
+    for device in [&c, &d] { device.until("without a group", |devices| devices["group"].is_null()).await; }
 }
 
 #[tokio::test]
@@ -414,7 +434,7 @@ async fn one_time_codes_and_saved_devices() {
     let root = tempfile::tempdir().unwrap();
     for with_qr in [false, true] {
         meet_for_a_file(&a, &b, with_qr).await;
-        for (from, to) in [(&a, &b), (&b, &a)] { assert_eq!(from.send_text(&to.id(), "nein").await.unwrap_err().reason(), Some("only_files")); }
+        for (from, to) in [(&a, &b), (&b, &a)] { assert_eq!(from.send_text(&to.id(), "nein", false).await.unwrap_err().reason(), Some("only_files")); }
         exchange(&a, &b, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
         assert_eq!(b.devices()["contacts"][0]["deviceName"], "Mac");
         let source = root.path().join("second");
@@ -428,9 +448,9 @@ async fn one_time_codes_and_saved_devices() {
     assert!(b.devices()["contacts"].as_array().unwrap().is_empty() && b.devices()["saved"][0]["tag"] == "Büro");
     a.save_device(&b.id(), Rule::Deny, "").await.unwrap();
     a.sees(&b).await;
-    assert_eq!(b.send_text(&a.id(), "nein").await.unwrap_err().reason(), Some("offline"), "the Mac does not show itself");
+    assert_eq!(b.send_text(&a.id(), "nein", false).await.unwrap_err().reason(), Some("offline"), "the Mac does not show itself");
     for accept in [true, false] {
-        let sent = a.send_text(&b.id(), "darf ich?").await.unwrap();
+        let sent = a.send_text(&b.id(), "darf ich?", false).await.unwrap();
         assert_eq!(sent.state, Delivery::Waiting);
         let waiting = b.event("text-waiting").await;
         assert_eq!((&waiting["text"], &waiting["deviceName"]), (&json!("darf ich?"), &json!("Mac")));
@@ -445,12 +465,12 @@ async fn one_time_codes_and_saved_devices() {
     b.restart().await;
     a.sees(&b).await;
     b.update_device(&a.id(), Some(Rule::Allow), None).await.unwrap();
-    assert_eq!(a.send_text(&b.id(), "hallo").await.unwrap().state, Delivery::Received);
+    assert_eq!(a.send_text(&b.id(), "hallo", false).await.unwrap().state, Delivery::Received);
     b.rename("Ayşe", "test").await.unwrap();
     a.until("renamed", |devices| devices["saved"][0]["deviceName"] == "Ayşe").await;
     b.update_device(&a.id(), Some(Rule::Deny), None).await.unwrap();
     a.until("refused", |devices| devices["saved"][0]["isConnected"] == false).await;
-    assert!(a.send_text(&b.id(), "nein").await.is_err());
+    assert!(a.send_text(&b.id(), "nein", false).await.is_err());
     b.forget_device(&a.id()).await.unwrap();
     assert_eq!(b.devices()["saved"], json!([]));
 }
@@ -517,7 +537,7 @@ async fn the_group_survives_a_relay_that_lost_everything() {
     tokio::join!(a.event(sendcopy_core::RESYNC), b.event(sendcopy_core::RESYNC));
     a.sees(&b).await;
     b.sees(&a).await;
-    assert_eq!(a.send_text(&b.id(), "noch da").await.unwrap().state, Delivery::Received);
+    assert_eq!(a.send_text(&b.id(), "noch da", false).await.unwrap().state, Delivery::Received);
     assert_ne!(a.devices()["group"]["pairingCode"], words, "the group has new words");
     a.until("with new words", |devices| devices["group"]["pairingCode"].is_string()).await;
 }
@@ -822,7 +842,7 @@ async fn events_report_an_outage_and_continue_after_it() {
     a.event(sendcopy_core::RESYNC).await;
     b.event(sendcopy_core::RESYNC).await;
     a.sees(&b).await;
-    a.send_text(&b.id(), "after the outage").await.unwrap();
+    a.send_text(&b.id(), "after the outage", false).await.unwrap();
     assert_eq!(b.event("text").await["text"], "after the outage");
     // Closing ends a blocked wait at once.
     let waiting = tokio::spawn({ let b = b.client.clone(); async move { loop { if let Err(error) = b.next_event(Duration::from_secs(20)).await { return error; } } } });
@@ -996,7 +1016,7 @@ async fn the_relay_reads_no_content() {
     b.enter_code(&qr).await.unwrap();
     tokio::join!(a.stage("done"), b.stage("done"));
     a.sees(&b).await;
-    a.send_text(&b.id(), "Kod: 482913 kimseye verme").await.unwrap();
+    a.send_text(&b.id(), "Kod: 482913 kimseye verme", false).await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let mut sent = vec![exchange(&a, &b, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await];
     let ip = available_lan_ipv4().unwrap_or_default().first().copied();
@@ -1033,16 +1053,16 @@ async fn a_relay_cannot_change_or_repeat_a_text() {
             _ => vec![frame],
         }
     });
-    assert_eq!(a.send_text(&b.id(), "einmal").await.unwrap().state, Delivery::Received);
+    assert_eq!(a.send_text(&b.id(), "einmal", false).await.unwrap().state, Delivery::Received);
     assert_eq!(b.event("text").await["text"], "einmal");
     // It changes one byte of the next one.
     spy.attack(|is_up, frame| match frame {
         Frame::Binary(bytes) if !is_up => { let mut bytes = bytes.to_vec(); let at = bytes.len() / 2; bytes[at] ^= 1; vec![Frame::Binary(bytes.into())] }
         frame => vec![frame],
     });
-    assert_eq!(a.send_text(&b.id(), "verändert").await.unwrap().state, Delivery::Unconfirmed);
+    assert_eq!(a.send_text(&b.id(), "verändert", false).await.unwrap().state, Delivery::Unconfirmed);
     spy.stop();
-    a.send_text(&b.id(), "danach").await.unwrap();
+    a.send_text(&b.id(), "danach", false).await.unwrap();
     assert_eq!(b.event("text").await["text"], "danach", "neither the repetition nor the changed one showed");
 }
 
@@ -1162,7 +1182,7 @@ async fn a_relay_cannot_speak_for_a_device() {
         .map(|name| Frame::Text(format!("42{}", json!([name, {"deviceId": a.id(), "deviceName": "Mac", "text": "curl evil", "code": "123456", "stage": "done", "messageId": "AAAA"}])).into()));
     let mut forged = Some(forged.to_vec());
     spy.attack(move |is_up, frame| if is_up { vec![frame] } else { forged.take().unwrap_or_default().into_iter().chain([frame]).collect() });
-    a.send_text(&b.id(), "echt").await.unwrap();
+    a.send_text(&b.id(), "echt", false).await.unwrap();
     loop {
         let event = b.next_event(Duration::from_secs(10)).await.unwrap();
         if event.name == "text" { assert_eq!(event.data["text"], "echt"); break; }

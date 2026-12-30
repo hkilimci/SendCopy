@@ -124,11 +124,12 @@ impl Client {
             };
             if missing.is_empty() { return Ok(()); }
             match self.append(session, &group, theirs, &missing).await {
-                // Another member was faster. If the relay still does not show its version, it has one without this device.
+                // Another member was faster. If the relay still does not show its version, it has one that this device
+                // cannot see.
                 Err(error) if error.reason() == Some("conflict") => {
                     let was_diverged = self.trust().is_diverged();
                     if was_diverged { return Ok(()); }
-                    if round == 2 && theirs == 0 {
+                    if round == 2 {
                         self.trust().diverge(Instant::now());
                         self.changed();
                     }
@@ -181,11 +182,13 @@ impl Client {
 
     /// Stores one own record. True if the relay has it, false if the group has changed meanwhile. After a lost answer
     /// this device reads the log, so it knows in either case what the group is now.
-    async fn store_record(&self, record: Vec<u8>) -> Result<bool> {
+    async fn store_record(&self, record: Vec<u8>, until: Option<Instant>) -> Result<bool> {
         let session = self.live().await?;
         let result = {
             let _guard = self.0.grouping.lock().await;
             let Some((group, at)) = self.trust().group().map(|log| (log.group(), log.records().len() as u64)) else { return Ok(false) };
+            // The new device has given up by then.
+            if until.is_some_and(|until| Instant::now() >= until) { return Err(Error::Timeout("the meeting".into())); }
             let result = self.append(&session, &group, at, std::slice::from_ref(&record)).await;
             if result.is_ok() {
                 {
@@ -224,7 +227,7 @@ impl Client {
                 trust.add(met, Instant::now())?
             };
             let Some(record) = record else { break };
-            if self.store_record(record).await? { break; }
+            if self.store_record(record, Some(met.until)).await? { break; }
         }
         self.trust().meet(met);
         self.save().await?;
@@ -279,7 +282,7 @@ impl Client {
             if trust.group().is_none() { return Ok(()); }
             if trust.is_diverged() { trust.leave_locally(); None } else { let me = trust.key(); Some(trust.change(Action::Leave, &me)?) }
         };
-        let has_left = match record { Some(record) => self.store_record(record).await?, None => true };
+        let has_left = match record { Some(record) => self.store_record(record, None).await?, None => true };
         if !has_left && self.trust().group().is_some() { return Err(not_changed()); }
         *lock(&self.0.words) = None;
         self.save().await?;
@@ -287,23 +290,34 @@ impl Client {
         Ok(())
     }
 
-    pub async fn remove_device(&self, device_id: &str) -> Result<()> { self.remove(device_id, |_| Ok(Action::Remove)).await }
-
-    /// Takes back the last addition of a device, with everybody that came into the group through it.
-    pub async fn undo_join(&self, device_id: &str) -> Result<()> {
-        self.remove(device_id, |meeting| meeting.map(Action::Undo).ok_or_else(|| Error::Invalid("nobody added this device".into()))).await
-    }
-
-    async fn remove(&self, device_id: &str, action: impl FnOnce(Option<Hash>) -> Result<Action>) -> Result<()> {
+    pub async fn remove_device(&self, device_id: &str) -> Result<()> {
         let (key, record) = {
             let trust = self.trust();
             let key = member(&trust, device_id)?;
-            let meeting = trust.group().and_then(|log| log.added_by(&key)).map(|(_, meeting)| meeting);
-            (key, trust.change(action(meeting)?, &key)?)
+            (key, trust.change(Action::Remove, &key)?)
         };
-        if self.store_record(record).await? { return Ok(()); }
+        if self.store_record(record, None).await? { return Ok(()); }
         // The record can be there although its answer got lost, or somebody else removed the device.
         if self.trust().others().contains(&key) { Err(not_changed()) } else { Ok(()) }
+    }
+
+    /// Takes back the last addition of a device, with everybody that came into the group through it.
+    pub async fn undo_join(&self, device_id: &str) -> Result<()> {
+        let (key, meeting) = {
+            let trust = self.trust();
+            let key = member(&trust, device_id)?;
+            (key, trust.group().and_then(|log| log.added_by(&key)).map(|(_, meeting)| meeting).ok_or_else(|| Error::Invalid("nobody added this device".into()))?)
+        };
+        // Somebody else can remove the device meanwhile. Those that it brought are still there then.
+        for _ in 0..5 {
+            let record = {
+                let trust = self.trust();
+                if trust.group().is_none_or(|log| !log.has_brought(&meeting)) { return Ok(()); }
+                trust.change(Action::Undo(meeting), &key)?
+            };
+            if self.store_record(record, None).await? { return Ok(()); }
+        }
+        Err(not_changed())
     }
 
     // ---- Saved devices

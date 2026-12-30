@@ -2,7 +2,7 @@
 //! GET for the encrypted chunks from an index on. They are the same chunks as
 //! over the relay, so nobody in the network can read or change them. Not a
 //! general HTTP client or server.
-use crate::{e2e::{files::{LanOffer, Offer, CHUNK_OVERHEAD, MOST_ADDRESSES}, random}, Error, Result, CHUNK_SIZE};
+use crate::{disk::read_at, e2e::{files::{LanOffer, Offer, CHUNK_OVERHEAD, MOST_ADDRESSES}, random}, Error, Result, CHUNK_SIZE};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use bytes::Bytes;
 use futures_util::{stream::{self, FuturesUnordered}, StreamExt};
@@ -21,13 +21,12 @@ use std::{
     convert::Infallible,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
-    path::{Path, PathBuf},
     sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, PoisonError},
     time::Duration,
 };
 use tokio::{
     fs::File,
-    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom},
+    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     task::{JoinHandle, JoinSet},
     time,
@@ -89,7 +88,8 @@ pub(crate) fn private_address(address: &str) -> Result<SocketAddrV4> {
 }
 
 struct State {
-    path: PathBuf,
+    /// The file that was hashed, also if another one has its name by now.
+    file: Arc<std::fs::File>,
     offer: Offer,
     lease: [u8; 16],
     /// A recorded request must not work again.
@@ -117,16 +117,16 @@ fn length_from(offer: &Offer, index: u64) -> u64 {
 impl LanServer {
     /// Listens on every given address that can be bound. The receiver finds
     /// out which one it can reach.
-    pub async fn start(addresses: &[Ipv4Addr], path: &Path, offer: &Offer) -> Result<Self> {
+    pub async fn start(addresses: &[Ipv4Addr], file: &Arc<std::fs::File>, offer: &Offer) -> Result<Self> {
         let own = available_lan_ipv4()?;
         let mut listeners = Vec::new();
         for ip in addresses.iter().filter(|ip| ip.is_private() && own.contains(ip)) {
             if let Ok(listener) = TcpListener::bind((*ip, 0)).await { listeners.push(listener); }
         }
-        Self::from_listeners(listeners, path, offer)
+        Self::from_listeners(listeners, file, offer)
     }
 
-    fn from_listeners(listeners: Vec<TcpListener>, path: &Path, offer: &Offer) -> Result<Self> {
+    fn from_listeners(listeners: Vec<TcpListener>, file: &Arc<std::fs::File>, offer: &Offer) -> Result<Self> {
         let mut addresses = Vec::new();
         for listener in &listeners {
             let SocketAddr::V4(address) = listener.local_addr()? else {
@@ -138,7 +138,7 @@ impl LanServer {
             return Err(Error::Invalid("no usable private IPv4 address".into()));
         }
         let lease = random();
-        let state = Arc::new(State { path: path.to_owned(), offer: offer.clone(), lease, nonces: Mutex::default() });
+        let state = Arc::new(State { file: Arc::clone(file), offer: offer.clone(), lease, nonces: Mutex::default() });
         let tasks = listeners.into_iter().map(|listener| tokio::spawn(serve(listener, Arc::clone(&state)))).collect();
         Ok(Self { offer: LanOffer { lease, addresses }, tasks })
     }
@@ -235,26 +235,17 @@ async fn serve_request(request: Request<Incoming>, state: Arc<State>, sent: Arc<
         return empty_response(StatusCode::FORBIDDEN);
     }
 
-    let Ok(mut file) = File::open(&state.path).await else {
-        return empty_response(StatusCode::NOT_FOUND);
-    };
-    if !file.metadata().await.is_ok_and(|m| m.is_file() && m.len() == offer.size) {
-        return empty_response(StatusCode::CONFLICT);
-    }
-    if file.seek(SeekFrom::Start(index * CHUNK_SIZE as u64)).await.is_err() {
-        return empty_response(StatusCode::NOT_FOUND);
-    }
     if !state.nonces.lock().unwrap_or_else(PoisonError::into_inner).insert(nonce) {
         return empty_response(StatusCode::CONFLICT);
     }
     let length = length_from(offer, index);
-    let body = stream::try_unfold((file, state, index, sent), |(mut file, state, index, sent)| async move {
-        let mut part = vec![0; state.offer.chunk_len(index)];
-        if part.is_empty() { return Ok::<_, io::Error>(None); }
-        file.read_exact(&mut part).await?;
+    let body = stream::try_unfold((state, index, sent), |(state, index, sent)| async move {
+        let length = state.offer.chunk_len(index);
+        if length == 0 { return Ok::<_, io::Error>(None); }
+        let part = read_at(&state.file, index * CHUNK_SIZE as u64, length).await?;
         let chunk = state.offer.chunks().seal(index, &part).map_err(io::Error::other)?;
         sent.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-        Ok(Some((Frame::data(Bytes::from(chunk)), (file, state, index + 1, sent))))
+        Ok(Some((Frame::data(Bytes::from(chunk)), (state, index + 1, sent))))
     });
     Response::builder().status(StatusCode::OK)
         .header(CONTENT_TYPE, "application/octet-stream")
@@ -366,6 +357,8 @@ async fn append(file: &mut File, buffer: &mut Vec<u8>, offset: &mut u64, saved: 
 
 #[cfg(test)]
 mod tests {
+    use std::{io::SeekFrom, path::Path};
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
     use super::*;
     use crate::e2e::{codec::hash, files::Content};
     use tokio::fs::{self, OpenOptions};
@@ -378,12 +371,12 @@ mod tests {
         assert!(private_address("192.168.1.1:80").is_ok());
     }
 
-    async fn source(root: &Path, size: usize) -> (PathBuf, Vec<u8>, Offer) {
+    async fn source(root: &Path, size: usize) -> (Arc<std::fs::File>, Vec<u8>, Offer) {
         let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         let path = root.join("source");
         fs::write(&path, &data).await.unwrap();
         let offer = Offer::new("source", "", Content::File, size as u64, hash(&data)).unwrap();
-        (path, data, offer)
+        (Arc::new(std::fs::File::open(&path).unwrap()), data, offer)
     }
 
     // Test-only loopback listener; production parsing/bind forbids this.
@@ -398,9 +391,9 @@ mod tests {
     #[tokio::test]
     async fn sends_encrypted_chunks_from_any_index() {
         let root = tempfile::tempdir().unwrap();
-        let (path, data, offer) = source(root.path(), 5 * CHUNK_SIZE + 77).await;
+        let (file_to_send, data, offer) = source(root.path(), 5 * CHUNK_SIZE + 77).await;
         let size = data.len() as u64;
-        let server = LanServer::from_listeners(vec![loopback().await], &path, &offer).unwrap();
+        let server = LanServer::from_listeners(vec![loopback().await], &file_to_send, &offer).unwrap();
         // A dead address and an unrelated server come first.
         let dead = loopback().await;
         let SocketAddr::V4(closed) = dead.local_addr().unwrap() else { unreachable!() };
@@ -417,6 +410,9 @@ mod tests {
         let mut saved = Vec::new();
         download(&lan, &offer, &mut file, 0, WAIT, &mut |bytes| saved.push(bytes)).await.unwrap();
         assert_eq!(fs::read(root.path().join("out")).await.unwrap(), data);
+        // Another file with the same name and size is not what the user chose.
+        fs::rename(root.path().join("source"), root.path().join("moved")).await.unwrap();
+        fs::write(root.path().join("source"), vec![7; data.len()]).await.unwrap();
         assert!(saved.is_sorted() && saved.last() == Some(&size), "{saved:?}");
 
         for start in [1, 5] {
@@ -430,8 +426,8 @@ mod tests {
     #[tokio::test]
     async fn refuses_a_changed_index_and_a_repeated_nonce_and_shows_no_content() {
         let root = tempfile::tempdir().unwrap();
-        let (path, data, offer) = source(root.path(), CHUNK_SIZE + 100).await;
-        let server = LanServer::from_listeners(vec![loopback().await], &path, &offer).unwrap();
+        let (file_to_send, data, offer) = source(root.path(), CHUNK_SIZE + 100).await;
+        let server = LanServer::from_listeners(vec![loopback().await], &file_to_send, &offer).unwrap();
         let nonce = [3; 32];
         let ask = |signed: u64, sent: u64| {
             let auth = URL_SAFE_NO_PAD.encode(offer.lan_request(&server.offer.lease, signed, &nonce));
@@ -457,8 +453,8 @@ mod tests {
     #[tokio::test]
     async fn keeps_what_arrived_before_an_interruption() {
         let root = tempfile::tempdir().unwrap();
-        let (path, data, offer) = source(root.path(), 40 * CHUNK_SIZE).await;
-        let server = LanServer::from_listeners(vec![loopback().await], &path, &offer).unwrap();
+        let (file_to_send, data, offer) = source(root.path(), 40 * CHUNK_SIZE).await;
+        let server = LanServer::from_listeners(vec![loopback().await], &file_to_send, &offer).unwrap();
         let lan = server.offer.clone();
         let mut server = Some(server);
         let mut file = target(root.path()).await;

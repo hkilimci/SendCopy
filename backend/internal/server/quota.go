@@ -104,6 +104,10 @@ func (s *Server) v2Admit(ack socket.Ack, t *store.ResumableTransfer) bool {
 	if blocked != blockedSize {
 		blocked = ""
 		if s.quota.group > 0 || s.quota.total > 0 {
+			// What was served and not stored yet is no part of a reservation any more.
+			for _, live := range s.v2Live {
+				s.v2SaveUsage(live)
+			}
 			period, _ := s.quota.period(time.Now())
 			usage, err := s.store.GetRelayUsage(period, t.SenderID)
 			if err != nil {

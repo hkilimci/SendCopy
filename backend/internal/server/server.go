@@ -584,7 +584,7 @@ func (s *Server) handle(sock *socket.Socket, sid, event, limit string, fn func(p
 			return
 		}
 		fn(p, func(answer []any, err error) {
-			device.meter.add(sizeOf(answer))
+			device.meter.add(answer)
 			if ack != nil {
 				ack(answer, err)
 			}
@@ -605,7 +605,7 @@ func ackStorage(ack socket.Ack, err error) {
 func (s *Server) emitTo(sid, event string, data map[string]any) {
 	if sock := s.socketByID(sid); sock != nil {
 		if device := s.authenticatedSockets[sid]; device != nil {
-			device.meter.add(sizeOf(data))
+			device.meter.add(data)
 		}
 		sock.Emit(event, data)
 	}
