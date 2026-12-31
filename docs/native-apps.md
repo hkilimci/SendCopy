@@ -85,7 +85,7 @@ A phone sends the code of a message to a computer of its group. The rest of the 
 - Let received content reach durable storage before deleting it. A clipboard bundle stays on disk until its content is in the saved history. Until then the same transfer returns the content again.
 - "Receive all" covers the files of one sender until two minutes after the last transfer under it. A file that the user accepts alone does not extend it.
 - One stopped transfer must not block others. Send files to one device one after another, and to different devices at the same time. Receiving never waits.
-- `pending_offers` lists offers; `reject_transfer` declines one. `discard_transfer` ends a transfer for both devices and deletes its partial file; the local part also works offline.
+- `pending_offers` lists offers; `reject_transfer` declines one. `discard_transfer` (transferId, optional destination) ends a transfer for both devices and deletes its partial file. The local part also works offline, and with `localOnly` nothing else happens, for a transfer of another relay. Keep the ID with its relay until that relay has answered, and repeat the command after each connection to it.
 
 ### Errors
 

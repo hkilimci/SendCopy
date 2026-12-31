@@ -951,7 +951,8 @@ public class SessionTests : IDisposable
         await session.ConnectAsync("https://other.example");
         session.Transfers.Discard(["2"]);
         await Until(() => _core.CallsTo("relay_usage").Count() == 2, "other relay");
-        Assert.Equal(["1"], _core.CallsTo("discard_transfer").Select(c => c.Text("transferId")));
+        await Until(() => _core.CallsTo("discard_transfer").Count() == 2, "the partial file of the second one");
+        Assert.Equal([("1", false), ("2", true)], _core.CallsTo("discard_transfer").Select(c => (c.Text("transferId")!, c.GetProperty("localOnly").GetBoolean())));
         await session.DisposeAsync();
 
         _core = new();

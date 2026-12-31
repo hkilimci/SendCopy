@@ -42,7 +42,7 @@ public sealed partial class PanelWindow : Window
     public AppModel Model => App.Model;
     public bool IsOpen => AppWindow.IsVisible;
 
-    private nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(this);
+    public nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(this);
 
     /// Opened with the shortcut: in the middle of the screen with the mouse.
     public void Toggle(ActiveApp? target)

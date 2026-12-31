@@ -523,7 +523,7 @@ final class AppModel:ObservableObject {
         }
     }
     /// Events are only hints, so everything the relay knows is read again after a gap.
-    private func refresh(){resumeAt = .distantPast;announceName();refreshDevices();refreshMeeting();refreshJoinRequests();for entry in closing where entry.server==activeServer{close(entry.id,partial:entry.partial)};refreshOffers();pump()}
+    private func refresh(){resumeAt = .distantPast;announceName();refreshDevices();refreshMeeting();refreshJoinRequests();for entry in closing where entry.server==activeServer{close(entry.id,partial:entry.partial,at:entry.server)};refreshOffers();pump()}
     private func refreshOffers(){
         refreshAgain=true;guard !refreshing else{return};refreshing=true
         Task{@MainActor in defer{refreshing=false}
@@ -712,17 +712,18 @@ final class AppModel:ObservableObject {
     }
     private func close(_ jobs:[TransferJob]){
         closing=closing.filter{old in !jobs.contains{$0.id==old.id}}+jobs.map{Closing(id:$0.id,server:$0.server,partial:$0.direction == .receive && !$0.bundle ? $0.path:nil)}
-        for job in jobs where job.server==activeServer || job.direction == .receive{close(job.id,partial:job.direction == .receive && !job.bundle ? job.path:nil)}
+        for job in jobs{close(job.id,partial:job.direction == .receive && !job.bundle ? job.path:nil,at:job.server)}
     }
-    private func close(_ id:String,partial:String?=nil){
-        var request:[String:Any]=["op":"discard_transfer","transferId":id];if let partial{request["destination"]=partial}
-        let server=activeServer
+    /// Another relay than the one of now does not know the transfer. Then only the partial file goes.
+    private func close(_ id:String,partial:String?,at server:String){
+        let isLocal=server != activeServer
+        var request:[String:Any]=["op":"discard_transfer","transferId":id,"localOnly":isLocal];if let partial{request["destination"]=partial}
         Task{@MainActor in
             do{try await core.call(request)}
             // Offline. The next connection tries again. Every other answer means that the relay has closed it.
             catch let e as CoreFailure where ["transport","disconnected","timeout","retry_later","busy","delivery_unknown","io"].contains(e.code){return}
             catch{}
-            closing.removeAll{$0.id==id && $0.server==server}
+            if !isLocal{closing.removeAll{$0.id==id && $0.server==server}}
         }
     }
     func send(_ entry:ClipEntry,to peer:Peer){

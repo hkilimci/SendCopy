@@ -269,6 +269,7 @@ async fn dispatch(engine: &Engine, request: Value) -> Result<Value> {
         if let Some(destination) = request["destination"].as_str() {
             remove_partial(string(&request,"transferId")?,Path::new(destination)).await?;
         }
+        if request["localOnly"].as_bool() == Some(true) { return Ok(Value::Null); }
     }
     let client = engine.client().ok_or(Error::Disconnected)?;
     let done = |()| Value::Null;

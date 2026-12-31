@@ -17,6 +17,9 @@ public sealed class LastApp : IDisposable
     private readonly SafeHandle _hook;
     private HWND _window;
 
+    /// The quick paste panel is never the app that the user came from.
+    public nint Panel { get; set; }
+
     public LastApp()
     {
         Remember(PInvoke.GetForegroundWindow());
@@ -34,7 +37,7 @@ public sealed class LastApp : IDisposable
 
     private void Remember(HWND window)
     {
-        if (!window.IsNull && !IsTaskbar(ClassOf(window))) _window = window;
+        if (!window.IsNull && (nint)window != Panel && !IsTaskbar(ClassOf(window))) _window = window;
     }
 
     private static unsafe string ClassOf(HWND window)

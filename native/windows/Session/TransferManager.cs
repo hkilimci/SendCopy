@@ -397,14 +397,14 @@ public sealed class TransferManager
 
     private async Task TellRelayAsync(ClosingTransfer closing)
     {
-        // Another relay has nothing to do with it, so it waits for its own one. Without any the core still deletes the parts of a file.
-        if (CoreRelay is not null && CoreRelay != closing.Server) return;
-        try { await _core.CallAsync(new { op = "discard_transfer", transferId = closing.Id, destination = closing.Destination }); }
+        // Another relay does not know it. Then only the partial file goes, and the rest waits for its own relay.
+        var isLocal = CoreRelay is not null && CoreRelay != closing.Server;
+        try { await _core.CallAsync(new { op = "discard_transfer", transferId = closing.Id, destination = closing.Destination, localOnly = isLocal }); }
         // The next connection tries again, also when only the partial file could not be deleted.
         catch (CoreFailure failure) when (failure.Error is { IsTemporary: true } or { Code: "io" }) { return; }
         // Every other answer means that there is nothing left to end.
         catch (CoreFailure) { }
-        SaveClosing(_closing.Remove(closing));
+        if (!isLocal) SaveClosing(_closing.Remove(closing));
     }
 
     private void SaveClosing(ImmutableList<ClosingTransfer> closing)

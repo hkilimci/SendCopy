@@ -90,7 +90,7 @@ public partial class App : Application
             ApplyAppearance(_panel);
             if (_main is not null) ApplyAppearance(_main);
         };
-        _lastApp = new();
+        _lastApp = new() { Panel = _panel.Handle };
         _hotkey.Pressed += () => _panel.Toggle(ActiveApp.Current());
 
         _tray = new(_messages, Asset("SendCopy.ico"), Asset("SendCopyAttention.ico"), () => new MenuItem[]

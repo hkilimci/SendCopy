@@ -683,15 +683,14 @@ impl Client {
         let meta = source.metadata().await?;
         let size = meta.len();
         if !meta.is_file() || size == 0 || size > MAX_FILE_SIZE { return Err(Error::Invalid("unsupported source size or type".into())); }
+        // An earlier run may have offered it already.
+        let earlier = self.ticket(id).await?.filter(|ticket| ticket.is_sender);
         let sha = tokio::select! {
             biased;
-            _ = control.cancelled() => {
-                // An earlier run may have offered it already.
-                if self.ticket(id).await?.is_none() { return Err(cancelled()); }
-                let result = self.stop(id, options).await;
-                self.drop_ticket(id).await?;
-                return Err(result.err().unwrap_or_else(cancelled));
-            }
+            _ = control.cancelled() => return match earlier {
+                None => Err(cancelled()),
+                Some(ticket) => { let result = self.stop(id, options).await; self.conclude(&ticket, result, &options).await }
+            },
             result = source_hash(file.path, &mut source, size) => result?,
         };
         // From here on only this file counts, also if another one gets its name.
@@ -708,11 +707,12 @@ impl Client {
         }
         let ticket = match self.ticket_to_send(&file, size, sha).await {
             // Another file now. This ID is of no more use, and the other device must not wait for it.
-            Err(error @ Error::Integrity(_)) => {
-                let _ = self.stop(id, options).await;
-                self.drop_ticket(id).await?;
-                return Err(error);
-            }
+            Err(error @ Error::Integrity(_)) => return match (self.stop(id, options).await, earlier) {
+                // It had arrived before the file changed.
+                (Ok(state), Some(ticket)) => self.conclude(&ticket, Ok(state), &options).await,
+                (Err(stopped), _) if is_over(&stopped) => { self.drop_ticket(id).await?; Err(error) }
+                _ => Err(error),
+            },
             ticket => ticket?,
         };
         self.usable(&ticket).await?;
@@ -732,11 +732,17 @@ impl Client {
                 result => result,
             },
         };
-        let result = result.and_then(|state| check_receipt(&ticket, &state).map(|result| (state, result)));
+        self.conclude(&ticket, result, &options).await
+    }
+
+    /// Takes the end of a transfer of this device, and forgets it if nothing can follow.
+    async fn conclude(&self, ticket: &Ticket, result: Result<TransferState>, options: &TransferOptions) -> Result<SentFile> {
+        let id = ticket.id();
+        let result = result.and_then(|state| check_receipt(ticket, &state).map(|result| (state, result)));
         match result {
             Ok((_, FileResult::Failed)) => {
-                self.confirm_receipt(id, &options).await;
-                self.end_one_time_with(&ticket);
+                self.confirm_receipt(id, options).await;
+                self.end_one_time_with(ticket);
                 self.drop_ticket(id).await?;
                 Err(Error::Integrity("the other device received a damaged file".into()))
             }
@@ -744,13 +750,13 @@ impl Client {
                 self.trust().finish(id);
                 self.save().await?;
                 // Only now, because the relay deletes the only proof.
-                self.confirm_receipt(id, &options).await;
+                self.confirm_receipt(id, options).await;
                 self.drop_ticket(id).await?;
-                Ok(SentFile { transfer_id: id.into(), file_size: size, sha256: hex(&sha), transport: state.transport() })
+                Ok(SentFile { transfer_id: id.into(), file_size: ticket.offer.size, sha256: hex(&ticket.offer.sha256), transport: state.transport() })
             }
             Err(error) => {
                 if is_over(&error) || matches!(error, Error::Integrity(_)) {
-                    self.end_one_time_with(&ticket);
+                    self.end_one_time_with(ticket);
                     self.drop_ticket(id).await?;
                 }
                 Err(error)
