@@ -491,9 +491,12 @@ impl Trust {
     }
 
     /// The way for a file. A one-time code comes before a saved device, because that one may not have saved this device.
-    /// It counts for this one file.
+    /// It counts for this one file. In a group the file does not need it.
     pub fn way_for_file(&mut self, receiver: &DeviceKey, transfer: &str) -> Result<Way> {
-        if self.is_settled_member(receiver) && !self.is_stopped() { return Ok(Way::Group); }
+        if self.is_settled_member(receiver) && !self.is_stopped() {
+            self.forget_one_time(receiver);
+            return Ok(Way::Group);
+        }
         match &mut self.one_time {
             Some(one) if one.peer == *receiver && one.side == Side::Host && one.transfer.as_deref().is_none_or(|known| known == transfer) => {
                 one.transfer = Some(transfer.to_owned());
@@ -609,6 +612,8 @@ impl Trust {
             Body::Offer(offer) => route != Route::OneTime || self.is_the_one_transfer(&Offer::open(offer)?.transfer),
         };
         if !is_welcome { return Err(refused()); }
+        // The two have a better way for the file of the code, so nothing waits for that any more.
+        if matches!(body, Body::Offer(_)) && route != Route::OneTime { self.forget_one_time(&sender); }
         let way = match route { Route::Group(_) => Way::Group, Route::Known => Way::Known, Route::OneTime => Way::OneTime };
         Ok(Arrival::New(Message { sender, name: self.name(&sender).map(str::to_owned), id, body, ask: ask.unwrap_or(false), way }))
     }

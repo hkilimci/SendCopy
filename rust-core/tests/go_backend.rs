@@ -489,6 +489,13 @@ async fn the_next_code_waits_for_the_file_of_the_last_one() {
     assert_eq!(guest.enter_code("123456").await.unwrap_err().reason(), Some("busy"));
     exchange(&host, &guest, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
     meet_for_a_file(&guest, &host, true).await;
+
+    // In a group the file goes the way of the group, and the code is over as well.
+    let (a, b) = group(&relay).await;
+    for _ in 0..2 {
+        meet_for_a_file(&a, &b, true).await;
+        exchange(&a, &b, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
+    }
 }
 
 #[tokio::test]

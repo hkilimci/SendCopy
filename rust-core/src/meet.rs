@@ -261,6 +261,8 @@ impl Client {
             let trust = self.trust();
             let now = Instant::now();
             let Some(shown) = meetings.shown.as_mut().filter(|shown| is_free && shown.code == code) else { return };
+            // This device has entered another code meanwhile, and the file for that comes first.
+            if shown.purpose == Purpose::Transfer && trust.is_one_time_open(now) { return; }
             let Ok(me) = trust.me() else { return };
             // A wrong first message changes nothing. Otherwise the relay could use up every code.
             // The words of a group are no yes to somebody who types them.
