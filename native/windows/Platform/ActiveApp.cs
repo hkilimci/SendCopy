@@ -53,7 +53,10 @@ public sealed class ActiveApp
             // Also gives the window time to return the focus to its text field.
             await Task.Delay(40);
             if (!PInvoke.IsWindow(_window)) return false;
-            if (PInvoke.GetForegroundWindow() == _window) return isReady() && PressPaste();
+            var active = PInvoke.GetForegroundWindow();
+            if (active == _window) return isReady() && PressPaste();
+            // When the panel closes, Windows can choose the main window of SendCopy. A window that the user chose stays.
+            if (From(active) is null && !active.IsNull) Activate();
         }
         return false;
     }
