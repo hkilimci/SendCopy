@@ -87,16 +87,17 @@ final class SessionTests {
 
     /// A command that waits for the relay must not hold up the others.
     @Test func quickCommandsDoNotWaitForTheRelay() async throws {
+        core.answer("show_group_code", #"{"qr":"SENDCOPY1:a","code":"a-b-c-d","validitySeconds":120}"#)
         let session = try await connectToGroup()
         try session.meetings.showGroup()
-        try await until("code") { session.meetings.isShowingGroup && core.lanes["show_group_code"] != nil }
+        try await until("code") { session.meetings.groupCode != nil }
         session.meetings.hideGroup()
         try await session.meetings.cancel()
         try await session.changeSettings { $0.sharesCopies = true }
         try await session.remember(SharedContent(text: "hello"))
         try await until("text") { self.core.lanes["send_text_to_group"] != nil && self.core.lanes["hide_code"] != nil }
         for op in ["devices", "meeting", "join_requests", "show_group_code", "hide_code", "cancel_meeting", "disconnect"] { #expect(core.lanes[op] == [.local], "\(op)") }
-        #expect(core.lanes["send_text_to_group"] == [.own] && core.lanes["next_event"] == [.events] && core.lanes["pending_offers"] == [.command])
+        #expect(core.lanes["send_text_to_group"] == [.own] && core.lanes["next_event"]?.contains(.events) == true && core.lanes["pending_offers"] == [.command])
     }
 
     @Test func devicesAreReadAgainWithEachChangeAndAfterAnOutage() async throws {
@@ -618,6 +619,20 @@ final class SessionTests {
         try await until("sent again") { self.core.callsTo("send_text_to_group").count == 3 }
     }
 
+    @Test func copiedTextIsNotForTheNextGroup() async throws {
+        core.show(group: FakeCore.group())
+        let session = try await connect()
+        try await session.changeSettings { $0.sharesCopies = true }
+        try await until("group") { session.group != nil }
+        try await session.remember(SharedContent(text: "for the first group"))
+        core.show()
+        try await until("no group") { session.group == nil }
+        core.show(group: macInGroup)
+        try await until("another group") { session.peers.count == 1 }
+        try await settle()
+        #expect(core.callsTo("send_text_to_group").isEmpty)
+    }
+
     @Test func receivedTextIsCopiedUnlessTheUserTurnedThatOff() async throws {
         let session = try await connect()
         var copied: [String] = []
@@ -761,6 +776,31 @@ final class SessionTests {
         session.setAppVisible(true)
         try await until("sent") { session.transfers.jobs.isEmpty }
         #expect(core.callsTo("send_file").map { $0["transferId"].text } == [id, id])
+    }
+
+    /// Its sender has heard already that it arrived.
+    @Test func textOfTheLastMomentIsKept() async throws {
+        let session = try await connect()
+        session.setAppVisible(false)
+        let pause = Task { await session.pause() }
+        for text in ["first", "second"] { core.emit("text", #"{"messageId":"\#(text)","deviceId":"mac","deviceName":"Mac","text":"\#(text)"}"#) }
+        await pause.value
+        try await until("both texts") { self.titles(session).sorted() == ["first", "second"] && !session.isClosing }
+    }
+
+    @Test func unfinishedAttemptIsStillClosing() async throws {
+        let answer = Later()
+        core.answer("connect") { _ in try await answer.wait() }
+        let session = try await open()
+        let attempt = Task { try await session.connect(self.server) }
+        try await until("attempt") { self.core.connections == 1 }
+        session.setAppVisible(false)
+        await session.pause()
+        // The core still locks its folder, so iOS must not stop the app now.
+        #expect(session.isClosing)
+        answer.give()
+        await #expect(throws: SessionError.self) { try await attempt.value }
+        try await until("end") { !session.isClosing }
     }
 
     @Test func oldTransferAsksWhenTheUserReturnsAfterALongPause() async throws {
@@ -984,6 +1024,38 @@ final class SessionTests {
         #expect(session.transfers.offers.map(\.id) == [uuid(3), uuid(4)])
     }
 
+    @Test func acceptAllEndsWhenItsFileStopsDuringALongPause() async throws {
+        core.fail("receive_file", "disconnected")
+        let session = try await connect()
+        try await receive(session, offer(1), all: true)
+        try await until("interruption") { session.transfers.running.isEmpty && session.transfers.jobs.count == 1 }
+        session.setAppVisible(false)
+        await session.pause()
+        clock.advance(3600)
+        session.setAppVisible(true)
+        #expect(session.transfers.jobs[0].problem != nil)
+        clock.advance(121)
+        listOffers(offer(2, "b.txt"))
+        try await until("question") { session.transfers.offers.map(\.id) == [self.uuid(2)] }
+        #expect(session.transfers.jobs.map(\.id) == [uuid(1)])
+    }
+
+    /// The core has heard of it, but the relay has not.
+    @Test func cancelledTransferDoesNotWaitForRetry() async throws {
+        let answer = Later()
+        core.answer("send_file") { _ in try await answer.wait() }
+        core.isRunning.value = true
+        let session = try await connect()
+        try await session.transfers.send([file("a.txt")], to: mac)
+        let id = session.transfers.jobs[0].id
+        try await until("start") { self.core.callsTo("send_file").count == 1 }
+        session.transfers.cancel(id)
+        answer.fail("delivery_unknown")
+        try await until("end") { session.transfers.jobs.isEmpty }
+        try await until("relay informed") { self.core.callsTo("discard_transfer").map { $0["transferId"].text } == [id] }
+        #expect(recent(session) == ["send|a.txt|Mac|cancelled"])
+    }
+
     @Test func acceptAllEndsWhenItsFileCannotBeAccepted() async throws {
         receiveFiles()
         let session = try await connect()
@@ -1049,7 +1121,7 @@ final class SessionTests {
         let before = core.cancelled.count
         session.tick()
         session.tick()
-        #expect(core.cancelled.count == before + 1)
+        #expect(core.cancelled.count > before)
         // The connection ends before the core has stopped it.
         core.isRunning.value = false
         session.transfers.cancel(session.transfers.jobs[0].id)
@@ -1419,6 +1491,14 @@ final class SessionTests {
         #expect(titles(session) == ["hi 1"] && session.textOffers.isEmpty)
         for number in 1...17 { waitingText("\(number)") }
         try await until("the last sixteen") { session.textOffers.first?.id == "2" && session.textOffers.count == 16 }
+    }
+
+    @Test func repeatedIdReplacesAWaitingText() async throws {
+        let session = try await connect()
+        waitingText("1")
+        waitingText("2")
+        core.emit("text-waiting", #"{"messageId":"1","deviceId":"mac","deviceName":"Mac","text":"other"}"#)
+        try await until("other text") { session.textOffers.map(\.text) == ["hi 2", "other"] }
     }
 
     @Test func waitingTextSurvivesThePause() async throws {

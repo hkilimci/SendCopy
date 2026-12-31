@@ -79,7 +79,10 @@ public final class RelaySession {
     public private(set) var relay: String?
     /// More than 0 while the core closes a connection. It holds a lock on its folder until then, so iOS must not stop the app.
     private var closing = 0
-    public var isClosing: Bool { closing > 0 }
+    public var isClosing: Bool { closing > 0 || !late.isEmpty }
+    /// Connections that have ended while the core still works for them: an attempt that it finishes, or a text on its way to this session.
+    private var late: Set<Int> { pending.filter { $0 != connection } }
+    private var pending: Set<Int> = []
     /// iOS gives the app background time while this needs a connection.
     public private(set) var need = ConnectionNeed(isAppVisible: false, hasBackgroundTime: true)
     /// The core cannot read the keys of this device. The user decides with `startAgain` or `disconnect`, and nothing connects before that.
@@ -117,7 +120,7 @@ public final class RelaySession {
     @ObservationIgnored private var copiedText: String?
     @ObservationIgnored private var copiedTextEnd = Date.distantPast
     /// Changes with each connection, so that the event loop of an old one stops.
-    @ObservationIgnored private var connection = 0
+    private var connection = 0
     @ObservationIgnored private var isBusy = false
     @ObservationIgnored private var connectProblem: String?
 
@@ -383,6 +386,9 @@ public final class RelaySession {
         await detach()
         state = .connecting
         let current = connection
+        // An attempt that is over still locks the folder, until the core has finished it and heard of the end below.
+        pending.insert(current)
+        defer { pending.remove(current) }
         // iOS paused the app, or the user disconnected. The core finishes the attempt nevertheless.
         func mustContinue() throws { if current != connection { throw SessionError("The connection was interrupted.") } }
         do {
@@ -394,8 +400,10 @@ public final class RelaySession {
             try mustContinue()
             if name != settings.deviceName { background.launch { [self] in try await tellName() } }
         } catch {
-            nextConnect = clock.now + Self.connectPause
-            if current == connection, (error as? CoreFailure)?.error.reason == "state_damaged" { isStateDamaged = true }
+            if current == connection {
+                nextConnect = clock.now + Self.connectPause
+                if (error as? CoreFailure)?.error.reason == "state_damaged" { isStateDamaged = true }
+            }
             await detach()
             throw error
         }
@@ -428,6 +436,8 @@ public final class RelaySession {
         meetings.offline()
         goOffline(.disconnected)
         show(.null)
+        // The senders of these texts have heard already that they arrived.
+        while let event = try? await core.call(.request("next_event", ["timeoutMs": 1]), on: .own) { keepText(event) }
         // The command thread may wait for the relay.
         _ = try? await core.call(.request("disconnect"), on: .local)
     }
@@ -436,8 +446,13 @@ public final class RelaySession {
     private func listen(_ current: Int) async throws {
         while current == connection {
             do {
+                pending.insert(current)
+                defer { pending.remove(current) }
                 let event = try await core.call(.request("next_event", ["timeoutMs": 25_000]), on: .events)
-                if current == connection { try await handle(event["name"].text ?? "", event["data"]) }
+                if current == connection { try await handle(event["name"].text ?? "", event["data"]) } else {
+                    keepText(event)
+                    try await history.flush()
+                }
             } catch let failure as CoreFailure {
                 if failure.error.code == "timeout" { continue }
                 if current != connection { return }
@@ -477,9 +492,15 @@ public final class RelaySession {
             background.notify("Received text from \(sender). \(received.hint)")
         case "text-waiting":
             guard let id = data["messageId"].text else { return }
-            textOffers = textOffers.suffix(Self.maxTextOffers - 1) + [TextOffer(id: id, text: data["text"].text ?? "", senderName: Self.senderName(data))]
+            // After a new connection a device can use an ID again.
+            textOffers = textOffers.filter { $0.id != id }.suffix(Self.maxTextOffers - 1) + [TextOffer(id: id, text: data["text"].text ?? "", senderName: Self.senderName(data))]
         default: break
         }
+    }
+
+    /// The connection has ended, but the core gives this text to nobody else.
+    private func keepText(_ event: JSON) {
+        if event["name"].text == "text", let text = event["data"]["text"].text, !text.isEmpty { receive(text, from: Self.senderName(event["data"])) }
     }
 
     private func receive(_ text: String, from sender: String) {
@@ -509,7 +530,12 @@ public final class RelaySession {
         if new != group { group = new }
         if state != .disconnected {
             meetings.groupChanged(group)
-            if group == nil { added = [] }
+            if group == nil {
+                added = []
+                // It was for the devices of the group that this one has left.
+                if let copiedText { received.groupText.failed(copiedText) }
+                copiedText = nil
+            }
         }
         known.show(devices)
         if copiedText != nil { background.launch { [self] in try await sendCopiedText() } }

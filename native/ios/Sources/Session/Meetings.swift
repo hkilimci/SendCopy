@@ -19,6 +19,7 @@ public final class Meetings {
             if current != nil, current != oldValue { screenEnd = clock.now + Self.screenTime }
             if let code = current?.code, code == share?.code, share?.used == nil { share?.used = clock.now }
             if oldValue == nil, let current { onStart(current) }
+            if case .enterNumber = current?.stage {} else { onNumberOver() }
         }
     }
     /// Devices that typed the words of the group. Any member can answer.
@@ -31,6 +32,8 @@ public final class Meetings {
     public private(set) var share: OneTimeShare?
 
     @ObservationIgnored public var onStart: (Meeting) -> Void = { _ in }
+    /// The user does not have to type a number any more.
+    @ObservationIgnored public var onNumberOver: () -> Void = {}
     /// This phone has come into a group.
     @ObservationIgnored public var onJoined: () -> Void = {}
     /// Gets the ID of a device that this phone has met for a file.
@@ -44,6 +47,8 @@ public final class Meetings {
     @ObservationIgnored private var nextCheck = Date.distantPast
     @ObservationIgnored private var isMissing = false
     @ObservationIgnored private var isRenewing = false
+    /// Changes each time the user opens the code of the group.
+    @ObservationIgnored private var opening = 0
     @ObservationIgnored private var isCreating = false
     @ObservationIgnored private var isExpiring = false
     @ObservationIgnored private var screenEnd = Date.distantPast
@@ -87,6 +92,7 @@ public final class Meetings {
         // The core shows one code at a time.
         if hasCode { throw SessionError("Cancel the one-time code first.") }
         isShowingGroup = true
+        opening += 1
         screenEnd = clock.now + Self.screenTime
         renewGroupCode()
     }
@@ -109,9 +115,11 @@ public final class Meetings {
             hideGroup()
             // A used one whose meeting is over.
             dropShare()
-            let content = try await transfers.outbox.prepare(items)[0]
             let current = connection
+            let content = try await transfers.outbox.prepare(items)[0]
             do {
+                // A large file takes time, and the user can choose another relay meanwhile.
+                if current != connection { throw SessionError("The connection was interrupted.") }
                 let created = try await core.call(.request("create_one_time_code"))
                 // The code ends with the connection.
                 if current != connection { throw SessionError("The connection was interrupted.") }
@@ -252,18 +260,18 @@ public final class Meetings {
         isRenewing = true
         background.launch { [self] in
             defer { isRenewing = false }
-            let before = connection
+            let (before, asked) = (connection, opening)
             do {
                 let shown = try await core.call(.request("show_group_code"), on: .local)
-                guard isShowingGroup, before == connection else {
-                    // Closed meanwhile. A one-time code takes its place by itself.
-                    if !hasCode { hideCode() }
+                guard isShowingGroup, before == connection, asked == opening else {
+                    // Closed meanwhile. A one-time code takes its place by itself, and a new window gets a code of its own with the next tick.
+                    if !hasCode { _ = try? await core.call(.request("hide_code"), on: .local) }
                     return
                 }
                 guard let qr = shown["qr"].text, let words = shown["code"].text else { throw SessionError("The core gave no code.") }
                 groupCode = GroupCode(qr: qr, words: words, expires: clock.now + (shown["validitySeconds"].number ?? 60))
             } catch {
-                guard isShowingGroup, before == connection else { return }
+                guard isShowingGroup, before == connection, asked == opening else { return }
                 hideGroup()
                 throw error
             }

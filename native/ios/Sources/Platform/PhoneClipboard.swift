@@ -3,6 +3,7 @@ import Domain
 import Foundation
 import Presentation
 import Session
+import Sharing
 import UIKit
 import UniformTypeIdentifiers
 
@@ -33,12 +34,12 @@ public struct PhoneClipboard: Clipboard {
         skipNew()
         // Copied files also have an address.
         let isText = pasteboard.hasStrings || pasteboard.hasURLs
-        guard isText, !pasteboard.hasImages, !pasteboard.contains(pasteboardTypes: [UTType.fileURL.identifier] + Intake.privateTypes) else { return nil }
+        guard isText, !pasteboard.hasImages, !pasteboard.contains(pasteboardTypes: [UTType.fileURL.identifier] + SharedItems.privateTypes) else { return nil }
         return await intake.pasted(pasteboard.itemProviders)
     }
 
     public func writePrivate(_ text: String) {
-        pasteboard.setItems([[UTType.utf8PlainText.identifier: text, Self.own: Data([1]), Intake.concealed: Data([1])]])
+        pasteboard.setItems([[UTType.utf8PlainText.identifier: text, Self.own: Data([1]), SharedItems.concealed: Data([1])]])
         skipNew()
     }
 

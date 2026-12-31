@@ -304,7 +304,7 @@ The client is in `native/ios/` (Swift 6, SwiftUI). It needs iOS 17, because the 
 
 | Layer | Content |
 |---|---|
-| `Domain`, `Session`, `Presentation` | Like the other clients. They have no iOS APIs, so Linux can test them |
+| `Domain`, `Session`, `Presentation` | Like the other clients. They have no iOS APIs, so Linux and a Mac can test them without a simulator |
 | `Handover` | The inbox between the share extension and the app, and the folder that the user sees in the Files app. No iOS APIs |
 | `Sharing` | Reads what another app offers. The share extension uses only this and `Handover` |
 | `Platform` | The calls to iOS: Keychain, clipboard, images, notifications, background time, and `Host`, which connects them to the session |
@@ -312,7 +312,7 @@ The client is in `native/ios/` (Swift 6, SwiftUI). It needs iOS 17, because the 
 
 `native/ios/App/SendCopy.xcodeproj` adds the app itself, the share extension and the tests that need iOS.
 
-- `bash native/ios/test.sh` tests the layers without iOS APIs, with the real core and a live relay. It needs Linux, Swift, Rust and Go. On a Mac the package uses the XCFramework, which has no macOS part, so the script does not work there.
+- `bash native/ios/test.sh` tests the layers without iOS APIs, with the real core and a live relay. It needs Linux or a Mac, Swift, Rust and Go. With `SENDCOPY_TEST_BACKEND` in the environment, which the script sets, the package uses the library of that computer instead of the XCFramework.
 - `native/ios/build-core.sh` builds the Rust core as an XCFramework. Run it on the Mac before you open the project, and after each change of the core.
 - `native/ios/simulator-test.sh` builds the app, and tests it on a small and on a large iPhone and on an iPad mini in the simulator, with a live relay on the Mac. `PHONES=small`, `PHONES=large` or `PHONES=tablet` tests only one of them. Each takes about 20 minutes, because each page is checked on the whole. The simulator has no camera, so scanning needs a real iPhone.
 
@@ -339,16 +339,18 @@ What iOS requires:
 - iOS asks the user before the app reaches the local network. This happens with the first large file. Without the permission, files use the relay.
 - The paste button reads the clipboard without a question of iOS. iOS turns it off when there is nothing to paste.
 - With "Send Copied Text to My Group" the app also reads new text when it becomes active, because iOS gives the clipboard to no hidden app. iOS asks each time, unless the user sets "Paste from Other Apps" to Allow. Without the setting the app never reads by itself.
-- What SendCopy copies has the type `com.sendcopy.copied`, so it is not sent again. A copied pairing code also has `org.nspasteboard.ConcealedType`, and the app refuses to paste such content.
+- What SendCopy copies has the type `com.sendcopy.copied`, so it is not sent again. Copied words of a group also have `org.nspasteboard.ConcealedType`, and the app refuses to paste such content.
 - Received content that arrives while the app is hidden goes to the clipboard when the app opens, unless the user copied something newer.
-- A request to join a group is stored, so it continues when the app starts again.
+- Meetings need the visible app. When iOS stops it, the meeting is over, also a request to join. The screen stays on while the user has something to do in one.
+- The state of the core is in the folder `core` of the app and not in the app group, because iOS ends a hidden app that holds a file lock in a shared folder. The share extension does not use the core.
+- iPhone and iPad neither send nor receive verification codes.
 - The camera needs `NSCameraUsageDescription`. After a refusal the scanner shows a button to the settings.
 - iOS stops a hidden app, so text in pictures is read while the app is visible.
 
 Rules of the screens:
 
 - Use the native parts: large titles, grouped lists, sheets and SF Symbols. The blue has two shades, `Accent` for text and `Fill` for buttons.
-- Settings, the scanner, the pairing code, a known device and the question for the device are sheets. Only one is open at a time, and shared content comes first.
+- Settings, the scanner, the code of the group, a saved device and the question for the device are sheets. Only one is open at a time, and shared content comes first.
 - Messages have their own place above the tabs, because one that lies on the page would cover its buttons.
 - Text of people and of other devices uses `UserText`, which may end with dots. Every other text must fit completely.
 - `ScreenHost` is an app for tests: the real screens with a fake core. `ScreenTests` opens every page of it with the usual and the largest text, in the light and in the dark, and turned. It fails when something is cut off with the largest text, too small to touch, or always covered. With the usual text iOS also reports complete texts, so look at the pictures there. CI keeps the pictures.

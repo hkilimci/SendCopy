@@ -164,6 +164,8 @@ public final class FakeCore: Core {
         case "next_event":
             if !events.isEmpty { return events.removeFirst() }
             if isClosed { throw Self.failure("disconnected") }
+            // A look at what is there already.
+            if request["timeoutMs"].number == 1 { throw Self.failure("timeout") }
             return try await withCheckedThrowingContinuation { listeners.append($0) }
         case "disconnect":
             stopListeners()

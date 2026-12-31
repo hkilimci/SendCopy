@@ -69,6 +69,8 @@ public final class MeetingModel {
         self.clock = clock
         self.ticker = ticker
         meetings = session.meetings
+        // The next meeting has another number.
+        meetings.onNumberOver = { [weak self] in self?.numberInput = "" }
         meetings.onJoined = { [weak self] in self?.words = PairingWords() }
     }
 
@@ -101,6 +103,8 @@ public final class MeetingModel {
 
     /// The core knows whether the QR code is for a group or for a file.
     public func scanned(_ text: String) {
+        // The camera can still find one in the moment in which the user closes it.
+        guard isScanning else { return }
         isScanning = false
         guard text.hasPrefix(Meetings.qrPrefix) else { return activity.note("This is not a QR code of SendCopy.") }
         activity.run("Checking the code…") { [meetings] in try await meetings.enter(text) }
@@ -114,8 +118,6 @@ public final class MeetingModel {
         guard canContinue else { return }
         let number = SixDigits.normalize(numberInput)
         activity.run("Checking the number…") { [self] in
-            // A wrong number ends the meeting, and the next one has another number.
-            defer { numberInput = "" }
             try await meetings.enterNumber(number)
         }
     }
@@ -123,7 +125,6 @@ public final class MeetingModel {
     public func confirmNumber() { activity.run("Connecting…") { [meetings] in try await meetings.confirmNumber() } }
 
     public func cancel() {
-        numberInput = ""
         activity.attempt { [meetings] in try await meetings.cancel() }
     }
 

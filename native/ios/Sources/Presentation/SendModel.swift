@@ -22,7 +22,9 @@ public final class SendModel {
         case item(ClipEntry)
     }
 
-    private var content: Content?
+    /// The user is asked about the last one. A slow picker can bring its content while another question is open.
+    private var contents: [Content] = []
+    private var content: Content? { contents.last }
     @ObservationIgnored private let session: RelaySession
     @ObservationIgnored private let activity: Activity
 
@@ -35,21 +37,17 @@ public final class SendModel {
     public var state: SendUi? { content.map { SendUi(title: title($0), peers: targets.map { PeerRow($0) }, hint: hint, canUseCode: canUseCode($0)) } }
 
     public func begin(_ shared: SharedContent) {
-        cancel()
         if shared.isEmpty {
             session.release(shared)
             activity.note("There is nothing to send.")
-        } else { content = .shared(shared) }
+        } else { contents.append(.shared(shared)) }
     }
 
-    public func begin(_ entry: ClipEntry) {
-        cancel()
-        content = .item(entry)
-    }
+    public func begin(_ entry: ClipEntry) { contents.append(.item(entry)) }
 
     public func cancel() {
         if case .shared(let shared) = content { session.release(shared) }
-        content = nil
+        _ = contents.popLast()
     }
 
     public func send(to peerId: String) {
@@ -73,11 +71,10 @@ public final class SendModel {
 
     /// Closes the question at once, because a large file takes some time. After a failure the user can choose again.
     private func finish(done: String, _ action: @escaping @MainActor (Content) async throws -> Void) {
-        guard let chosen = content else { return }
-        content = nil
+        guard let chosen = contents.popLast() else { return }
         activity.attempt(done: done) { [self] in
             do { try await action(chosen) } catch {
-                if content == nil { content = chosen } else if case .shared(let shared) = chosen { session.release(shared) }
+                contents.append(chosen)
                 throw error
             }
         }

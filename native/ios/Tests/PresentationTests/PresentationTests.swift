@@ -325,6 +325,12 @@ final class PresentationTests {
         #expect(core.callsTo("enter_number").map { $0["number"].text } == ["123456"] && current(model)?.canCancel == true)
         model.meetings.cancel()
         try await until("cancelled") { self.core.callsTo("cancel_meeting").count == 1 }
+        // The other device gives up while the user types. The next meeting has another number.
+        meet("enter-number", "join", "host")
+        try await until("question") { self.current(model)?.task == .type }
+        model.meetings.numberInput = "123"
+        meet("failed", "join", "host", #","reason":"peer_cancelled","message":"Gone.""#)
+        try await until("empty field") { model.meetings.numberInput.isEmpty }
         // Without a number, for example after a QR code, there is nothing to confirm.
         meet("failed", "join", "host", #","reason":"cancelled","message":"Cancelled.""#)
         meet("finishing", "join", "host")
@@ -523,7 +529,11 @@ final class PresentationTests {
             #expect(model.activity.message?.text == "This is not a QR code of SendCopy." && !model.meetings.isScanning)
         }
         #expect(core.callsTo("enter_code").isEmpty)
+        // The camera found it just after the user had closed the scanner.
+        model.meetings.scanned("SENDCOPY1:late")
+        #expect(model.activity.current == nil)
         // It can be for a group or for a file, and the core knows which.
+        model.meetings.isScanning = true
         model.meetings.scanned("SENDCOPY1:abc")
         try await until("request") { self.core.callsTo("enter_code").map { $0["code"].text } == ["SENDCOPY1:abc"] }
         meet("finishing", "transfer", "guest")
@@ -661,6 +671,15 @@ final class PresentationTests {
         #expect(core.callsTo("send_file").isEmpty)
     }
 
+    @Test func slowPickerDoesNotDeleteTheQuestionBeforeIt() async throws {
+        let model = try await pair()
+        model.send.begin(SharedContent(files: [shared("a.txt")], folder: folder["in"]))
+        model.send.begin(SharedContent(text: "late"))
+        #expect(model.send.state?.title == "late")
+        model.send.cancel()
+        #expect(model.send.state?.title == "a.txt" && folder.list("in") == ["a.txt"])
+    }
+
     @Test func questionExplainsWhyThereIsNoDevice() async throws {
         let model = try await open()
         model.send.begin(SharedContent(text: "a"))
@@ -669,7 +688,7 @@ final class PresentationTests {
         try await until("no group") { model.send.state?.hint?.hasPrefix("This device is not in a group.") == true }
         #expect(model.send.state?.canUseCode == true)
         model.send.begin(SharedContent())
-        #expect(model.send.state == nil && model.activity.message?.text == "There is nothing to send.")
+        #expect(model.send.state?.title == "a" && model.activity.message?.text == "There is nothing to send.")
     }
 
     // Codes and transfers

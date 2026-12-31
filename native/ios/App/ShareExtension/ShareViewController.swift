@@ -18,11 +18,14 @@ final class ShareViewController: UIViewController {
         page.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(page.view)
         page.didMove(toParent: self)
-        Task { state.phase = await save() ? .ready : .failed }
+        Task {
+            let providers = (extensionContext?.inputItems ?? []).compactMap { $0 as? NSExtensionItem }.flatMap { $0.attachments ?? [] }
+            // Nothing of it is read.
+            state.phase = if SharedItems.isPrivate(providers) { .refused } else { await save(providers) ? .ready : .failed }
+        }
     }
 
-    private func save() async -> Bool {
-        let providers = (extensionContext?.inputItems ?? []).compactMap { $0 as? NSExtensionItem }.flatMap { $0.attachments ?? [] }
+    private func save(_ providers: [NSItemProvider]) async -> Bool {
         guard let draft = try? SharedItems.inbox().draft() else { return false }
         // All or nothing, so that no file is missing without a word.
         guard await SharedItems.add(providers, to: draft), !draft.isEmpty, (try? draft.finish()) != nil else {
@@ -41,7 +44,7 @@ final class ShareViewController: UIViewController {
 @MainActor
 @Observable
 final class ShareState {
-    enum Phase { case saving, ready, failed }
+    enum Phase { case saving, ready, refused, failed }
     var phase = Phase.saving
 }
 
@@ -68,6 +71,12 @@ private struct ShareView: View {
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 56)).foregroundStyle(.green).accessibilityHidden(true)
                 Text("Ready to Send").font(.title2.bold()).accessibilityIdentifier("shareReady")
                 Text("Open SendCopy to choose a device.").foregroundStyle(.secondary)
+            }
+        case .refused:
+            VStack(spacing: 12) {
+                Image(systemName: "lock").font(.system(size: 48)).foregroundStyle(.secondary).accessibilityHidden(true)
+                Text("This Is Private").font(.title2.bold())
+                Text("The other app has marked its content as private, so SendCopy does not take it.").foregroundStyle(.secondary)
             }
         case .failed:
             VStack(spacing: 12) {

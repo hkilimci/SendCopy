@@ -45,8 +45,10 @@ public final class TransferManager {
     @ObservationIgnored private var closingWriter: StateWriter<[ClosingTransfer]>!
     /// The user gave them up, and their relay has not heard of it yet. The other device still waits for them.
     @ObservationIgnored private var closing: [ClosingTransfer]
-    /// The user gave them up before the core has started them.
+    /// The user gave them up, and they have not ended yet.
     @ObservationIgnored private var cancelled: Set<String> = []
+    /// The user gave them up, and their content is on its way into the history.
+    @ObservationIgnored private var rescuing: Set<String> = []
     /// Nothing may reach the relay under an ID that is not on disk.
     @ObservationIgnored private var unsaved: Set<String> = []
     /// Offers whose jobs are not in the list yet.
@@ -110,7 +112,9 @@ public final class TransferManager {
 
     /// Stops a running transfer. A waiting one is discarded.
     public func cancel(_ id: String) {
-        if !running.contains(id) { discard([id]) } else if !core.cancel(id) { cancelled.insert(id) }
+        guard running.contains(id) else { return discard([id]) }
+        cancelled.insert(id)
+        _ = core.cancel(id)
     }
 
     /// Continues stopped transfers. Without IDs it continues all of them.
@@ -133,7 +137,27 @@ public final class TransferManager {
 
     /// Ends transfers for both devices and deletes what they left behind. Running ones are not touched.
     public func discard(_ ids: Set<String>) {
-        let gone = jobs.filter { ids.contains($0.id) && !running.contains($0.id) }
+        let chosen = jobs.filter { ids.contains($0.id) && !running.contains($0.id) && !rescuing.contains($0.id) }
+        // The user gives up the transfer, and not the content that is already here.
+        for job in chosen where !job.isSaved && isDownloaded(job) { rescue(job) }
+        remove(chosen.filter { !rescuing.contains($0.id) })
+    }
+
+    /// The job stays in the list until its content is in the saved history. Otherwise the content would be lost if iOS ends the app now.
+    private func rescue(_ job: TransferJob) {
+        rescuing.insert(job.id)
+        consent.ended(job.id, now: clock.now)
+        close([job])
+        background.launch(Self.saveProblem) { [self] in
+            defer { rescuing.remove(job.id) }
+            // Damaged content cannot be kept.
+            if let entry = try? await unpack(job) { try await history.keep(entry) }
+            change([job.id]) { $0.isSaved = true }
+            remove(jobs.filter { $0.id == job.id })
+        }
+    }
+
+    private func remove(_ gone: [TransferJob]) {
         guard !gone.isEmpty else { return }
         setJobs(jobs.filter { job in !gone.contains { $0.id == job.id } })
         for job in gone {
@@ -144,11 +168,7 @@ public final class TransferManager {
         close(gone.filter { !$0.isSaved })
         background.launch(Self.saveProblem) { [self] in
             try await writer.save()
-            for job in gone {
-                // The user gives up the transfer, and not the content that is already here.
-                if !job.isSaved, isDownloaded(job), let entry = try? await unpack(job) { try? await history.keep(entry) }
-                removeWorkFolder(job.path)
-            }
+            for job in gone { removeWorkFolder(job.path) }
             try await recentWriter.save()
         }
     }
@@ -177,13 +197,16 @@ public final class TransferManager {
         let old = Set(jobs.filter { !running.contains($0.id) && $0.restored(now: clock.now) != $0 }.map(\.id))
         guard !old.isEmpty else { return }
         change(old) { $0 = $0.restored(now: clock.now) }
+        // They wait for the user now, so "Accept all" must not wait for them.
+        for id in old { consent.ended(id, now: clock.now) }
         background.launch(Self.saveProblem) { [self] in try await writer.save() }
     }
 
     func tick() {
         let current = running.isEmpty ? [:] : core.progress()
         if current != progress { progress = current }
-        for id in cancelled where core.cancel(id) { cancelled.remove(id) }
+        // The core may have started it only after the user has given it up.
+        for id in cancelled { _ = core.cancel(id) }
         pump()
     }
 
@@ -266,7 +289,7 @@ public final class TransferManager {
 
     private func pump() {
         guard let server, clock.now >= resumeAt else { return }
-        for job in jobs.filter({ !unsaved.contains($0.id) }).startable(running: running, server: server) {
+        for job in jobs.filter({ !unsaved.contains($0.id) && !rescuing.contains($0.id) }).startable(running: running, server: server) {
             running.insert(job.id)
             background.launch(Self.saveProblem) { [self] in
                 defer { pump() }
@@ -284,7 +307,7 @@ public final class TransferManager {
 
     private func settle(_ job: TransferJob, _ outcome: TransferOutcome) async throws {
         if cancelled.remove(job.id) != nil, latest(job).id == job.id {
-            // The connection ended before the core heard of it. The user has decided nevertheless.
+            // The connection ended before the relay heard of it. The user has decided nevertheless.
             if case .drop = outcome {} else {
                 running.remove(job.id)
                 return discard([job.id])
@@ -395,7 +418,7 @@ public final class TransferManager {
     private func tellRelay(_ transfer: ClosingTransfer) {
         background.launch(Self.saveProblem) { [self] in
             do { try await core.call(.request("discard_transfer", ["transferId": .string(transfer.id)]), on: .own) }
-            catch let failure as CoreFailure where failure.error.isTemporary || ["delivery_unknown", "io"].contains(failure.error.code) { return }
+            catch let failure as CoreFailure where failure.error.isTemporary || ["delivery_unknown", "io"].contains(failure.error.code) || failure.error.reason == "storage" { return }
             // Every other answer means that the relay has nothing left to end.
             catch {}
             setClosing(closing.filter { $0 != transfer })
