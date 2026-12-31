@@ -685,7 +685,13 @@ impl Client {
         if !meta.is_file() || size == 0 || size > MAX_FILE_SIZE { return Err(Error::Invalid("unsupported source size or type".into())); }
         let sha = tokio::select! {
             biased;
-            _ = control.cancelled() => return Err(cancelled()),
+            _ = control.cancelled() => {
+                // An earlier run may have offered it already.
+                if self.ticket(id).await?.is_none() { return Err(cancelled()); }
+                let result = self.stop(id, options).await;
+                self.drop_ticket(id).await?;
+                return Err(result.err().unwrap_or_else(cancelled));
+            }
             result = source_hash(file.path, &mut source, size) => result?,
         };
         // From here on only this file counts, also if another one gets its name.
@@ -700,7 +706,15 @@ impl Client {
             }
             return Ok(SentFile { transfer_id: id.into(), file_size: size, sha256: hex(&sha), transport: TransferTransport::Relay });
         }
-        let ticket = self.ticket_to_send(&file, size, sha).await?;
+        let ticket = match self.ticket_to_send(&file, size, sha).await {
+            // Another file now. This ID is of no more use, and the other device must not wait for it.
+            Err(error @ Error::Integrity(_)) => {
+                let _ = self.stop(id, options).await;
+                self.drop_ticket(id).await?;
+                return Err(error);
+            }
+            ticket => ticket?,
+        };
         self.usable(&ticket).await?;
         let result = tokio::select! {
             biased;

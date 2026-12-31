@@ -412,7 +412,7 @@ final class AppModel:ObservableObject {
     func join(){let words=pairingWords.code;guard connected,group==nil,pairingWords.isComplete else{return}
         enter(words){self.pairingWords=PairingWords()}
     }
-    func claimCode(){let code=Meeting.digits(codeInput);if code.count==Meeting.numberLength{enter(code){self.codeInput=""}}}
+    func claimCode(){let code=Meeting.digits(codeInput);if code.count==Meeting.numberLength,!startsOneTime{enter(code){self.codeInput=""}}}
     private func enter(_ code:String,then done:@escaping()->Void){
         guard connected else{return}
         run{try await self.core.call(["op":"enter_code","code":code]);done();self.refreshMeeting()}
@@ -523,7 +523,7 @@ final class AppModel:ObservableObject {
         }
     }
     /// Events are only hints, so everything the relay knows is read again after a gap.
-    private func refresh(){resumeAt = .distantPast;announceName();refreshDevices();refreshMeeting();refreshJoinRequests();for entry in closing where entry.server==activeServer{close(entry.id)};refreshOffers();pump()}
+    private func refresh(){resumeAt = .distantPast;announceName();refreshDevices();refreshMeeting();refreshJoinRequests();for entry in closing where entry.server==activeServer{close(entry.id,partial:entry.partial)};refreshOffers();pump()}
     private func refreshOffers(){
         refreshAgain=true;guard !refreshing else{return};refreshing=true
         Task{@MainActor in defer{refreshing=false}
@@ -580,8 +580,7 @@ final class AppModel:ObservableObject {
     private func received(_ code:ReceivedCode){
         // The user may have copied something since the last look at the clipboard. It belongs in the history before it is replaced.
         capture()
-        ClipboardAccess.writePrivate(code.code,to:board,onlyHere:true)
-        count=board.changeCount;codeOnBoard=(count,Date().addingTimeInterval(ReceivedCode.lifetime))
+        count=ClipboardAccess.writePrivate(code.code,to:board,onlyHere:true);codeOnBoard=(count,Date().addingTimeInterval(ReceivedCode.lifetime))
         tell(code.notice);showCode?(code)
     }
     private func endCode(at now:Date){
@@ -655,6 +654,8 @@ final class AppModel:ObservableObject {
         // On its own thread, because a network drive can answer slowly.
         if !job.saved,!job.bundle{try await Task.detached{try FileRules.requireFolder(of:job.path)}.value}
         try checkCancelled(job)
+        // The folder can take so long that the user has changed the relay meanwhile. Another one does not know this transfer.
+        guard connected,job.server==activeServer else{throw CoreFailure(code:"disconnected",message:"Disconnected.")}
         var receipt:[String:Any]?,failure:Error?
         // The content that is here already comes into the history in any case.
         do{receipt=try await core.call(["op":"receive_file","transferId":job.id,"destination":job.path],on:.own) as? [String:Any]}catch{guard !job.saved,job.isDownloaded else{throw error};failure=error}
@@ -704,13 +705,13 @@ final class AppModel:ObservableObject {
         do{try saveTransfers()}catch{tell(error.localizedDescription)}
     }
     /// Transfers that their relay has not closed yet, so the other device still waits.
-    private struct Closing:Codable,Equatable{let id:String;let server:String}
+    private struct Closing:Codable,Equatable{let id:String;let server:String;var partial:String?=nil}
     private var closing:[Closing]{
         get{UserDefaults.standard.data(forKey:"sendcopy.closing").flatMap{try? JSONDecoder().decode([Closing].self,from:$0)} ?? []}
         set{UserDefaults.standard.set(try? JSONEncoder().encode(Array(newValue.suffix(200))),forKey:"sendcopy.closing")}
     }
     private func close(_ jobs:[TransferJob]){
-        closing=closing.filter{old in !jobs.contains{$0.id==old.id}}+jobs.map{Closing(id:$0.id,server:$0.server)}
+        closing=closing.filter{old in !jobs.contains{$0.id==old.id}}+jobs.map{Closing(id:$0.id,server:$0.server,partial:$0.direction == .receive && !$0.bundle ? $0.path:nil)}
         for job in jobs where job.server==activeServer || job.direction == .receive{close(job.id,partial:job.direction == .receive && !job.bundle ? job.path:nil)}
     }
     private func close(_ id:String,partial:String?=nil){
@@ -786,7 +787,9 @@ final class AppModel:ObservableObject {
     func chooseFiles(_ peer:Peer){send(pickFiles(),to:peer)}
 
     // MARK: One-time codes
-    var canShare:Bool{connected && !busy && !hasShare && meeting==nil && !showsGroupCode && vault != nil}
+    var canShare:Bool{connected && !busy && !hasShare && meeting==nil && !showsGroupCode && !startsOneTime && vault != nil}
+    /// The core connects this Mac with one device at a time without a group. Until its content is on the way, another code would end that.
+    var startsOneTime:Bool{transfers.contains{$0.isOneTime && $0.problem==nil && (progress[$0.id]?.share ?? 0)==0}}
     /// The core shows one code at a time, so a one-time code also counts while it is being made.
     var hasShare:Bool{oneTime != nil || preparing != nil}
     @Published private var preparing:(isForAgent:Bool,isUnwanted:Bool)?
@@ -809,7 +812,7 @@ final class AppModel:ObservableObject {
             oneTime=share;return share
         }catch{removeStaging(job);throw error}
     }
-    func cancelShare(){if oneTime?.used != nil{cancelMeeting()};endShare()}
+    func cancelShare(){if let code=meeting?.code,code==oneTime?.code{cancelMeeting()};endShare()}
     private func endShare(){if let share=oneTime{removeStaging(share.job);oneTime=nil;hideCode()}}
     /// Another device has used the code: the content becomes a normal transfer.
     private func claimed(_ code:String?,by device:String,_ name:String){

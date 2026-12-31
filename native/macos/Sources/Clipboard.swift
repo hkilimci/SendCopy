@@ -186,10 +186,11 @@ enum ClipboardAccess {
     struct Snapshot:@unchecked Sendable{var parts:[ClipPart]=[];var files:[URL]=[];var tiff:Data?;var hasTooManyFiles=false;var isRemote=false}
     /// Text for another device of the user, such as a pairing code. No clipboard history should keep it, also not the one of SendCopy.
     /// `onlyHere` also keeps it away from Universal Clipboard.
-    static func writePrivate(_ text:String,to board:NSPasteboard = .general,onlyHere:Bool=false){
+    /// Returns the change of the clipboard that has it.
+    @discardableResult static func writePrivate(_ text:String,to board:NSPasteboard = .general,onlyHere:Bool=false)->Int{
         let item=NSPasteboardItem();item.setString(text,forType:.string);item.setString("",forType:NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        if onlyHere{board.prepareForNewContents(with:.currentHostOnly)}else{board.clearContents()}
-        board.writeObjects([item])
+        let change=onlyHere ? board.prepareForNewContents(with:.currentHostOnly):board.clearContents()
+        board.writeObjects([item]);return change
     }
     static func capture(_ board:NSPasteboard)->ClipEntry?{read(board).flatMap(entry)}
     static func read(_ board:NSPasteboard)->Snapshot?{

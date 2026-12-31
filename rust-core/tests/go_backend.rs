@@ -1174,6 +1174,28 @@ async fn a_source_that_changes_is_noticed() {
 }
 
 /// Whatever the relay says by itself is only a hint. It cannot look like something from another device.
+/// The app ended while the other device was asked, and the file changed or the user gave up before the core has read it again.
+#[tokio::test]
+async fn an_offer_that_cannot_go_on_is_withdrawn() {
+    let Some(relay) = Backend::start().await else { return };
+    let (a, b) = group(&relay).await;
+    let root = tempfile::tempdir().unwrap();
+    let (source, target) = (root.path().join("source"), b.id());
+    for is_cancelled in [false, true] {
+        tokio::fs::write(&source, data(40, 0)).await.unwrap();
+        let (id, control) = (new_id(), TransferControl::default());
+        let first = a.send_file(file(&id, &target, &source), over(RELAY_ONLY), &control, |_, _| {});
+        tokio::select! {
+            result = first => panic!("{result:?}"),
+            offer = b.next_offer(Duration::from_secs(10), over(RELAY_ONLY)) => assert_eq!(offer.unwrap().transfer_id, id),
+        }
+        if is_cancelled { control.cancel(); } else { tokio::fs::write(&source, vec![9; 40 * CHUNK_SIZE]).await.unwrap(); }
+        let error = a.send_file(file(&id, &target, &source), over(RELAY_ONLY), &control, |_, _| {}).await.unwrap_err();
+        assert!(if is_cancelled { error.reason() == Some("cancelled") } else { matches!(error, Error::Integrity(_)) }, "{error:?}");
+        assert!(b.pending_offers(over(RELAY_ONLY)).await.unwrap().is_empty(), "the other device still waits");
+    }
+}
+
 #[tokio::test]
 async fn a_relay_cannot_speak_for_a_device() {
     let Some(relay) = Backend::start().await else { return };

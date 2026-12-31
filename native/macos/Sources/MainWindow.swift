@@ -282,7 +282,8 @@ struct UsageSection:View {
 
 struct TransfersView:View {
     @ObservedObject var model:AppModel
-    @State private var confirmDiscard=false
+    /// Those that were stopped when the user was asked.
+    @State private var discarding:[TransferJob]=[]
     private func detail(_ job:TransferJob)->String{
         let peer=(job.direction == .send ? "To ":"From ")+job.peer
         if let problem=job.problem{return "\(peer) · \(problem)"}
@@ -316,7 +317,7 @@ struct TransfersView:View {
                 }
                 HStack{
                     TextField("Receive",text:$model.codeInput,prompt:Text("six-digit code")).onSubmit{model.claimCode()}
-                    Button("Receive"){model.claimCode()}.disabled(!model.connected || model.busy || model.meeting != nil || Meeting.digits(model.codeInput).count<Meeting.numberLength)
+                    Button("Receive"){model.claimCode()}.disabled(!model.connected || model.busy || model.meeting != nil || model.startsOneTime || Meeting.digits(model.codeInput).count<Meeting.numberLength)
                 }
                 ContactRows(model:model)
             }header:{Text("One-time code")}footer:{Text("For a device outside your group, on the same relay.").font(.caption).foregroundStyle(.secondary)}
@@ -339,11 +340,11 @@ struct TransfersView:View {
                     let stopped=model.transfers.filter{$0.problem != nil}
                     if stopped.count>1{
                         Button("Retry all"){model.retry()}.disabled(!model.connected)
-                        Button("Discard all"){confirmDiscard=true}
-                            .alert("Discard \(stopped.count) stopped transfers?",isPresented:$confirmDiscard){
-                                Button("Discard",role:.destructive){model.discard(stopped)}
+                        Button("Discard all"){discarding=stopped}
+                            .alert("Discard \(discarding.count) stopped transfers?",isPresented:Binding(get:{!discarding.isEmpty},set:{if !$0{discarding=[]}}),presenting:discarding){jobs in
+                                Button("Discard",role:.destructive){model.discard(jobs)}
                                 Button("Cancel",role:.cancel){}
-                            }message:{Text("They also end on the other devices. Parts that already arrived are deleted.")}
+                            }message:{_ in Text("They also end on the other devices. Parts that already arrived are deleted.")}
                     }
                 }.controlSize(.small)
             }
