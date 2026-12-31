@@ -1,14 +1,13 @@
 package com.sendcopy.presentation
 
 import com.sendcopy.domain.IncomingOffer
-import com.sendcopy.domain.OneTimeShare
 import com.sendcopy.domain.PastTransfer
 import com.sendcopy.domain.ReceivedFile
 import com.sendcopy.domain.RelayAddress
+import com.sendcopy.domain.SixDigits
 import com.sendcopy.domain.TransferDirection
 import com.sendcopy.domain.TransferJob
 import com.sendcopy.domain.TransferResult
-import com.sendcopy.domain.TransferRoute
 import com.sendcopy.session.ConnectionState
 import com.sendcopy.session.RelaySession
 import java.time.Clock
@@ -25,18 +24,17 @@ data class OfferRow(
     val title: String,
     val detail: String,
     val sender: String,
-    val isBundle: Boolean,
-    /** Clipboard content and one-time codes always need their own answer. */
-    val canReceiveAll: Boolean,
+    /** It always needs its own answer. A file can come with others that need none. */
+    val isClipboard: Boolean,
 ) {
     internal constructor(offer: IncomingOffer) : this(
-        offer.transferId, if (offer.isBundle) "Incoming clipboard" else ReceivedFile.safeName(offer.fileName),
-        "${offer.senderName} · ${Texts.size(offer.fileSize)}", offer.senderName, offer.isBundle, !offer.isBundle && offer.route != TransferRoute.OneTime,
+        offer.transferId, if (offer.isClipboard) "Incoming clipboard" else ReceivedFile.safeName(offer.fileName),
+        "${offer.senderName} · ${Texts.size(offer.fileSize)}", offer.senderName, offer.isClipboard,
     )
 }
 
 /** Text that waits for the user's answer. */
-data class TextOfferUi(val title: String, val text: String)
+data class TextOfferUi(val id: String, val title: String, val text: String)
 
 enum class TransferPhase {
     Waiting, Running,
@@ -83,24 +81,25 @@ data class PastRow(
 
 data class TransfersUi(
     val offers: List<OfferRow> = emptyList(),
-    val textOffer: TextOfferUi? = null,
+    val textOffers: List<TextOfferUi> = emptyList(),
     val rows: List<TransferRow> = emptyList(),
     /** Files are copied before they can be sent. They are not in [rows] yet. */
     val isPreparing: Boolean = false,
     /** The newest one is the first. */
     val recent: List<PastRow> = emptyList(),
 ) {
-    val incomingCount get() = offers.size + if (textOffer == null) 0 else 1
-    val stoppedCount get() = rows.count { it.phase == TransferPhase.Stopped }
+    val incomingCount get() = offers.size + textOffers.size
+    val stoppedIds get() = rows.filter { it.phase == TransferPhase.Stopped }.map { it.id }.toSet()
 }
 
 /** Our own one-time code. */
-data class ShareUi(val code: String, val title: String, val countdown: String)
+data class ShareUi(val code: String, val qr: String, val title: String, val countdown: String)
 
 /** Offers, running and stopped transfers, and one-time codes. */
 class TransfersModel internal constructor(
     private val session: RelaySession,
     private val activity: Activity,
+    private val meetings: MeetingsModel,
     private val clock: Clock,
     scope: CoroutineScope,
     second: StateFlow<Instant>,
@@ -109,10 +108,10 @@ class TransfersModel internal constructor(
     private val code = MutableStateFlow("")
 
     val state: StateFlow<TransfersUi> =
-        scope.derive(transfers.offers, session.textOffer, transfers.jobs, transfers.running, transfers.saving, transfers.progress, transfers.isPreparing, transfers.recent, session.settings) {
+        scope.derive(transfers.offers, session.textOffers, transfers.jobs, transfers.running, transfers.saving, transfers.progress, transfers.isPreparing, transfers.recent, session.settings) {
             TransfersUi(
                 transfers.offers.value.map(::OfferRow),
-                session.textOffer.value?.let { TextOfferUi("Text from ${it.senderName}", it.text) },
+                session.textOffers.value.map { TextOfferUi(it.id, "Text from ${it.senderName}", it.text) },
                 transfers.jobs.value.map(::row),
                 transfers.isPreparing.value,
                 transfers.recent.value.map { PastRow(it) },
@@ -121,22 +120,24 @@ class TransfersModel internal constructor(
 
     val share: StateFlow<ShareUi?> = scope.derive(session.codes.share, second) {
         session.codes.share.value?.let {
-            val left = Duration.between(clock.instant(), it.expires).toMillis().coerceAtLeast(0)
-            ShareUi("${it.code.take(3)} ${it.code.drop(3)}", it.title, "Expires in ${(left + 999) / 1000} s")
+            val left = Duration.between(clock.instant(), it.code.expires).toMillis().coerceAtLeast(0)
+            ShareUi(SixDigits.show(it.code.code), it.code.qr, it.title, "Expires in ${(left + 999) / 1000} s")
         }
     }
 
     val codeInput: StateFlow<String> = code.asStateFlow()
-    val canClaim: StateFlow<Boolean> = scope.derive(code, session.state, activity.current) {
-        OneTimeShare.normalizeCode(code.value).length == OneTimeShare.CODE_LENGTH && session.state.value == ConnectionState.Online && activity.current.value == null
+    val canClaim: StateFlow<Boolean> = scope.derive(code, session.state, activity.current, transfers.jobs, transfers.progress) {
+        SixDigits.isComplete(code.value) && session.state.value == ConnectionState.Online && activity.current.value == null && !transfers.isStartingByCode
     }
 
     /** [all] also accepts the next files of this sender until none arrive for two minutes. */
     fun accept(id: String, all: Boolean = false) = answer(id) { activity.attempt { transfers.accept(it, all) } }
     fun decline(id: String) = answer(id) { activity.attempt("Transfer declined.") { transfers.reject(it) } }
 
-    fun answerText(accept: Boolean) =
-        activity.attempt(if (accept) "Text accepted." else "Text declined.") { session.answerText(accept) }
+    fun answerText(id: String, accept: Boolean) {
+        val offer = session.textOffers.value.find { it.id == id } ?: return activity.note("This text does not wait any more.")
+        activity.attempt(if (accept) "Text accepted." else "Text declined.") { session.answerText(offer, accept) }
+    }
 
     fun cancel(id: String) = transfers.cancel(id)
 
@@ -148,10 +149,11 @@ class TransfersModel internal constructor(
 
     fun discard(id: String) = transfers.discard(setOf(id))
 
-    fun discardStopped() {
-        val ids = transfers.jobs.value.filter { it.problem != null }.map { it.id }.toSet()
-        transfers.discard(ids)
-        activity.note("${Texts.count(ids.size, "transfer")} discarded.")
+    /** [ids] are the transfers that the user was asked about. Another one can have stopped since, and one of them can run again. */
+    fun discardStopped(ids: Set<String>) {
+        val stopped = transfers.jobs.value.filter { it.problem != null && it.id in ids }.map { it.id }.toSet()
+        transfers.discard(stopped)
+        activity.note("${Texts.count(stopped.size, "transfer")} discarded.")
     }
 
     fun clearRecent() = transfers.clearRecent()
@@ -162,13 +164,8 @@ class TransfersModel internal constructor(
         code.value = text
     }
 
-    fun claim() {
-        val input = code.value
-        activity.run("Checking the code…") {
-            session.codes.claim(input)
-            code.value = ""
-        }
-    }
+    /** Enters a code from another device. The content arrives without a further question. */
+    fun claim() = meetings.enter(SixDigits.read(code.value)) { code.value = "" }
 
     private fun answer(id: String, action: (IncomingOffer) -> Unit) {
         val offer = transfers.offers.value.find { it.transferId == id }
@@ -193,11 +190,11 @@ class TransfersModel internal constructor(
             phase == TransferPhase.Saving -> "Saving"
             progress?.waitingFor != null -> progress.waitingFor
             percent != null -> "$percent%"
-            isSending -> if (job.route == TransferRoute.Paired) "Waiting for the device" else "Waiting for approval"
+            isSending -> if (session.isMember(job.peerId) || job.isOneTime) "Waiting for the device" else "Waiting for approval"
             else -> "Starting"
         }
         return TransferRow(
-            job.id, if (job.isBundle) job.title else ReceivedFile.safeName(job.name), "${if (isSending) "To" else "From"} ${job.peerName} · $state", isSending, phase, percent,
+            job.id, if (job.isClipboard) job.title else ReceivedFile.safeName(job.name), "${if (isSending) "To" else "From"} ${job.peerName} · $state", isSending, phase, percent,
             if (job.isSaved) "The content is already saved on this phone. Only the confirmation to the sender is missing."
             else "It also ends on the other device. Parts that already arrived are deleted.",
         )

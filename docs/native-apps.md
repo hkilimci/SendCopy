@@ -224,8 +224,9 @@ The client is in `native/android/` (Kotlin, Jetpack Compose). It has the same la
 
 `Domain`, `Session` and `Presentation` are plain Kotlin without Android APIs, so their tests need no SDK and no device. Gradle includes `Platform` and `App` only when `ANDROID_HOME` or `local.properties` names an Android SDK.
 
+- `-Psendcopy.debugSuffix=.dev` gives the debug app an ID of its own, so it can stand next to the real one.
 - `gradle -p native/android :presentation:test` (JDK 17+, Gradle 9.9) runs the tests of one layer, without the live ones.
-- `bash native/android/test.sh` also builds the Rust core, the JNI bridge and the Go relay, and runs all tests of these three layers. It needs Linux.
+- `bash native/android/test.sh` also builds the Rust core, the JNI bridge and the Go relay, and runs all tests of these three layers, on Linux or macOS.
 - `native/android/build-core.sh` builds the Rust core for phones and emulators. Run it before you build an app, because Gradle does not do it.
 - `native/android/platform-test.sh` tests `Platform` and `App` on a connected x86_64 emulator, with a live relay on the computer. CI runs it with Android 10 and 16.
 - `native/android/build.sh` builds the core and the release APK `native/android/build/SendCopy.apk`. It also runs in an emulator. With `-Psendcopy.phoneOnly` it is smaller and only for phones.
@@ -249,7 +250,7 @@ How the app uses `RelaySession`:
 How the app uses `AppModel`, which wraps the session for the screens:
 
 - Create one for the process, on the main thread. Screens collect its `StateFlow`s and call its actions. Actions return at once, and problems appear in `activity.message`.
-- Bind text fields to their own flows (`serverInput`, `pairingInput`, `codeInput`, `search`, `nameInput`, `tagInput`), so that the cursor does not jump.
+- Bind text fields to their own flows (`serverInput`, `pairingInput`, `codeInput`, `numberInput`, `search`, `nameInput`, `tagInput`), so that the cursor does not jump.
 - Call `setVisible` and `tick` of the model. It passes them on to the session.
 - Give content from the share menu and the file picker to `send.begin`. It waits there until the user chooses a device or a one-time code.
 - Call `history.noticeClipboard` when the window gets the focus. With the setting "Send copied text to my group" it sends new text of the clipboard.
@@ -260,6 +261,8 @@ How the app uses `Platform`:
 - Call `Host.get` in `onCreate` of the application. It opens the session, follows the visible activities, ticks, and starts and stops the service. `startup` tells the screens when the `AppModel` is ready, or why it is not.
 - Give the intents of the share menu to `ShareMenu.read`, and the result to `send.begin`. Keep the activity open until the user has chosen a device, because Android then ends the permission to read the files.
 - Ask for `PhoneNotifications.missingPermission` before the first transfer. Without it everything works, but a hidden app cannot ask the user anything.
+- `CodeListener` gets the notifications of the messages app for [verification codes](#verification-codes), and nothing of other apps. `PhoneCodeAccess` tells the screens whether Android allows that and whether the phone is paired with a computer. Without the pairing Android 15 and later hide the codes. Android decides that when it connects the listener, so the app connects it again after the pairing.
+- `AutoSend` in `Session` connects for a code, sends it and disconnects at once: in deep sleep Android stops an idle connection without a word. It tries for one minute.
 - `allowBackup` is false. The data is in `noBackupFilesDir`, and its key cannot leave the phone.
 - Keep the target at API 36 for now. From target 37 on, Android asks the user before an app reaches the local network, and direct transfers need that.
 

@@ -5,9 +5,6 @@ import java.time.Instant
 
 /** Permission that the user already gave, so that an offer needs no second question. */
 class ReceiveConsent {
-    private class EnteredCode(val senderId: String, val until: Instant)
-
-    private var code: EnteredCode? = null
     private var sender: String? = null
     private var until = Instant.MIN
     /**
@@ -16,14 +13,6 @@ class ReceiveConsent {
      */
     private val open = mutableSetOf<String>()
 
-    /** The user entered a one-time code. It covers one transfer of that sender. */
-    fun codeEntered(senderId: String, now: Instant) {
-        code = EnteredCode(senderId, now + CODE_WINDOW)
-    }
-
-    /** Whether the file of an entered code is still expected. */
-    fun awaitsCodeTransfer(now: Instant) = code?.let { now < it.until } ?: false
-
     /** The user chose "Receive all" on this offer. It covers further files of the sender until a pause of two minutes. */
     fun receiveAll(offer: IncomingOffer) {
         open.clear()
@@ -31,16 +20,11 @@ class ReceiveConsent {
         sender = offer.senderId
     }
 
-    /** Whether the user already agreed to this offer. A yes uses up a one-time code. */
+    /** Whether the user already agreed to this offer. */
     fun covers(offer: IncomingOffer, now: Instant): Boolean {
-        if (offer.route == TransferRoute.OneTime) {
-            if (code?.senderId != offer.senderId || !awaitsCodeTransfer(now)) return false
-            code = null
-            return true
-        }
         if (!offer.needsApproval) return true
         // Clipboard content that needs an answer always needs its own.
-        if (offer.isBundle || offer.senderId != sender || (open.isEmpty() && now >= until)) return false
+        if (offer.isClipboard || offer.senderId != sender || (open.isEmpty() && now >= until)) return false
         open += offer.transferId
         return true
     }
@@ -50,14 +34,12 @@ class ReceiveConsent {
         if (open.remove(transferId)) until = now + PAUSE
     }
 
-    /** Ends every permission, for example when the user disconnects. */
+    /** Ends the permission, for example when the user disconnects. */
     fun withdraw() {
-        code = null
         sender = null
     }
 
     private companion object {
-        val CODE_WINDOW: Duration = Duration.ofMinutes(10)
         val PAUSE: Duration = Duration.ofMinutes(2)
     }
 }

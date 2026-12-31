@@ -16,7 +16,9 @@ class ScannerTest {
 
     @Test
     fun `reads a code that is turned and small`() {
-        assertEquals("cloud-lamp-river-stone", qrText(picture("cloud-lamp-river-stone", side = 150, isTurned = true), stride, width, height))
+        // As long as a code of a group, with its words and its keys.
+        val code = "SENDCOPY1:" + "Ab9_".repeat(46)
+        assertEquals(code, qrText(picture(code, side = 260, isTurned = true), stride, width, height))
     }
 
     @Test

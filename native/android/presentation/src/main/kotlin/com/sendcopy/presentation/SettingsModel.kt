@@ -66,6 +66,6 @@ class SettingsModel internal constructor(private val session: RelaySession, priv
             "Without it, open SendCopy to receive."
         /** Android gives the clipboard only to the app that the user sees. */
         const val SHARE_HELP = "Text that you copy on this phone goes to your group when you open SendCopy. Images and files are not sent."
-        const val PRIVACY = "Encrypted on this phone. SendCopy reads the clipboard only when you tap Paste, or when copied text goes to your group by itself."
+        const val PRIVACY = "Encrypted on this phone, and end to end on its way to your other devices. SendCopy reads the clipboard only when you tap Paste, or when copied text goes to your group by itself."
     }
 }

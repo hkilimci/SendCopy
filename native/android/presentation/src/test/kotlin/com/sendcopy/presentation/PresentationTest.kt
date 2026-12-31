@@ -5,12 +5,15 @@ import com.sendcopy.domain.ClipEntry
 import com.sendcopy.domain.ClipKind
 import com.sendcopy.domain.ClipPart
 import com.sendcopy.domain.DeviceRule
+import com.sendcopy.domain.MeetingPurpose
+import com.sendcopy.domain.MeetingStage
 import com.sendcopy.domain.SharedContent
 import com.sendcopy.domain.SharedFile
 import com.sendcopy.domain.TransferJob
 import com.sendcopy.session.AppRelease
 import com.sendcopy.session.Appearance
 import com.sendcopy.session.FakeCore
+import com.sendcopy.session.FakeCore.Companion.device
 import com.sendcopy.session.MemorySecrets
 import com.sendcopy.session.RelaySession
 import com.sendcopy.session.RunProgress
@@ -36,6 +39,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonElement
@@ -64,6 +68,7 @@ class PresentationTest {
     private val clock = TestClock()
     private val core = FakeCore()
     private val clipboard = FakeClipboard()
+    private val access = MutableStateFlow(CodeAccess())
     private val models = mutableListOf<AppModel>()
     private val standardLocale = Locale.getDefault()
 
@@ -86,7 +91,7 @@ class PresentationTest {
 
     private suspend fun CoroutineScope.open(updater: Updater? = null): AppModel {
         val session = RelaySession.open(SessionOptions(folder["data"], "Phone"), MemorySecrets(), files, this, core, clock) { ByteArray(32) }
-        return AppModel(session, clipboard, this, clock, updater).also {
+        return AppModel(session, clipboard, this, clock, updater, access).also {
             models += it
             it.setVisible(true)
         }
@@ -99,26 +104,31 @@ class PresentationTest {
         until("connection") { it.devices.connection.value.isOnline && it.activity.current.value == null }
     }
 
+    private val mac = device("mac", "Mac", "macos")
+    private val pc = device("pc", "PC", "windows", false)
+
     /** A phone in a group with a Mac that is online and a PC that is offline. */
     private suspend fun CoroutineScope.pair(): AppModel {
+        core.setDevices(listOf(mac, pc))
         val model = connect()
-        model.devices.typeWord(0, "one two three four")
-        model.devices.joinGroup()
-        core.emit("devices-updated", """{"devices":[${device("mac", "Mac", "macos", true)},${device("pc", "PC", "windows", false)}]}""")
-        until("devices") { (model.devices.group.value as? GroupUi.Member)?.peers?.size == 2 && model.activity.current.value == null }
+        until("devices") { (model.devices.group.value as? GroupUi.Member)?.peers?.size == 2 }
         return model
     }
 
-    private fun device(id: String, name: String, platform: String, isOnline: Boolean) =
-        """{"deviceId":"$id","deviceName":"$name","platform":"$platform","isConnected":$isOnline}"""
+    /** What the core tells about a meeting, with the event and with the command. */
+    private fun meet(stage: String, more: String = "", purpose: String = "join", role: String = "guest") {
+        val meeting = """{"stage":"$stage","purpose":"$purpose","role":"$role"$more}"""
+        core.answer("meeting", if (stage == "done") "null" else meeting)
+        core.emit("meeting", meeting)
+    }
 
     private fun uuid(id: Int) = "00000000-0000-0000-0000-00000000000$id"
-    private fun offer(id: Int, name: String = "a.txt", route: String = "paired") =
-        """{"transferId":"${uuid(id)}","fileName":"$name","fileSize":1536,"senderDeviceId":"mac","senderDeviceName":"Mac","route":"$route"}"""
+    private fun offer(id: Int, name: String = "a.txt", content: String = "file") =
+        """{"transferId":"${uuid(id)}","fileName":"$name","fileSize":1536,"senderDeviceId":"mac","senderDeviceName":"Mac","content":"$content","needsApproval":true}"""
 
     private fun listOffers(vararg offers: String) {
         core.answer("pending_offers", offers.joinToString(",", "[", "]"))
-        core.emit("transfer-v2-offers")
+        core.emit("offers-changed")
     }
 
     private fun shared(name: String, text: String = "abc") = SharedFile("test:${folder[name].apply { writeText(text) }.path}", name, null, null)
@@ -252,8 +262,7 @@ class PresentationTest {
         val connected = pair()
         connected.devices.disconnect()
         until("disconnected") { connected.devices.connection.value.text == "Not connected" && connected.activity.current.value == null }
-        // Without its group the phone must not look connected.
-        core.fail("reattach", "timeout")
+        core.problem = FakeCore.failure("timeout")
         connected.devices.connect()
         until("next attempts") { connected.message == "why" && connected.activity.current.value == null }
         assertEquals(ConnectionUi("Offline. SendCopy tries again.", isOnline = false, isWanted = true), connected.devices.connection.value)
@@ -270,91 +279,218 @@ class PresentationTest {
 
     @Test
     fun `Group and devices follow the session`() = test {
-        core.answer("generate_pairing_code", """{"pairingCode":"one two"}""")
         val model = connect()
         until("no group") { model.devices.group.value == GroupUi.None }
+        core.setDevices(emptyList())
         model.devices.createGroup()
-        until("group") { model.devices.group.value == GroupUi.Member("one two", emptyList()) }
-        until("idle") { model.activity.current.value == null }
+        until("group") { model.devices.group.value == GroupUi.Member(emptyList()) && model.activity.current.value == null }
+        core.setDevices()
         model.devices.leaveGroup()
         until("left") { model.devices.group.value == GroupUi.None }
         core.emit("core-offline")
-        until("unknown") { model.devices.group.value == GroupUi.Unknown }
+        until("unknown") { model.devices.group.value == GroupUi.Unknown() }
     }
 
     @Test
-    fun `Phone waits for a member and joins`() = test {
-        core.fail("pair", "rejected", "approval_required")
+    fun `Group that stands still says why`() = test {
+        val model = connect()
+        suspend fun problem(warning: String): String {
+            core.changeDevices(listOf(mac))
+            until("no problem") { (model.devices.group.value as? GroupUi.Member)?.problem == null }
+            core.setDevices(listOf(mac), isStopped = true, warning = warning)
+            core.emit("devices-changed")
+            until("problem $warning") { (model.devices.group.value as? GroupUi.Member)?.problem != null }
+            return (model.devices.group.value as GroupUi.Member).problem!!
+        }
+        assertEquals("Checking the group…", problem("null"))
+        assertTrue(problem("""{"deviceName":"Mac"}""").startsWith("Mac knows a different version of this group"))
+        assertTrue(problem("{}").startsWith("The devices of this group do not agree"))
+    }
+
+    @Test
+    fun `Group can be forgotten when the relay does not answer`() = test {
+        val model = pair()
+        core.fail("leave_group", "timeout")
+        model.devices.leaveGroup()
+        until("question") { model.devices.question.value?.text == "Forget the group only on this device?" && model.activity.current.value == null }
+        model.devices.answer(false)
+        until("no question") { model.devices.question.value == null }
+        assertTrue(core.callsTo("forget_group").isEmpty())
+        model.devices.leaveGroup()
+        until("question again") { model.devices.question.value != null && model.activity.current.value == null }
+        core.answer("forget_group") { core.setDevices(); json("null") }
+        model.devices.answer(true)
+        until("forgotten") { model.devices.group.value == GroupUi.None && model.devices.question.value == null }
+    }
+
+    @Test
+    fun `Group can also be forgotten while the relay is away`() = test {
+        val model = pair()
+        core.emit("core-offline")
+        until("offer") { model.devices.group.value == GroupUi.Unknown(canForget = true) }
+        model.devices.forgetGroup()
+        until("question") { model.devices.question.value?.button == "Forget" }
+        core.answer("forget_group") { core.setDevices(); json("null") }
+        model.devices.answer(true)
+        until("forgotten") { model.devices.group.value == GroupUi.Unknown() && model.message == "This phone forgot the group." }
+    }
+
+    @Test
+    fun `Damaged keys need an answer`() = test {
+        core.problem = FakeCore.failure("rejected", "state_damaged")
+        val model = open()
+        model.devices.connect()
+        until("question") { model.devices.question.value?.button == "Start again" && model.activity.current.value == null }
+        model.devices.answer(false)
+        until("no connection") { model.devices.question.value == null && !model.devices.connection.value.isWanted }
+        model.devices.connect()
+        until("question again") { model.devices.question.value != null && model.activity.current.value == null }
+        core.problem = null
+        model.devices.answer(true)
+        until("connection") { model.devices.connection.value.isOnline && model.devices.question.value == null }
+        assertTrue(core.connected.last().reset)
+    }
+
+    @Test
+    fun `Guest is led through the meeting`() = test {
         val model = connect()
         model.devices.typeWord(0, "one two three four")
+        core.answer("meeting", """{"stage":"waiting","purpose":"join","role":"guest"}""")
         model.devices.joinGroup()
-        until("waiting") { model.devices.group.value == GroupUi.Waiting("one-two-three-four") && model.activity.current.value == null }
-        assertEquals("Accept this phone on any device of the group.", model.message)
-        core.answer("pair")
-        core.answer("join_state", """{"state":"approved"}""")
-        core.emit("join-answered")
-        until("group") { model.devices.group.value is GroupUi.Member }
-    }
+        until("waiting") { model.meetings.state.value?.title == "Waiting for the other device…" && model.activity.current.value == null }
+        assertEquals("one-two-three-four", (core.callsTo("enter_code").single()["code"] as JsonPrimitive).content)
+        // The words are not needed any more, and the user has to see the meeting.
+        assertTrue(model.devices.pairingInputs.all { it.value.isEmpty() })
+        assertEquals(Section.Devices, model.section.value)
 
-    @Test
-    fun `Join request is answered in the app and in a notification`() = test {
-        val model = pair()
-        core.answer("join_requests", """[{"deviceId":"tab","deviceName":"Tablet","platform":"android"},{"deviceId":"pc2","deviceName":"PC 2","platform":"windows"}]""")
-        core.emit("join-requests-changed")
-        until("requests") { model.devices.requests.value.map { it.name to it.detail } == listOf("Tablet" to "Android", "PC 2" to "Windows") }
-        core.answer("join_requests", """[{"deviceId":"pc2","deviceName":"PC 2","platform":"windows"}]""")
-        model.devices.answer("tab", accept = true)
-        until("accepted") { model.message == "Tablet can join now." }
         model.setVisible(false)
-        until("alert") { model.notifications.alerts.value.size == 1 }
-        val alert = model.notifications.alerts.value.single()
-        assertEquals("PC 2 wants to join your group." to listOf(AlertAction.Accept, AlertAction.Decline), alert.text to alert.actions)
-        core.answer("join_requests", "[]")
-        model.notifications.perform(alert.id, AlertAction.Decline)
-        until("answered") { model.notifications.alerts.value.none { it.id == alert.id } }
-        assertEquals(listOf("true", "false"), core.callsTo("answer_join").map { it["accept"].toString() })
+        meet("show-number", ""","number":"012345"""")
+        until("alert") { model.notifications.alerts.value.singleOrNull()?.let { it.section == Section.Devices && it.title == "Your other device is ready" } == true }
+        // A notification can be on the lock screen.
+        assertFalse("012" in "${model.notifications.alerts.value} ${model.notifications.service.value}")
+        model.setVisible(true)
+        assertEquals("012 345" to true, model.meetings.state.value?.let { it.title to it.canCancel })
+        meet("confirm")
+        until("question") { model.meetings.state.value?.stage == MeetingStage.Confirm }
+        model.meetings.confirm()
+        meet("finishing")
+        until("finishing") { model.meetings.state.value?.let { it.title to it.canCancel } == "Connecting the devices…" to false }
+        core.setDevices(listOf(mac))
+        meet("done", ""","deviceId":"mac","deviceName":"Mac","platform":"macos"""")
+        until("group") { model.meetings.state.value == null && model.message == "This phone is now in a group with Mac." }
+        assertEquals(1, core.callsTo("confirm_number").size)
     }
 
     @Test
-    fun `Known device is saved, tagged, synced and chosen`() = test {
-        core.answer("contacts", """[{"deviceId":"pc2","deviceName":"Office","platform":"windows","fingerprint":"f","metAt":"1"},{"deviceId":"x","deviceName":"Other","platform":"linux","fingerprint":"g","metAt":"1"}]""")
+    fun `Host types the number of the other device`() = test {
         val model = pair()
+        core.answer("join_requests", """[{"meetingId":"m1"}]""")
+        core.emit("requests-changed")
+        until("request") { model.meetings.requests.value == listOf("m1") }
+        model.setVisible(false)
+        until("alert") { model.notifications.alerts.value.singleOrNull()?.let { it.actions.isEmpty() && it.section == Section.Devices && !it.isNews } == true }
+        model.setVisible(true)
+        core.answer("join_requests", "[]")
+        core.answer("meeting", """{"stage":"enter-number","purpose":"join","role":"host","deviceName":"Tablet"}""")
+        model.meetings.open("m1")
+        until("question") { model.meetings.state.value?.title == "Type the number that Tablet shows" && model.activity.current.value == null }
+        model.meetings.typeNumber("123 45")
+        delay(20)
+        assertFalse(model.meetings.canEnterNumber.value)
+        model.meetings.typeNumber("123 456")
+        until("button") { model.meetings.canEnterNumber.value }
+        core.answer("meeting", """{"stage":"finishing","purpose":"join","role":"host"}""")
+        model.meetings.enterNumber()
+        until("accepted") { model.meetings.state.value?.title == "The number is right. Confirm it on the other device now." }
+        assertEquals("123456", (core.callsTo("enter_number").single()["number"] as JsonPrimitive).content)
+        assertEquals("", model.meetings.numberInput.value)
+        model.meetings.cancel()
+        until("cancelled") { core.callsTo("cancel_meeting").size == 1 }
+    }
+
+    @Test
+    fun `Code of the group is shown until a device has joined`() = test {
+        core.answer("show_group_code", """{"qr":"SENDCOPY1:abc","code":"one-two-three-four","validitySeconds":120}""")
+        val model = pair()
+        model.meetings.showGroupCode()
+        until("code") { model.meetings.groupCode.value == GroupCodeUi("SENDCOPY1:abc", "one-two-three-four") }
+        // A scanned code needs no number.
+        meet("finishing", role = "host")
+        until("finishing") { model.meetings.state.value?.let { it.title to it.canCancel } == "Connecting the devices…" to true }
+        core.setDevices(listOf(mac, pc, device("tab", "Tablet", "android")))
+        meet("done", ""","deviceId":"tab","deviceName":"Tablet","platform":"android"""", role = "host")
+        core.emit("member-added", """{"deviceId":"tab","deviceName":"Tablet","addedBy":null}""")
+        until("new device") { model.devices.newcomers.value == listOf(NewcomerRow("tab", "Tablet joined your group.", canUndo = true)) }
+        assertNull(model.meetings.groupCode.value)
+        core.answer("undo_join") { core.setDevices(listOf(mac, pc)); json("null") }
+        model.devices.undo("tab")
+        until("undone") { model.devices.newcomers.value.isEmpty() && model.message == "Tablet was removed." }
+    }
+
+    @Test
+    fun `Device of another member is only told`() = test {
+        val model = pair()
+        core.setDevices(listOf(mac, pc, device("tab", "Tablet", "android")))
+        core.emit("member-added", """{"deviceId":"tab","deviceName":"Tablet","addedBy":"Mac"}""")
+        until("new device") { model.devices.newcomers.value == listOf(NewcomerRow("tab", "Tablet joined your group. Mac added it.", canUndo = false)) }
+        model.setVisible(false)
+        until("news") { model.notifications.alerts.value.singleOrNull()?.isNews == true }
+        model.setVisible(true)
+        model.devices.dismiss("tab")
+        until("seen") { model.devices.newcomers.value.isEmpty() }
+        assertTrue(core.callsTo("undo_join").isEmpty())
+    }
+
+    private fun office(isOnline: Boolean = true, rule: String = "ask", tag: String = "") = device("pc2", "Office", "windows", isOnline, ""","rule":"$rule","tag":"$tag"""")
+
+    @Test
+    fun `Known device is saved, tagged and chosen`() = test {
+        core.setDevices(listOf(mac, pc), contacts = listOf(office(), device("x", "Other", "linux")))
+        val model = connect()
         until("suggestions") { model.known.state.value.suggestions.map { it.name } == listOf("Office", "Other") }
-        model.known.dismiss("x|1")
+        model.known.dismiss("x")
         until("dismissed") { model.known.state.value.suggestions.size == 1 }
-        fun office(more: String) = """{"knownDeviceId":"pc2","knownDeviceName":"Office","knownDevicePlatform":"windows","isConnected":true,$more}"""
         // The Mac is in the group, so it is not in this list.
-        val mac = """{"knownDeviceId":"mac","knownDeviceName":"Mac","knownDevicePlatform":"macos","action":"ask"}"""
-        core.answer("known_devices", """[$mac,${office(""""action":"ask","remoteAction":"ask"""")}]""")
-        core.answer("contacts", "[]")
-        model.known.save("pc2|1")
+        core.setDevices(listOf(mac, pc), listOf(mac, office()))
+        model.known.save("pc2")
         until("saved") { model.known.state.value.rows.size == 1 && model.activity.current.value == null }
         val row = model.known.state.value.rows.single()
-        assertEquals("Windows · asks before it receives" to true, row.peer.detail to row.canReceive)
+        assertEquals("Windows" to true, row.peer.detail to row.peer.isOnline)
 
         model.known.open("pc2")
         until("settings") { model.known.opened.value == row }
-        core.answer("known_devices", """[${office(""""action":"allow","remoteAction":"oneTimeCode","tag":"Studio"""")}]""")
+        core.setDevices(listOf(mac, pc), listOf(mac, office(rule = "allow", tag = "Studio")))
         model.known.saveTag("Studio")
         until("tag") { model.known.opened.value?.tag == "Studio" && model.activity.current.value == null }
         assertEquals(listOf("Studio", "Family", "Work", "Friends"), model.known.state.value.tags)
-        assertEquals(DeviceRule.Allow to "Windows · receives only with a one-time code", model.known.opened.value!!.let { it.rule to it.peer.detail })
-
-        // A device that needs a code is no choice for sending.
+        assertEquals(DeviceRule.Allow, model.known.opened.value!!.rule)
         model.send.begin(SharedContent("look"))
-        until("choice") { model.send.state.value?.peers?.map { it.name } == listOf("Mac", "PC") }
+        until("choice") { model.send.state.value?.peers?.map { it.name } == listOf("Mac", "PC", "Office") }
+    }
+
+    @Test
+    fun `New code brings back a suggestion`() = test {
+        core.setDevices(contacts = listOf(device("x", "Other", "linux")))
+        val model = connect()
+        until("suggestion") { model.known.state.value.suggestions.size == 1 }
+        model.known.dismiss("x")
+        until("dismissed") { model.known.state.value.suggestions.isEmpty() }
+        meet("done", ""","deviceId":"x","deviceName":"Other","platform":"linux"""", purpose = "transfer")
+        until("suggestion again") { model.known.state.value.suggestions.size == 1 }
     }
 
     @Test
     fun `Known device can be chosen without a group`() = test {
-        core.answer("known_devices", """[{"knownDeviceId":"pc2","knownDeviceName":"Office","knownDevicePlatform":"windows","isConnected":true,"action":"ask","remoteAction":"ask"}]""")
+        core.setDevices(saved = listOf(office(isOnline = false)))
         val model = connect()
-        until("list") { model.known.state.value.rows.size == 1 }
+        until("list") { model.known.state.value.rows.singleOrNull()?.peer?.detail == "Windows · offline, or it has not saved this phone" }
         model.send.begin(SharedContent(files = listOf(shared("a.txt"))))
-        until("choice") { model.send.state.value?.peers?.map { it.id } == listOf("pc2") && model.send.state.value?.hint == null }
+        until("hint") { model.send.state.value?.hint == "No other device is online. Open SendCopy there." }
+        core.changeDevices(saved = listOf(office()))
+        until("choice") { model.send.state.value?.let { it.hint == null && it.peers.single().isOnline } == true }
         model.send.sendTo("pc2")
-        until("sent") { core.callsTo("send_resumable_file").size == 1 }
-        assertEquals("\"known\"", core.callsTo("send_resumable_file").single()["route"].toString())
+        until("sent") { core.callsTo("send_file").size == 1 }
+        assertEquals(json("\"pc2\""), core.callsTo("send_file").single()["deviceId"])
     }
 
     @Test
@@ -376,7 +512,7 @@ class PresentationTest {
         model.settings.appearance(Appearance.Dark)
         until("dark") { model.settings.state.value.appearance == Appearance.Dark }
 
-        core.emit("clipboard-update", """{"text":"from Mac","from":{"deviceName":"Mac"}}""")
+        core.emit("text", """{"messageId":"1","deviceName":"Mac","text":"from Mac"}""")
         until("copied") { clipboard.content?.title == "from Mac" }
         clipboard.shared = SharedContent("private")
         model.history.noticeClipboard()
@@ -392,16 +528,16 @@ class PresentationTest {
     @Test
     fun `Failed action shows its message and keeps the input`() = test {
         val model = connect()
-        core.fail("pair", "rejected")
+        core.fail("enter_code", "rejected")
         assertFalse(model.devices.canJoin.value)
         model.devices.typeWord(0, "wrong code of nobody")
         until("button") { model.devices.canJoin.value }
         model.devices.joinGroup()
         until("message") { model.message == "why" && model.activity.current.value == null }
         assertEquals(listOf("wrong", "code", "of", "nobody"), model.devices.pairingInputs.map { it.value })
-        core.answer("pair")
+        core.answer("enter_code")
         model.devices.joinGroup()
-        until("joined") { model.devices.group.value is GroupUi.Member && model.devices.pairingInputs.all { it.value.isEmpty() } }
+        until("asked") { model.devices.pairingInputs.all { it.value.isEmpty() } }
     }
 
     @Test
@@ -412,13 +548,13 @@ class PresentationTest {
         delay(20)
         assertFalse(model.devices.canJoin.value)
         model.devices.joinGroup()
-        model.devices.scanned("https://example.com")
-        until("message") { model.message == "This is not a pairing code of SendCopy." }
+        model.meetings.scanned("https://example.com")
+        until("message") { model.message == "This is not a QR code of SendCopy." }
         assertEquals(listOf("river", "stone", "", ""), model.devices.pairingInputs.map { it.value })
-        assertTrue(core.callsTo("pair").isEmpty())
-        model.devices.scanned("cloud-lamp-river-stone")
-        until("joined") { model.devices.group.value is GroupUi.Member }
-        assertEquals(json("\"cloud-lamp-river-stone\""), core.callsTo("pair").single()["pairingCode"])
+        assertTrue(core.callsTo("enter_code").isEmpty())
+        // Only the core knows whether it is a group or a file.
+        model.meetings.scanned("SENDCOPY1:AbC")
+        until("entered") { core.callsTo("enter_code").singleOrNull()?.get("code") == json("\"SENDCOPY1:AbC\"") }
     }
 
     @Test
@@ -445,7 +581,7 @@ class PresentationTest {
         model.send.sendTo("pc")
         assertNotNull(model.send.state.value)
         model.send.sendTo("mac")
-        until("sent") { core.callsTo("send_resumable_file").size == 2 }
+        until("sent") { core.callsTo("send_file").size == 2 }
         until("closed") { model.send.state.value == null }
         until("text in the history") { model.titles == listOf("look") }
     }
@@ -460,7 +596,7 @@ class PresentationTest {
         until("question again") { model.send.state.value?.title == "empty" }
         model.send.cancel()
         until("cancelled") { model.send.state.value == null }
-        assertTrue(core.callsTo("send_resumable_file").isEmpty())
+        assertTrue(core.callsTo("send_file").isEmpty())
     }
 
     @Test
@@ -477,13 +613,13 @@ class PresentationTest {
 
     @Test
     fun `One-time code shows the time that is left`() = test {
-        core.answer("create_one_time_file", """{"code":"123456","validitySeconds":60}""")
+        core.answer("create_one_time_code", """{"qr":"SENDCOPY1:abc","code":"123456","validitySeconds":60}""")
         val model = connect()
         model.add("hello")
         model.send.begin(model.history.entry(model.id("hello"))!!)
         until("question") { model.send.state.value?.canUseCode == true }
         model.send.sendByCode()
-        until("code") { model.transfers.share.value == ShareUi("123 456", "hello", "Expires in 60 s") }
+        until("code") { model.transfers.share.value == ShareUi("123 456", "SENDCOPY1:abc", "hello", "Expires in 60 s") }
         clock.now += Duration.ofMillis(18_500)
         model.tick()
         until("countdown") { model.transfers.share.value?.countdown == "Expires in 42 s" }
@@ -493,38 +629,43 @@ class PresentationTest {
 
     @Test
     fun `Entered code needs six digits`() = test {
-        core.answer("claim_one_time_transfer", """{"senderDeviceName":"Mac","creatorDeviceId":"mac"}""")
         val model = connect()
         model.transfers.typeCode("123 45")
         delay(20)
         assertFalse(model.transfers.canClaim.value)
         model.transfers.typeCode("123 456")
         until("button") { model.transfers.canClaim.value }
+        core.answer("meeting", """{"stage":"waiting","purpose":"transfer","role":"guest"}""")
         model.transfers.claim()
-        until("code") { model.message == "Code accepted. Waiting for Mac…" }
         until("empty field") { model.transfers.codeInput.value.isEmpty() }
+        assertEquals(json("\"123456\""), core.callsTo("enter_code").single()["code"])
+        until("meeting") { model.meetings.state.value?.let { it.purpose to it.title } == MeetingPurpose.Transfer to "Connecting to the other device…" }
+        assertEquals(Section.Transfers, model.section.value)
     }
 
     @Test
     fun `Offer becomes a transfer that can be retried and discarded`() = test {
         val receiving = CompletableDeferred<JsonElement>()
-        core.answer("receive_resumable_file") { receiving.await() }
+        core.answer("receive_file") { receiving.await() }
         val model = connect()
         // The name is made to look like a PDF.
-        listOffers(offer(1, "invoice\\u202Efdp.apk"), offer(2, TransferJob.BUNDLE_NAME), offer(3, route = "one-time"))
+        listOffers(offer(1, "invoice\\u202Efdp.apk"), offer(2, content = "clipboard"), offer(3, TransferJob.BUNDLE_NAME))
         until("offers") { model.transfers.state.value.incomingCount == 3 }
         val offers = model.transfers.state.value.offers
-        assertEquals(listOf("invoicefdp.apk", "Incoming clipboard", "a.txt"), offers.map { it.title })
-        assertEquals(listOf(true, false, false), offers.map { it.canReceiveAll })
+        assertEquals(listOf("invoicefdp.apk", "Incoming clipboard", TransferJob.BUNDLE_NAME), offers.map { it.title })
+        assertEquals(listOf(false, true, false), offers.map { it.isClipboard })
         assertEquals("Mac · 1.5 KB", offers[0].detail)
 
         model.transfers.accept(uuid(1))
         until("running") { model.transfers.state.value.rows.singleOrNull()?.phase == TransferPhase.Running }
         assertEquals("From Mac · Starting" to 2, model.transfers.state.value.let { it.rows[0].detail to it.incomingCount })
         receiving.completeExceptionally(FakeCore.failure("io"))
-        until("stopped") { model.transfers.state.value.stoppedCount == 1 }
+        until("stopped") { model.transfers.state.value.stoppedIds.size == 1 }
         assertEquals("From Mac · why", model.transfers.state.value.rows[0].detail)
-        model.transfers.discardStopped()
+        // The question was about another transfer.
+        model.transfers.discardStopped(setOf("other"))
+        assertEquals(1, model.transfers.state.value.stoppedIds.size)
+        model.transfers.discardStopped(model.transfers.state.value.stoppedIds)
         until("discarded") { model.transfers.state.value.rows.isEmpty() && model.message == "1 transfer discarded." }
         until("recent") { model.transfers.state.value.recent.size == 1 }
         val past = model.transfers.state.value.recent.single()
@@ -537,12 +678,10 @@ class PresentationTest {
 
     @Test
     fun `Notifications ask only while the app is not visible`() = test {
-        val model = connect()
-        model.devices.typeWord(0, "one two three four")
-        model.devices.joinGroup()
-        until("group") { model.devices.group.value is GroupUi.Member }
-        listOffers(offer(1), offer(2, TransferJob.BUNDLE_NAME))
-        core.emit("clipboard-incoming", """{"clipboardTransferId":"7","text":"my secret","from":{"deviceName":"Mac"}}""")
+        val model = pair()
+        core.answer("answer_text", """{"text":"my secret"}""")
+        listOffers(offer(1), offer(2, content = "clipboard"))
+        core.emit("text-waiting", """{"messageId":"7","deviceName":"Mac","text":"my secret"}""")
         until("incoming") { model.transfers.state.value.incomingCount == 3 }
         assertTrue(model.notifications.alerts.value.isEmpty())
 
@@ -556,15 +695,15 @@ class PresentationTest {
 
         model.notifications.perform(clipboard.id, AlertAction.Decline)
         model.notifications.perform(text.id, AlertAction.Accept)
-        until("answers") { core.callsTo("reject_resumable").size == 1 && core.callsTo("clipboard_accept").size == 1 }
-        until("one alert") { model.notifications.alerts.value.map { it.id } == listOf(file.id) }
+        until("answers") { core.callsTo("reject_transfer").size == 1 && core.callsTo("answer_text").size == 1 }
+        until("one alert") { model.notifications.alerts.value.filter { !it.isNews }.map { it.id } == listOf(file.id) }
         model.setVisible(true)
         until("no alerts") { model.notifications.alerts.value.isEmpty() }
     }
 
     @Test
     fun `Complete file is saved and can no longer be cancelled`() = test {
-        core.answer("receive_resumable_file") {
+        core.answer("receive_file") {
             java.io.File(it.getValue("destination").toString().trim('"')).writeText("abc")
             json("""{"confirmation":"confirmed"}""")
         }
@@ -583,7 +722,7 @@ class PresentationTest {
 
     @Test
     fun `News waits in a notification until the user returns`() = test {
-        core.answer("receive_resumable_file") {
+        core.answer("receive_file") {
             java.io.File(it.getValue("destination").toString().trim('"')).writeText("abc")
             json("""{"confirmation":"confirmed"}""")
         }
@@ -601,7 +740,7 @@ class PresentationTest {
     @Test
     fun `Service notification follows the work`() = test {
         val sending = CompletableDeferred<JsonElement>()
-        core.answer("send_resumable_file") { sending.await() }
+        core.answer("send_file") { sending.await() }
         val model = pair()
         assertNull(model.notifications.service.value)
         model.send.begin(SharedContent(files = listOf(shared("a.txt"))))
@@ -640,11 +779,11 @@ class PresentationTest {
 
     @Test
     fun `Damaged image from another device is not decoded`() = test {
-        core.answer("receive_resumable_file", """{"confirmation":"confirmed"}""")
+        core.answer("receive_file", """{"confirmation":"confirmed"}""")
         val image = folder["image"].apply { writeBytes(ByteArray(24)) }
         core.answer("unpack_clipboard_bundle", """[{"format":"png","path":"${image.path}"}]""")
         val model = connect()
-        listOffers(offer(1, TransferJob.BUNDLE_NAME))
+        listOffers(offer(1, content = "clipboard"))
         until("offer") { model.transfers.state.value.offers.size == 1 }
         model.transfers.accept(uuid(1))
         until("item") { model.titles == listOf("Clipboard image") }
@@ -655,7 +794,7 @@ class PresentationTest {
     @Test
     fun `Relay traffic and a file that waits for the network are explained`() = test {
         val sending = CompletableDeferred<JsonElement>()
-        core.answer("send_resumable_file") { sending.await() }
+        core.answer("send_file") { sending.await() }
         core.answer("relay_usage", """{"groupBytes":1288490189,"groupLimit":5368709120,"resetsAt":1800144000000}""")
         val model = pair()
         model.settings.refreshTraffic()
@@ -665,8 +804,8 @@ class PresentationTest {
         assertTrue(traffic.help.startsWith("Resets on January 17."))
         model.send.begin(SharedContent(files = listOf(shared("a.txt"))))
         model.send.sendTo("mac")
-        until("transfer") { core.callsTo("send_resumable_file").isNotEmpty() }
-        val id = (core.callsTo("send_resumable_file").single()["transferId"] as JsonPrimitive).content
+        until("transfer") { core.callsTo("send_file").isNotEmpty() }
+        val id = (core.callsTo("send_file").single()["transferId"] as JsonPrimitive).content
         core.running = mapOf(id to RunProgress(0.4, "Both devices must be on the same network."))
         model.tick()
         until("reason") { model.transfers.state.value.rows.single().let { it.detail == "To Mac · Both devices must be on the same network." && it.percent == null } }
@@ -675,6 +814,58 @@ class PresentationTest {
         until("percent") { model.transfers.state.value.rows.single().let { it.detail == "To Mac · 40%" && it.percent == 40 } }
         sending.complete(json("null"))
         until("sent") { model.transfers.state.value.rows.isEmpty() }
+    }
+
+    @Test
+    fun `Verification codes are off until the user knows what is read`() = test {
+        val model = pair()
+        assertEquals("Off", model.autoSend.state.value.summary)
+        model.autoSend.turn(true)
+        assertTrue(model.autoSend.asks.value)
+        model.autoSend.agree(false)
+        delay(20)
+        assertFalse(model.autoSend.asks.value || model.autoSend.state.value.isOn)
+        model.autoSend.turn(true)
+        model.autoSend.agree(true)
+        until("on") { model.autoSend.state.value.isOn }
+        // The computers of the group, also when they are offline.
+        assertEquals(listOf(ComputerRow("mac", "Mac", "macOS", false), ComputerRow("pc", "PC", "Windows · offline", false)), model.autoSend.state.value.computers)
+        assertEquals("Not ready" to false, model.autoSend.state.value.let { it.summary to it.canTest })
+        model.autoSend.choose("mac", true)
+        until("chosen") { model.autoSend.state.value.canTest }
+        access.value = CodeAccess(canRead = true, needsPairing = true)
+        delay(20)
+        assertEquals("Not ready", model.autoSend.state.value.summary)
+        access.value = CodeAccess(canRead = true, needsPairing = true, isPaired = true)
+        until("ready") { model.autoSend.state.value.summary == "On" }
+        model.autoSend.turn(false)
+        until("off") { model.autoSend.state.value.summary == "Off" }
+    }
+
+    @Test
+    fun `Test code says what is missing`() = test {
+        val states = ArrayDeque(listOf("received", "unconfirmed"))
+        core.answer("send_code") {
+            if (it["deviceId"] == json("\"pc\"")) throw FakeCore.failure("rejected", "offline") else json("""{"state":"${states.removeFirst()}"}""")
+        }
+        val model = pair()
+        model.autoSend.choose("mac", true)
+        model.autoSend.choose("pc", true)
+        until("chosen") { model.autoSend.state.value.let { it.canTest && it.computers.all(ComputerRow::isChosen) } }
+        model.autoSend.test()
+        until("answers") { model.autoSend.answers.value == listOf("The code is on Mac.", "PC is offline. Open SendCopy there.") && model.activity.current.value == null }
+        model.autoSend.test()
+        until("no answer") { model.autoSend.answers.value.firstOrNull() == "No answer. In SendCopy on Mac, open Devices and turn on “Verification codes” for this phone." }
+    }
+
+    @Test
+    fun `Setting explains why there is no computer`() = test {
+        val model = open()
+        assertEquals("Your computers appear when SendCopy is connected.", model.autoSend.state.value.hint)
+        model.devices.connect()
+        until("no group") { model.autoSend.state.value.hint == "Connect your computer with this phone in Devices first." }
+        core.changeDevices(listOf(device("tab", "Tablet", "android")))
+        until("no computer") { model.autoSend.state.value.hint == "Your group has no Mac and no Windows PC." }
     }
 
     private class FakeUpdater : Updater {

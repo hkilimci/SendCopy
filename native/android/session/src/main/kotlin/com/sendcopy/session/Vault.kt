@@ -6,37 +6,22 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
-import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 internal val StorageJson = Json { ignoreUnknownKeys = true }
 
-/** The stable identity of this device. The relay binds the ID to the key of the seed. */
-class DeviceIdentity(val id: String, val seed: ByteArray) {
-    companion object {
-        private const val NAME = "identity"
+/** The seed of this device. It opens the state that the core keeps on the disk. */
+internal object DeviceSeed {
+    private const val NAME = "device-seed"
+    private const val SIZE = 32
 
-        @Serializable
-        private class Saved(val id: String, val seed: ByteArray)
-
-        fun loadOrCreate(secrets: SecretStore, generateSeed: () -> ByteArray): DeviceIdentity {
-            secrets.read(NAME)?.let { return decode(it) }
-            val created = DeviceIdentity(UUID.randomUUID().toString(), generateSeed())
-            secrets.write(NAME, StorageJson.encodeToString(Saved(created.id, created.seed)).encodeToByteArray())
-            return created
-        }
-
-        /** The message never contains the saved text, because that holds the seed. */
-        private fun decode(content: ByteArray): DeviceIdentity {
-            val saved = try { StorageJson.decodeFromString<Saved>(content.decodeToString()) } catch (_: SerializationException) { null }
-            if (saved == null || saved.seed.size != 32 || !isId(saved.id)) throw IOException("The saved identity is not valid.")
-            return DeviceIdentity(saved.id, saved.seed)
-        }
+    fun loadOrCreate(secrets: SecretStore, generateSeed: () -> ByteArray): ByteArray {
+        val seed = secrets.read(NAME) ?: generateSeed().also { secrets.write(NAME, it) }
+        if (seed.size != SIZE) throw IOException("The saved identity is not valid.")
+        return seed
     }
 }
 

@@ -1,7 +1,6 @@
 package com.sendcopy.domain
 
 import java.time.Instant
-import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -10,7 +9,7 @@ import kotlin.test.assertTrue
 
 class TransferTest {
     private fun job(id: String, direction: TransferDirection, peer: String) =
-        TransferJob(id = id, server = "s", direction = direction, path = "folder/a.txt", name = "a.txt", peerId = peer, peerName = "Peer", started = Instant.EPOCH)
+        TransferJob(id = id, server = "s", direction = direction, path = "folder/a.txt", name = "a.txt", isClipboard = false, peerId = peer, peerName = "Peer", started = Instant.EPOCH)
 
     private val send = job("1", TransferDirection.Send, "x")
     private val receive = job("2", TransferDirection.Receive, "x")
@@ -40,7 +39,7 @@ class TransferTest {
 
     @Test
     fun `Closed transfer needs a new ID to send again`() {
-        for (reason in listOf("declined", "peer_cancelled", "not_accepted", "expired", "unavailable")) {
+        for (reason in listOf("declined", "peer_cancelled", "not_accepted", "expired", "unavailable", "removed")) {
             val next = held(send.after("rejected", reason))
             assertNotEquals(send.id, next.id, reason)
             assertEquals(send.copy(id = next.id, problem = "why"), next)
@@ -59,10 +58,13 @@ class TransferTest {
 
     @Test
     fun `Used code cannot send again`() {
-        val shared = send.copy(route = TransferRoute.OneTime, oneTimeCode = "123456")
-        assertEquals(failed("why Create a new code to send it again."), shared.after("rejected", "declined"))
-        assertEquals(failed("The code has ended. Create a new code to send it again."), shared.after("rejected", "claim_unavailable"))
+        val shared = send.copy(isOneTime = true)
+        for (reason in listOf("declined", "removed", "conflict", "unknown_device")) assertEquals(failed("why Create a new code to send it again."), shared.after("rejected", reason), reason)
+        assertEquals(failed("why Create a new code to send it again."), shared.after("integrity"))
         assertEquals(TransferOutcome.Wait, shared.after("disconnected"))
+        // The same ID still works after these, and so does the code.
+        assertEquals(shared.stopped("why"), held(shared.after("rejected", "no_space")))
+        assertEquals(shared.id, held(shared.after("delivery_unknown")).id)
     }
 
     @Test
@@ -71,15 +73,27 @@ class TransferTest {
 
     @Test
     fun `Other errors wait for the user`() {
-        for (code in listOf("integrity", "io", "anything new")) assertEquals(send.stopped("why"), held(send.after(code)), code)
+        for (code in listOf("io", "invalid_input", "anything new")) assertEquals(send.stopped("why"), held(send.after(code)), code)
+        for (reason in listOf("no_space", "too_large", "quota_exceeded", "relay_full", "group_stopped", "unknown_device")) assertEquals(send.stopped("why"), held(send.after("rejected", reason)), reason)
+        assertEquals(receive.stopped("why"), held(receive.after("integrity")))
         assertEquals(receive.stopped("why"), held(receive.after("rejected", "destination_exists")))
     }
 
     @Test
+    fun `Changed file needs a new ID to send again`() {
+        for (next in listOf(send.after("integrity"), send.after("rejected", "conflict"))) {
+            assertNotEquals(send.id, held(next).id)
+            assertEquals("why", held(next).problem)
+        }
+    }
+
+    @Test
     fun `Offer becomes a transfer with the same ID`() {
-        val offer = IncomingOffer("id", TransferJob.BUNDLE_NAME, 1, "x", "Mac", TransferRoute.Known, "{}")
+        val offer = IncomingOffer("id", "a.txt", 7, "x", "Mac", isClipboard = true)
         val job = TransferJob.receive(offer, "s", "p", Instant.EPOCH)
-        assertEquals(listOf("id", "x", "Mac", TransferRoute.Known, "{}", "Clipboard"), listOf(job.id, job.peerId, job.peerName, job.route, job.offer, job.title))
+        assertEquals(listOf("id", "x", "Mac", 7L, "Clipboard"), listOf(job.id, job.peerId, job.peerName, job.size, job.title))
+        // The name comes from the other device and says nothing.
+        assertEquals(TransferJob.BUNDLE_NAME, TransferJob.receive(offer.copy(fileName = TransferJob.BUNDLE_NAME, isClipboard = false), "s", "p", Instant.EPOCH).title)
         assertEquals(TransferDirection.Receive, job.direction)
     }
 
@@ -107,14 +121,5 @@ class TransferTest {
         val list = (1..60).fold(emptyList<PastTransfer>()) { list, number -> list.adding(listOf(past(number))) }
         assertEquals((60 downTo 11).map { "$it" }, list.map { it.id })
         assertEquals(50, list.adding(listOf(past(60))).size)
-    }
-
-    @Test
-    fun `Claimed code becomes a transfer`() {
-        assertEquals("123456", OneTimeShare.normalizeCode(" 123-456 7"))
-        assertEquals("12", OneTimeShare.normalizeCode("12a٣"))
-        val job = OneTimeShare("123456", Instant.EPOCH, "Clipboard", "s", "p", TransferJob.BUNDLE_NAME).claimedBy("x", "Mac", Instant.EPOCH)
-        assertEquals(listOf(TransferRoute.OneTime, "123456", "x", true), listOf(job.route, job.oneTimeCode, job.peerId, job.isBundle))
-        UUID.fromString(job.id)
     }
 }

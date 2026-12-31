@@ -2,11 +2,13 @@ package com.sendcopy.session
 
 import com.sendcopy.core.NativeCore
 import com.sendcopy.domain.CoreError
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.completeWith
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -17,16 +19,26 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 
-/** `Command` keeps short commands in order, `Events` waits for relay events, and `Own` gives a transfer its own thread. */
-enum class CoreLane { Command, Events, Own }
+/**
+ * `Command` keeps short commands in order, and each can wait for the relay. `Local` is for what the core knows by itself, so it
+ * always answers at once. `Events` waits for events, and `Own` gives a transfer or a text, which waits for its receipt, a thread.
+ */
+enum class CoreLane { Command, Local, Events, Own }
+
+/**
+ * @property stateDirectory only the core writes there. It must not be in a backup.
+ * @property reset begins as a new device when the state cannot be read.
+ */
+class CoreSettings(val server: String, val stateDirectory: File, val deviceName: String, val reset: Boolean = false)
 
 /** The Rust core. Its commands are in docs/native-apps.md. */
 interface Core : AutoCloseable {
-    suspend fun connect(server: String, identity: DeviceIdentity, deviceName: String)
+    /** [seed] opens the state of this device. */
+    suspend fun connect(settings: CoreSettings, seed: ByteArray)
     /** Throws [CoreFailure]. */
     suspend fun call(request: JsonObject, lane: CoreLane = CoreLane.Command): JsonElement
-    /** Asks a running transfer to stop. Its own command then reports the outcome. */
-    fun cancel(transferId: String)
+    /** Asks a running transfer to stop. Its own command then reports the outcome. False while the core does not run it. */
+    fun cancel(transferId: String): Boolean
     fun progress(): Map<String, RunProgress>
 }
 
@@ -46,23 +58,23 @@ class SessionException(message: String) : Exception(message)
 class CoreClient : Core {
     private val native = NativeCore()
     private val commands = worker("sendcopy.command")
+    private val local = worker("sendcopy.local")
     private val events = worker("sendcopy.events")
 
-    override suspend fun connect(server: String, identity: DeviceIdentity, deviceName: String) {
+    override suspend fun connect(settings: CoreSettings, seed: ByteArray) {
         val configuration = buildJsonObject {
-            put("server", server)
-            put("deviceId", identity.id)
-            put("deviceName", deviceName)
+            put("server", settings.server)
+            put("stateDirectory", settings.stateDirectory.path)
+            put("deviceName", settings.deviceName)
             put("platform", "android")
+            put("reset", settings.reset)
         }.toString()
-        run(CoreLane.Command) { native.connect(configuration, identity.seed) }
+        run(CoreLane.Command) { native.connect(configuration, seed) }
     }
 
     override suspend fun call(request: JsonObject, lane: CoreLane) = run(lane) { native.call(request.toString()) }
 
-    override fun cancel(transferId: String) {
-        native.cancel(transferId)
-    }
+    override fun cancel(transferId: String) = native.cancel(transferId)
 
     override fun progress(): Map<String, RunProgress> = (decode(native.progress()) as JsonObject).mapNotNull { (id, transfer) ->
         val total = transfer.number("totalBytes") ?: 0.0
@@ -75,6 +87,7 @@ class CoreClient : Core {
     override fun close() {
         native.close()
         commands.shutdown()
+        local.shutdown()
         events.shutdown()
     }
 
@@ -83,6 +96,7 @@ class CoreClient : Core {
         val job = Runnable { done.completeWith(runCatching { decode(call()) }) }
         when (lane) {
             CoreLane.Command -> commands.execute(job)
+            CoreLane.Local -> local.execute(job)
             CoreLane.Events -> events.execute(job)
             CoreLane.Own -> thread("sendcopy.transfer", job).start()
         }
@@ -114,3 +128,8 @@ internal fun request(op: String, fields: JsonObjectBuilder.() -> Unit = {}) = bu
 internal fun JsonElement.text(field: String): String? = ((this as? JsonObject)?.get(field) as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 internal fun JsonElement.number(field: String): Double? = ((this as? JsonObject)?.get(field) as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+
+internal fun JsonElement.flag(field: String): Boolean? = ((this as? JsonObject)?.get(field) as? JsonPrimitive)?.booleanOrNull
+
+/** Null when the field is missing or no list. */
+internal fun JsonElement.list(field: String): List<JsonElement>? = (this as? JsonObject)?.get(field) as? JsonArray

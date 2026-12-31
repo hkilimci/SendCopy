@@ -9,10 +9,12 @@ enum class BackgroundWork {
     Transfer,
     /** An offer waits for the user's answer. */
     Offer,
-    /** Another device can enter our code, or the file of an entered code is on its way. */
+    /** Another device can use our code, or the content of an entered code is on its way. */
     OneTimeCode,
-    /** A member of a group has to accept this phone, and it joins only while it is connected. */
+    /** One device joins the group of the other, and both must be connected. */
     Joining,
+    /** A verification code is on its way to a computer. */
+    AutoSend,
     /** The user turned on "Stay reachable". */
     StayReachable,
 }
@@ -37,20 +39,23 @@ data class ConnectionNeed(val isAppVisible: Boolean, val work: Set<BackgroundWor
          * @param jobs the transfers of the current relay. Others cannot continue on this connection.
          * @param share our own one-time code, if there is one.
          * @param hasSenders a group or a known device can send to this phone.
-         * @param isJoining this phone asked to join a group a short time ago.
+         * @param meeting the device that this phone gets to know now.
+         * @param awaitsContent the content of an entered one-time code did not arrive yet.
+         * @param hasVerificationCode a code waits for a computer.
          */
         fun of(
             now: Instant,
             isAppVisible: Boolean,
             staysReachable: Boolean = false,
             hasSenders: Boolean = false,
-            isJoining: Boolean = false,
+            meeting: Meeting? = null,
             isPreparing: Boolean = false,
             jobs: List<TransferJob> = emptyList(),
             offers: List<IncomingOffer> = emptyList(),
             hasTextOffer: Boolean = false,
             share: OneTimeShare? = null,
-            consent: ReceiveConsent? = null,
+            awaitsContent: Boolean = false,
+            hasVerificationCode: Boolean = false,
             offlineSince: Instant? = null,
         ): ConnectionNeed {
             val canContinue = offlineSince == null || now < offlineSince + TRANSFER_PATIENCE
@@ -58,8 +63,9 @@ data class ConnectionNeed(val isAppVisible: Boolean, val work: Set<BackgroundWor
                 // A stopped transfer waits for the user and not for the network.
                 if (isPreparing || (canContinue && jobs.any { it.problem == null })) add(BackgroundWork.Transfer)
                 if (offers.isNotEmpty() || hasTextOffer) add(BackgroundWork.Offer)
-                if (share != null || consent?.awaitsCodeTransfer(now) == true) add(BackgroundWork.OneTimeCode)
-                if (isJoining) add(BackgroundWork.Joining)
+                if (share != null || awaitsContent || meeting?.purpose == MeetingPurpose.Transfer) add(BackgroundWork.OneTimeCode)
+                if (meeting?.purpose == MeetingPurpose.Join) add(BackgroundWork.Joining)
+                if (hasVerificationCode) add(BackgroundWork.AutoSend)
                 if (staysReachable && hasSenders) add(BackgroundWork.StayReachable)
             })
         }

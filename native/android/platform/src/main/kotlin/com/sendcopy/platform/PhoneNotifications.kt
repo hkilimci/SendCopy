@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.sendcopy.presentation.Alert
 import com.sendcopy.presentation.AlertAction
+import com.sendcopy.presentation.Section
 import com.sendcopy.presentation.ServiceStatus
 
 /** Shows the notifications of `Presentation`. */
@@ -49,7 +50,7 @@ class PhoneNotifications(private val context: Context) {
     /** The app cannot open itself again after an update. */
     @SuppressLint("MissingPermission")
     fun showUpdate(version: String) = manager.notify(
-        UPDATE, builder(NEWS, "SendCopy was updated", "Version $version is ready.").setAutoCancel(true).setContentIntent(openApp(showsTransfers = false)).build(),
+        UPDATE, builder(NEWS, "SendCopy was updated", "Version $version is ready.").setAutoCancel(true).setContentIntent(openApp(null)).build(),
     )
 
     fun build(status: ServiceStatus): Notification = builder(CONNECTION, status.title, status.text)
@@ -59,7 +60,8 @@ class PhoneNotifications(private val context: Context) {
         .apply { status.percent?.let { setProgress(100, it, false) } }
         .build()
 
-    private fun build(alert: Alert): Notification = builder(if (alert.actions.isEmpty()) NEWS else INCOMING, alert.title, alert.text)
+    private fun build(alert: Alert): Notification = builder(if (alert.isNews) NEWS else INCOMING, alert.title, alert.text)
+        .setContentIntent(openApp(alert.section))
         .setAutoCancel(alert.actions.isEmpty())
         .setOnlyAlertOnce(true)
         .setDeleteIntent(AlertReceiver.intent(context, alert.id, null))
@@ -85,19 +87,19 @@ class PhoneNotifications(private val context: Context) {
         .setContentText(text)
         .setStyle(NotificationCompat.BigTextStyle().bigText(text))
         .setShowWhen(false)
-        .setContentIntent(openApp(showsTransfers = true))
+        .setContentIntent(openApp(Section.Transfers))
 
     // Android compares the numbers but not the extras, so each kind needs its own number.
-    private fun openApp(showsTransfers: Boolean): PendingIntent? = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
-        PendingIntent.getActivity(context, if (showsTransfers) 0 else 1, it.putExtra(EXTRA_SHOW_TRANSFERS, showsTransfers), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    private fun openApp(section: Section?): PendingIntent? = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+        PendingIntent.getActivity(context, section?.ordinal ?: -1, it.putExtra(EXTRA_SECTION, section?.name), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun channel(id: String, importance: Int, name: String, description: String) =
         NotificationChannelCompat.Builder(id, importance).setName(name).setDescription(description).build()
 
     companion object {
-        /** The app opens the transfers when its intent has this extra. */
-        const val EXTRA_SHOW_TRANSFERS = "com.sendcopy.SHOW_TRANSFERS"
+        /** The app opens the [Section] with this name. */
+        const val EXTRA_SECTION = "com.sendcopy.SECTION"
         private const val INCOMING = "incoming"
         private const val NEWS = "news"
         private const val CONNECTION = "connection"

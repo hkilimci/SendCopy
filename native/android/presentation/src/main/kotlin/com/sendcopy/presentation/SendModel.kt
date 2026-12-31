@@ -29,7 +29,7 @@ class SendModel internal constructor(private val session: RelaySession, private 
     private val content = MutableStateFlow<Content?>(null)
 
     /** Null when nothing waits. */
-    val state: StateFlow<SendUi?> = scope.derive(content, session.peers, session.known.devices, session.state, session.relay, session.pairingCode, session.codes.share) {
+    val state: StateFlow<SendUi?> = scope.derive(content, session.devices.list, session.state, session.relay, session.codes.share, session.meetings.groupCode, session.transfers.jobs, session.transfers.progress) {
         content.value?.let { SendUi(titleOf(it), targets().map(::PeerRow), hint(), canUseCode(it)) }
     }
 
@@ -50,15 +50,15 @@ class SendModel internal constructor(private val session: RelaySession, private 
         finish("Sending to ${peer.name}…") { send(it, peer) }
     }
 
-    fun sendByCode() = finish("Enter the code on the other device.") {
+    fun sendByCode() = finish("Scan or enter the code on the other device.") {
         when (it) {
             is Content.Shared -> session.shareByCode(it.content)
             is Content.Item -> session.codes.share(it.entry.outgoing())
         }
     }
 
-    /** The group, and known devices that take something without a code. */
-    private fun targets(): List<Peer> = session.peers.value + session.outside().filter { it.isReachable }.map { it.peer }
+    /** The group and the known devices. Those that cannot get something now are off. */
+    private fun targets(): List<Peer> = session.devices.list.value.group?.members.orEmpty() + session.outside().map { it.peer }
 
     private suspend fun send(content: Content, peer: Peer) = when (content) {
         is Content.Shared -> session.send(content.content, peer)
@@ -97,7 +97,8 @@ class SendModel internal constructor(private val session: RelaySession, private 
             is Content.Item -> content.entry.files.size.coerceAtLeast(1)
             is Content.Shared -> content.content.files.size + if (content.content.text.isNullOrBlank()) 0 else 1
         }
-        return items == 1 && session.state.value == ConnectionState.Online && session.codes.share.value == null
+        return items == 1 && session.state.value == ConnectionState.Online && session.codes.share.value == null &&
+            session.meetings.groupCode.value == null && !session.transfers.isStartingByCode
     }
 
     private fun hint(): String? = when {
@@ -105,7 +106,7 @@ class SendModel internal constructor(private val session: RelaySession, private 
         session.state.value != ConnectionState.Online -> "Connecting…"
         targets().any { it.isOnline } -> null
         targets().isNotEmpty() -> "No other device is online. Open SendCopy there."
-        session.pairingCode.value == null -> "This phone is not in a group. Pair it in Devices, or use a one-time code."
+        session.devices.list.value.group == null -> "This phone is not in a group. Pair it in Devices, or use a one-time code."
         else -> "There are no other devices in your group yet."
     }
 

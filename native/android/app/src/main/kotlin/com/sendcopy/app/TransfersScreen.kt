@@ -28,6 +28,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sendcopy.domain.MeetingPurpose
 import com.sendcopy.presentation.AppModel
 import com.sendcopy.presentation.OfferRow
 import com.sendcopy.presentation.PastRow
@@ -45,12 +46,15 @@ fun TransfersScreen(model: AppModel, phone: Phone) {
     val state by transfers.state.collectAsStateWithLifecycle()
     val share by transfers.share.collectAsStateWithLifecycle()
     val known by model.known.state.collectAsStateWithLifecycle()
+    val meeting by model.meetings.state.collectAsStateWithLifecycle()
+    val action by model.activity.current.collectAsStateWithLifecycle()
     var question by remember { mutableStateOf<Question?>(null) }
     QuestionDialog(question) { question = null }
     Page("transfers", "Transfers", { SettingsButton(model) }) {
-        state.textOffer?.let { TextOffer(it, transfers) }
+        for (offer in state.textOffers) TextOffer(offer, transfers)
         for (offer in state.offers) Offer(offer, transfers)
-        share?.let { ShareCode(it, transfers) }
+        val current = meeting?.takeIf { it.purpose == MeetingPurpose.Transfer }
+        if (current != null) Group { Inset { MeetingSteps(current, model.meetings) } } else share?.let { ShareCode(it, transfers) }
         for (contact in known.suggestions) Suggestion(contact, model.known)
         if (state.isPreparing) Group { Inset {
             Text("Preparing files…")
@@ -58,7 +62,7 @@ fun TransfersScreen(model: AppModel, phone: Phone) {
         } }
         if (state.rows.isNotEmpty()) Transfers(state, transfers) { question = it }
         MainButton("Send files", "pickFiles") { phone.pickFiles() }
-        EnterCode(transfers)
+        if (meeting == null) EnterCode(model, phone, action == null) { question = it }
         if (state.recent.isNotEmpty()) Recent(state.recent, transfers)
     }
 }
@@ -102,17 +106,17 @@ private fun TextOffer(offer: TextOfferUi, transfers: TransfersModel) = Group { I
         UserText(offer.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         UserText(offer.text, style = MaterialTheme.typography.titleLarge, maxLines = 5)
     }
-    Answers({ QuietButton("Decline", "declineText", it) { transfers.answerText(false) } }, { MainButton("Accept", "acceptText", it) { transfers.answerText(true) } })
+    Answers({ QuietButton("Decline", "declineText", it) { transfers.answerText(offer.id, accept = false) } }, { MainButton("Accept", "acceptText", it) { transfers.answerText(offer.id, accept = true) } })
 } }
 
 @Composable
-private fun Offer(offer: OfferRow, transfers: TransfersModel) = Group(footer = if (offer.canReceiveAll) "“Accept all” also takes the next files, until none arrive for two minutes." else null) { Inset {
+private fun Offer(offer: OfferRow, transfers: TransfersModel) = Group(footer = if (!offer.isClipboard) "“Accept all” also takes the next files, until none arrive for two minutes." else null) { Inset {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         UserText(offer.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         UserText(offer.title, style = MaterialTheme.typography.titleLarge, maxLines = 4)
     }
     Answers({ QuietButton("Decline", "decline", it) { transfers.decline(offer.id) } }, { MainButton("Accept", "accept", it) { transfers.accept(offer.id) } })
-    if (offer.canReceiveAll) Box(Modifier.fillMaxWidth(), Alignment.Center) { LinkButton("Accept all", "acceptAll") { transfers.accept(offer.id, all = true) } }
+    if (!offer.isClipboard) Box(Modifier.fillMaxWidth(), Alignment.Center) { LinkButton("Accept all", "acceptAll") { transfers.accept(offer.id, all = true) } }
 } }
 
 @Composable
@@ -121,12 +125,13 @@ private fun Transfers(state: TransfersUi, transfers: TransfersModel, ask: (Quest
         if (i > 0) Line()
         Transfer(row, transfers, ask)
     }
-    if (state.stoppedCount > 1) {
+    val stopped = state.stoppedIds
+    if (stopped.size > 1) {
         Line()
         ActionCell("Retry all", "retryAll") { transfers.retry() }
         Line()
         ActionCell("Discard all", "discardAll", isDangerous = true) {
-            ask(Question("Discard ${state.stoppedCount} transfers?", "They also end on the other devices.", "Discard", transfers::discardStopped))
+            ask(Question("Discard ${stopped.size} transfers?", "They also end on the other devices.", "Discard") { transfers.discardStopped(stopped) })
         }
     }
 }
@@ -151,9 +156,10 @@ private fun Transfer(row: TransferRow, transfers: TransfersModel, ask: (Question
 }
 
 @Composable
-private fun ShareCode(share: ShareUi, transfers: TransfersModel) = Group("One-time code", "Enter it on the other device.") {
-    Column(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
+private fun ShareCode(share: ShareUi, transfers: TransfersModel) = Group("One-time code", "Scan this with SendCopy on the other device, or enter the code there and type its number here.") {
+    Column(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         UserText(share.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        QrCode(share.qr, "QR code of the one-time code")
         LimitedText(1.4f) { SelectionContainer { Text(share.code, Modifier.testTag("oneTimeCode"), style = MaterialTheme.typography.displaySmall) } }
         Hint(share.countdown)
     }
@@ -162,7 +168,8 @@ private fun ShareCode(share: ShareUi, transfers: TransfersModel) = Group("One-ti
 }
 
 @Composable
-private fun EnterCode(transfers: TransfersModel) = Group("Received a code?", "For a device outside your group, on the same relay.") {
+private fun EnterCode(model: AppModel, phone: Phone, isIdle: Boolean, ask: (Question) -> Unit) = Group("Received a code?", "For a device outside your group, on the same relay.") {
+    val transfers = model.transfers
     val canClaim by transfers.canClaim.collectAsStateWithLifecycle()
     Inset {
         ModelTextField(
@@ -170,5 +177,6 @@ private fun EnterCode(transfers: TransfersModel) = Group("Received a code?", "Fo
             options = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go), submit = { if (canClaim) transfers.claim() },
         )
         QuietButton("Receive", "claim", isEnabled = canClaim, action = transfers::claim)
+        ScanButton(model, phone, isIdle, ask)
     }
 }

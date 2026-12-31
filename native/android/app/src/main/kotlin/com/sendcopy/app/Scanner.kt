@@ -1,6 +1,9 @@
 package com.sendcopy.app
 
+import android.Manifest
 import android.util.Size
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -24,7 +27,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -42,9 +49,26 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import com.sendcopy.presentation.AppModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.Executors
+
+/** Scans any QR code of SendCopy. The core knows whether it is a group or a file. */
+@Composable
+fun ScanButton(model: AppModel, phone: Phone, isEnabled: Boolean, ask: (Question) -> Unit) {
+    var scans by rememberSaveable { mutableStateOf(false) }
+    // Answers at once when the user has already allowed it. After two refusals Android does not ask again.
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { isAllowed ->
+        if (isAllowed) scans = true
+        else ask(Question("SendCopy cannot use the camera", "Allow the camera under Permissions in the settings of Android, or type the code.", "Open settings", phone::openAppSettings))
+    }
+    if (scans) ScanDialog({ text ->
+        scans = false
+        if (text != null) model.meetings.scanned(text) else model.activity.note("The camera does not work now. Type the code instead.")
+    }) { scans = false }
+    QuietButton("Scan QR code", "scanQr", isEnabled = isEnabled) { camera.launch(Manifest.permission.CAMERA) }
+}
 
 /** Shows the camera until it sees a QR code. SendCopy must already have access to the camera. [found] gets null when the camera does not work. */
 @Composable
@@ -81,7 +105,7 @@ fun ScanDialog(found: (String?) -> Unit, close: () -> Unit) = Dialog(close, Dial
             Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).windowInsetsPadding(WindowInsets.safeDrawing).padding(24.dp),
             Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally,
         ) {
-            Text("Tap Show QR code on your other device and point the camera at it.", color = Color.White, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+            Text("Point the camera at the QR code that SendCopy shows on your other device.", color = Color.White, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
             QuietButton("Cancel", "closeScanner", action = close)
         }
     }

@@ -41,9 +41,9 @@ import com.sendcopy.domain.ClipPart
 import com.sendcopy.domain.SharedContent
 import com.sendcopy.domain.SharedFile
 import com.sendcopy.domain.StoredFile
-import com.sendcopy.domain.TransferJob
 import com.sendcopy.presentation.AppModel
 import com.sendcopy.presentation.Clipboard
+import com.sendcopy.presentation.CodeAccess
 import com.sendcopy.presentation.GroupUi
 import com.sendcopy.presentation.Section
 import com.sendcopy.presentation.UpdateStatus
@@ -51,12 +51,14 @@ import com.sendcopy.presentation.Updater
 import com.sendcopy.session.AppRelease
 import com.sendcopy.session.Appearance
 import com.sendcopy.session.FakeCore
+import com.sendcopy.session.FakeCore.Companion.device
 import com.sendcopy.session.MemorySecrets
 import com.sendcopy.session.RelaySession
 import com.sendcopy.session.SessionOptions
 import com.sendcopy.session.TempFolder
 import com.sendcopy.session.TestClock
 import com.sendcopy.session.TestFiles
+import com.sendcopy.session.json
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.test.AfterTest
@@ -83,6 +85,8 @@ class ScreenTest {
         override fun askForNotificationsOnce() { calls += "ask" }
         override fun openNotificationSettings() { calls += "notifications" }
         override fun openAppSettings() { calls += "battery" }
+        override fun openCodeAccess() { calls += "codeAccess" }
+        override fun pairComputer() { calls += "pair" }
         override fun openPrivacyPolicy() { calls += "privacy" }
     }
 
@@ -101,6 +105,7 @@ class ScreenTest {
     private val clock = TestClock()
     private val phone = FakePhone()
     private val clipboard = FakeClipboard()
+    private val access = MutableStateFlow(CodeAccess(needsPairing = true))
     private lateinit var session: RelaySession
     private lateinit var model: AppModel
     private var scenario: ActivityScenario<ComponentActivity>? = null
@@ -141,7 +146,7 @@ class ScreenTest {
     private fun open(skipsWelcome: Boolean = true, updater: Updater? = null) {
         act {
             session = RelaySession.open(SessionOptions(folder["data"], "Phone"), MemorySecrets(), TestFiles(folder["Download"]), CoroutineScope(Dispatchers.Main), core, clock, Dispatchers.Unconfined) { ByteArray(32) }
-            model = AppModel(session, clipboard, CoroutineScope(Dispatchers.Main), clock, updater)
+            model = AppModel(session, clipboard, CoroutineScope(Dispatchers.Main), clock, updater, access)
             model.setVisible(true)
         }
         show { AppScreen(model, phone) }
@@ -154,15 +159,29 @@ class ScreenTest {
         until("connection") { model.devices.connection.value.isOnline && model.activity.current.value == null }
     }
 
+    private val mac = device("mac", "MacBook Pro of a person with a long name", "macos")
+    private val pc = device("pc", "PC", "windows", false)
+
+    /** The phone is in a group now. */
     private fun join() {
-        act { model.devices.typeWord(0, "river stone cloud lamp"); model.devices.joinGroup() }
-        act { core.emit("devices-updated", """{"devices":[${device("mac", "MacBook Pro of a person with a long name", "macos", true)},${device("pc", "PC", "windows", false)}]}""") }
-        until("devices") { (model.devices.group.value as? GroupUi.Member)?.peers?.size == 2 && model.activity.current.value == null }
+        act { core.changeDevices(listOf(mac, pc)) }
+        until("devices") { (model.devices.group.value as? GroupUi.Member)?.peers?.size == 2 }
     }
 
-    private fun device(id: String, name: String, platform: String, isOnline: Boolean) = """{"deviceId":"$id","deviceName":"$name","platform":"$platform","isConnected":$isOnline}"""
-    private fun offer(id: Int, name: String) =
-        """{"transferId":"00000000-0000-0000-0000-00000000000$id","fileName":"$name","fileSize":1536,"senderDeviceId":"mac","senderDeviceName":"MacBook Pro of a person with a long name","route":"paired"}"""
+    /** The core is at this stage of a meeting. */
+    private fun meet(stage: String, more: String = "", purpose: String = "join", role: String = "guest") {
+        val isOver = stage == "done" || stage == "failed"
+        val meeting = """{"stage":"$stage","purpose":"$purpose","role":"$role"$more}"""
+        core.answer("meeting", if (isOver) "null" else meeting)
+        act { core.emit("meeting", meeting) }
+        until(stage) { (model.meetings.state.value == null) == isOver }
+    }
+
+    private fun offer(id: Int, name: String, content: String = "file") =
+        """{"transferId":"00000000-0000-0000-0000-00000000000$id","fileName":"$name","fileSize":1536,"senderDeviceId":"mac","senderDeviceName":"MacBook Pro of a person with a long name","content":"$content","needsApproval":true}"""
+
+    /** As long as a real one. */
+    private val qr = "SENDCOPY1:" + "Ab9_".repeat(46)
 
     private fun fillHistory() = act {
         val png = ByteArrayOutputStream().also { Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF3377AA.toInt()) }.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
@@ -177,17 +196,16 @@ class ScreenTest {
     }
 
     private fun requestJoin() {
-        core.answer("join_requests", """[{"deviceId":"tab","deviceName":"The tablet of a person with a long name","platform":"android"}]""")
-        act { core.emit("join-requests-changed") }
-        until("request") { model.devices.requests.value.size == 1 }
+        core.answer("join_requests", """[{"meetingId":"m1"}]""")
+        act { core.emit("requests-changed") }
+        until("request") { model.meetings.requests.value.size == 1 }
     }
 
-    /** A saved device that takes files, one that needs a code, and one that is not saved yet. */
+    /** A saved device that can get files, one that needs a code, and one that is not saved yet. */
     private fun fillKnown() {
-        fun known(id: String, name: String, more: String) = """{"knownDeviceId":"$id","knownDeviceName":"$name","knownDevicePlatform":"windows","isConnected":true,"action":"ask",$more}"""
-        core.answer("known_devices", """[${known("office", "Office computer with a long name", """"remoteAction":"ask"""")},${known("old", "Old PC", """"remoteAction":"oneTimeCode","tag":"Family"""")}]""")
-        core.answer("contacts", """[{"deviceId":"new","deviceName":"The laptop of a new friend","platform":"linux","fingerprint":"f","metAt":"1"}]""")
-        act { core.emit("known-devices-changed") }
+        val office = device("office", "Office computer with a long name", "windows", true, ""","rule":"ask","tag":""""")
+        val old = device("old", "Old PC", "windows", false, ""","rule":"deny","tag":"Family"""")
+        act { core.changeDevices((model.devices.group.value as? GroupUi.Member)?.let { listOf(mac, pc) }, listOf(office, old), listOf(device("new", "The laptop of a new friend", "linux"))) }
         until("known devices") { model.known.state.value.run { rows.size == 2 && suggestions.size == 1 } }
     }
 
@@ -196,16 +214,16 @@ class ScreenTest {
         until("dialog") { rule.onAllNodesWithTag("knownSettings").fetchSemanticsNodes().isNotEmpty() }
     }
 
-    /** Two offers, a text offer, two stopped transfers and our own code. */
+    /** Two offers, two texts, two stopped transfers and our own code. */
     private fun fillTransfers() {
-        core.fail("receive_resumable_file", "io")
-        core.answer("create_one_time_file", """{"code":"123456","validitySeconds":60}""")
-        core.answer("pending_offers", "[${offer(1, "first.pdf")},${offer(2, "second.pdf")},${offer(3, "A very long file name of a yearly report that nobody can read in one line 2026.pdf")},${offer(4, TransferJob.BUNDLE_NAME)}]")
-        act { core.emit("transfer-v2-offers") }
-        act { core.emit("clipboard-incoming", """{"clipboardTransferId":"7","text":"Meet me at the station at ten.","from":{"deviceName":"Mac"}}""") }
-        until("offers") { model.transfers.state.value.incomingCount == 5 }
+        core.fail("receive_file", "io")
+        core.answer("create_one_time_code", """{"qr":"$qr","code":"123456","validitySeconds":60}""")
+        core.answer("pending_offers", "[${offer(1, "first.pdf")},${offer(2, "second.pdf")},${offer(3, "A very long file name of a yearly report that nobody can read in one line 2026.pdf")},${offer(4, "clip", "clipboard")}]")
+        act { core.emit("offers-changed") }
+        act { for (text in listOf("Meet me at the station at ten.", "Bring the tickets.")) core.emit("text-waiting", """{"messageId":"$text","deviceName":"Mac","text":"$text"}""") }
+        until("offers") { model.transfers.state.value.incomingCount == 6 }
         act { for (offer in model.transfers.state.value.offers.take(2)) model.transfers.accept(offer.id) }
-        until("stopped transfers") { model.transfers.state.value.stoppedCount == 2 }
+        until("stopped transfers") { model.transfers.state.value.stoppedIds.size == 2 }
         act { session.codes.share(ClipEntry.content(listOf(ClipPart.text("Shared by code")), "Phone", clock.now).outgoing()) }
         until("code") { model.transfers.share.value != null }
     }
@@ -241,33 +259,75 @@ class ScreenTest {
         until("next box") { rule.onAllNodes(hasTestTag("pairingInput.2") and isFocused()).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("pairingInput.2").performScrollTo().performTextInput("two three four")
         rule.onNodeWithTag("join").assertIsEnabled()
+        core.answer("meeting", """{"stage":"waiting","purpose":"join","role":"guest"}""")
         tap("join")
+        until("waiting") { isShown("meeting.Waiting") }
+        assertEquals(json("\"one-two-three-four\""), core.callsTo("enter_code").single()["code"])
+        rule.onNodeWithTag("pairingInput.1").assertDoesNotExist()
+        meet("show-number", ""","number":"123456"""")
+        until("number") { isShown("meetingNumber") }
+        rule.onNodeWithTag("meetingNumber").assertTextEquals("123 456")
+        meet("confirm")
+        until("question") { isShown("confirmNumber") }
+        tap("confirmNumber")
+        until("answer") { core.callsTo("confirm_number").size == 1 }
+        core.setDevices(listOf(mac))
+        meet("done", ""","deviceId":"mac","deviceName":"Mac","platform":"macos"""")
+        act { core.emit("devices-changed") }
         until("group") { model.devices.group.value is GroupUi.Member }
         until("question about notifications") { "ask" in phone.calls }
-        assertEquals("one-two-three-four", (model.devices.group.value as GroupUi.Member).pairingCode)
+    }
+
+    private fun isShown(tag: String) = rule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+
+    private fun answerGroupCode() = core.answer("show_group_code", """{"qr":"$qr","code":"one-two-three-four","validitySeconds":120}""")
+
+    @Test
+    fun groupCodeIsShownUntilADeviceHasJoined() {
+        answerGroupCode()
+        open()
+        connect()
+        join()
+        go(Section.Devices)
         rule.onNodeWithTag("pairingCode").assertDoesNotExist()
-        tap("showQr")
-        until("picture") { rule.onAllNodesWithTag("qrCode").fetchSemanticsNodes().isNotEmpty() }
+        tap("addDevice")
+        until("picture") { isShown("qrCode") }
         rule.onNodeWithTag("pairingCode").assertTextEquals("one-two-three-four")
         tap("copyCode")
         rule.onNodeWithTag("copyCode").assertTextEquals("Copied")
-        tap("closeQr")
-        rule.onNodeWithTag("qrCode").assertDoesNotExist()
+        // A device without a camera asks, and the dialog covers the page.
+        requestJoin()
+        core.answer("join_requests", "[]")
+        core.answer("meeting", """{"stage":"enter-number","purpose":"join","role":"host","deviceName":"Tablet"}""")
+        until("request") { isShown("openRequest") }
+        tap("openRequest")
+        until("field") { isShown("numberInput") }
+        rule.onNodeWithTag("enterNumber").assertIsNotEnabled()
+        rule.onNodeWithTag("numberInput").performTextInput("123456")
+        until("button") { model.meetings.canEnterNumber.value }
+        tap("enterNumber")
+        until("number") { core.callsTo("enter_number").size == 1 }
+        core.setDevices(listOf(mac, pc, device("tab", "Tablet", "android")))
+        meet("done", ""","deviceId":"tab","deviceName":"Tablet","platform":"android"""", role = "host")
+        until("closed") { !isShown("closeQr") }
+        act { core.emit("member-added", """{"deviceId":"tab","deviceName":"Tablet","addedBy":null}""") }
+        until("new device") { isShown("undoJoin") && model.activity.current.value == null }
+        core.setDevices(listOf(mac, pc))
+        tap("undoJoin")
+        until("undone") { core.callsTo("undo_join").size == 1 && !isShown("undoJoin") }
     }
 
     @Test
-    fun deviceOfAnotherGroupWaitsForAMember() {
-        core.fail("pair", "rejected", "approval_required")
+    fun closedGroupCodeIsHidden() {
+        answerGroupCode()
         open()
         connect()
+        join()
         go(Section.Devices)
-        rule.onNodeWithTag("pairingInput.1").performScrollTo().performTextInput("river stone cloud lamp")
-        tap("join")
-        until("waiting") { rule.onAllNodesWithTag("cancelJoin").fetchSemanticsNodes().isNotEmpty() }
-        core.answer("pair")
-        core.answer("join_state", """{"state":"approved"}""")
-        act { core.emit("join-answered") }
-        until("group") { model.devices.group.value is GroupUi.Member }
+        tap("addDevice")
+        until("picture") { isShown("qrCode") }
+        tap("closeQr")
+        until("hidden") { !isShown("qrCode") && core.callsTo("hide_code").size == 1 }
     }
 
     @Test
@@ -279,8 +339,50 @@ class ScreenTest {
         go(Section.History)
         tap("showRequests")
         core.answer("join_requests", "[]")
-        tap("acceptJoin")
-        until("answer") { core.callsTo("answer_join").size == 1 && model.devices.requests.value.isEmpty() }
+        tap("declineRequest")
+        until("answer") { core.callsTo("decline_request").size == 1 && model.meetings.requests.value.isEmpty() }
+    }
+
+    @Test
+    fun damagedKeysAreAsked() {
+        core.problem = FakeCore.failure("rejected", "state_damaged")
+        open()
+        act { model.devices.useOwnRelay(true); model.devices.typeServer("https://relay.example"); model.devices.connect() }
+        until("question") { isShown("confirm") && model.activity.current.value == null }
+        core.problem = null
+        tap("confirm")
+        until("new device") { model.devices.connection.value.isOnline && core.connected.last().reset }
+        until("closed") { !isShown("confirm") }
+    }
+
+    @Test
+    fun verificationCodesAreTurnedOnStepByStep() {
+        core.answer("send_code", """{"state":"received"}""")
+        open()
+        connect()
+        join()
+        go(Section.Settings)
+        tap("codes")
+        rule.onNodeWithTag("computer").assertDoesNotExist()
+        tap("sendCodes")
+        tap("refuseCodes")
+        assertEquals(false, model.autoSend.state.value.isOn)
+        tap("sendCodes")
+        tap("agreeCodes")
+        until("steps") { isShown("computer") }
+        rule.onNodeWithTag("testCode").assertIsNotEnabled()
+        tap("computer")
+        until("computer") { model.autoSend.state.value.computers.count { it.isChosen } == 1 }
+        tap("pairComputer")
+        tap("allowReading")
+        assertEquals(listOf("pair", "codeAccess"), phone.calls.filter { it != "ask" })
+        access.value = CodeAccess(canRead = true, needsPairing = true, isPaired = true)
+        until("ready") { isShown("isPaired") && isShown("canRead") }
+        tap("testCode")
+        until("answer") { isShown("testAnswer") }
+        rule.onNodeWithTag("testAnswer").assertTextEquals("The code is on MacBook Pro of a person with a long name.")
+        tap("closeCodes")
+        until("settings") { !isShown("closeCodes") && model.autoSend.state.value.summary == "On" }
     }
 
     @Test
@@ -290,16 +392,16 @@ class ScreenTest {
         fillKnown()
         go(Section.Devices)
         tap("saveContact")
-        until("saved") { core.callsTo("add_known_device").size == 1 && model.activity.current.value == null }
+        until("saved") { core.callsTo("save_device").size == 1 && model.activity.current.value == null }
         openKnown()
         tap("rule.Allow")
-        until("rule") { core.callsTo("update_known_device").size == 1 && model.activity.current.value == null }
+        until("rule") { core.callsTo("update_device").size == 1 && model.activity.current.value == null }
         rule.onNodeWithTag("tagInput").performScrollTo().performTextInput("Studio")
         tap("saveTag")
-        until("tag") { core.callsTo("update_known_device").size == 2 && model.activity.current.value == null }
+        until("tag") { core.callsTo("update_device").size == 2 && model.activity.current.value == null }
         tap("deleteKnown")
         tap("confirm")
-        until("deleted") { core.callsTo("delete_known_device").size == 1 }
+        until("deleted") { core.callsTo("forget_device").size == 1 }
     }
 
     @Test
@@ -405,7 +507,7 @@ class ScreenTest {
         act { model.send.begin(SharedContent(files = listOf(SharedFile("test:${file.path}", "a.txt", null, 3)))) }
         until("question") { rule.onAllNodesWithTag("sendTo").fetchSemanticsNodes().size == 2 }
         tap("sendTo")
-        until("sent") { core.callsTo("send_resumable_file").size == 1 }
+        until("sent") { core.callsTo("send_file").size == 1 }
         until("closed") { rule.onAllNodesWithTag("sendSheet").fetchSemanticsNodes().isEmpty() }
     }
 
@@ -421,9 +523,9 @@ class ScreenTest {
         tap("confirm")
         until("discarded") { model.transfers.state.value.rows.isEmpty() && model.transfers.state.value.recent.isNotEmpty() }
         tap("declineText")
-        until("answer") { model.transfers.state.value.textOffer == null }
+        until("answer") { model.transfers.state.value.textOffers.size == 1 }
         tap("decline")
-        until("declined") { core.callsTo("reject_resumable").size == 1 }
+        until("declined") { core.callsTo("reject_transfer").size == 1 }
         tap("pickFiles")
         assertTrue("pick null" in phone.calls)
     }
@@ -490,18 +592,28 @@ class ScreenTest {
         }
         connect()
         go(Section.Devices); check("devices-no-group")
-        core.fail("pair", "rejected", "approval_required")
-        act { model.devices.typeWord(0, "river stone cloud lamp"); model.devices.joinGroup() }
-        until("waiting") { model.devices.group.value is GroupUi.Waiting && model.activity.current.value == null }
-        check("devices-waiting")
-        core.answer("pair")
-        tap("cancelJoin")
-        until("no request") { model.devices.group.value == GroupUi.None && model.activity.current.value == null }
+        meet("waiting"); check("devices-waiting")
+        meet("show-number", ""","number":"123456""""); check("devices-number")
+        meet("confirm"); check("devices-confirm")
+        meet("done", ""","deviceId":"mac","deviceName":"Mac","platform":"macos"""")
         join()
         check("devices")
         requestJoin()
+        core.setDevices(listOf(mac, pc), isStopped = true, warning = """{"deviceName":"MacBook Pro of a person with a long name"}""")
+        act { core.emit("member-added", """{"deviceId":"mac","deviceName":"MacBook Pro of a person with a long name","addedBy":null}""") }
+        until("warning") { isShown("groupProblem") }
+        check("devices-stopped")
         fillKnown()
         check("devices-known")
+        core.answer("join_requests", "[]")
+        act { core.emit("requests-changed") }
+        answerGroupCode()
+        tap("addDevice")
+        until("picture") { isShown("qrCode") }
+        check("group-code")
+        meet("enter-number", ""","deviceName":"The tablet of a person with a long name"""", role = "host"); check("group-code-number")
+        meet("failed", ""","reason":"cancelled","message":"why"""", role = "host")
+        tap("closeQr")
         openKnown(); check("known-settings")
         tap("closeKnown")
         tap("leaveGroup"); check("question")
@@ -511,6 +623,12 @@ class ScreenTest {
         go(Section.Transfers); check("transfers")
         act { model.settings.stayReachable(true) }
         go(Section.Settings); check("settings")
+        tap("codes")
+        tap("sendCodes"); check("codes-question")
+        tap("agreeCodes")
+        until("steps") { isShown("computer") }
+        check("codes")
+        tap("closeCodes")
         tap("appearance"); check("settings-appearance")
         tap("dismiss")
         tap("keep"); check("settings-keep")

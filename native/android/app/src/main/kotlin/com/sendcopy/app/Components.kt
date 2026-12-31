@@ -144,8 +144,12 @@ fun ActionCell(text: String, tag: String, isEnabled: Boolean = true, isDangerous
 
 /** A line with a switch. */
 @Composable
-fun SwitchCell(text: String, tag: String, isOn: Boolean, change: (Boolean) -> Unit) = Cell(Modifier.toggleable(isOn, role = Role.Switch, onValueChange = change).testTag(tag)) {
-    Text(text, Modifier.weight(1f))
+fun SwitchCell(text: String, tag: String, isOn: Boolean, change: (Boolean) -> Unit, detail: String? = null) = Cell(Modifier.toggleable(isOn, role = Role.Switch, onValueChange = change).testTag(tag)) {
+    if (detail == null) Text(text, Modifier.weight(1f))
+    else Column(Modifier.weight(1f)) {
+        UserText(text)
+        Hint(detail, style = MaterialTheme.typography.bodySmall)
+    }
     Switch(isOn, null, colors = SwitchDefaults.colors(
         checkedThumbColor = Color.White, checkedTrackColor = MaterialTheme.colorScheme.tertiary, uncheckedThumbColor = Color.White,
         uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh, uncheckedBorderColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -177,6 +181,13 @@ fun <T> ChoiceDialog(title: String, choices: List<T>, selected: T, label: (T) ->
         }
     },
 )
+
+/** A line that leads to another page. */
+@Composable
+fun LinkCell(text: String, tag: String, open: () -> Unit) = Cell(Modifier.testTag(tag), open) {
+    Text(text, Modifier.weight(1f))
+    Icon(painterResource(R.drawable.ic_chevron), null, tint = MaterialTheme.colorScheme.outline)
+}
 
 /** Two answers. A narrow page shows them below each other. */
 @Composable
@@ -268,9 +279,9 @@ fun MenuList(isOpen: Boolean, actions: List<MenuAction>, close: () -> Unit) = Dr
 class Question(val title: String, val text: String, val button: String, val action: () -> Unit)
 
 @Composable
-fun QuestionDialog(question: Question?, close: () -> Unit) {
+fun QuestionDialog(question: Question?, cancel: () -> Unit = {}, close: () -> Unit) {
     if (question != null) AlertDialog(
-        close,
+        { close(); cancel() },
         confirmButton = {
             TextButton({
                 close()
@@ -278,7 +289,7 @@ fun QuestionDialog(question: Question?, close: () -> Unit) {
             }, Modifier.testTag("confirm")) { Text(question.button, color = MaterialTheme.colorScheme.error) }
         },
         modifier = Modifier.withIds(),
-        dismissButton = { LinkButton("Cancel", "dismiss", close) },
+        dismissButton = { LinkButton("Cancel", "dismiss") { close(); cancel() } },
         title = { Text(question.title, style = MaterialTheme.typography.titleLarge) },
         text = { Hint(question.text, style = MaterialTheme.typography.bodyLarge) },
         shape = MaterialTheme.shapes.large,

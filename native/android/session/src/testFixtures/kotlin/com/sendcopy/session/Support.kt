@@ -91,11 +91,14 @@ class FakeCore : Core {
     private val events = ArrayDeque<JsonElement>()
     private val answers = mutableMapOf<String, suspend (JsonObject) -> JsonElement>()
     val calls = mutableListOf<JsonObject>()
+    val lanes = mutableMapOf<String, CoreLane>()
     val cancelled = mutableListOf<String>()
     var connections = 0
-    val servers = mutableListOf<String>()
+    val connected = mutableListOf<CoreSettings>()
     /** Holds the attempts to connect while it is not complete. */
     var attempt: CompletableDeferred<Unit>? = null
+    /** Refuses the attempts to connect. */
+    var problem: CoreFailure? = null
     var isClosed = false
 
     fun answer(op: String, value: String = "null") = answer(op) { json(value) }
@@ -108,14 +111,28 @@ class FakeCore : Core {
         listeners.removeFirstOrNull()?.complete(event) ?: events.addLast(event)
     }
 
-    override suspend fun connect(server: String, identity: DeviceIdentity, deviceName: String) {
+    /** What the command `devices` tells from now on. The JSON of the devices comes from [device]. */
+    fun setDevices(members: List<String>? = null, saved: List<String> = emptyList(), contacts: List<String> = emptyList(), isStopped: Boolean = false, warning: String? = null) {
+        val group = members?.let { """{"pairingCode":"$WORDS","isStopped":$isStopped,"warning":$warning,"members":${it.joinToString(",", "[", "]")}}""" }
+        answer("devices", """{"group":$group,"saved":${saved.joinToString(",", "[", "]")},"contacts":${contacts.joinToString(",", "[", "]")}}""")
+    }
+
+    /** The same, and the session hears of it. */
+    fun changeDevices(members: List<String>? = null, saved: List<String> = emptyList(), contacts: List<String> = emptyList()) {
+        setDevices(members, saved, contacts)
+        emit("devices-changed")
+    }
+
+    override suspend fun connect(settings: CoreSettings, seed: ByteArray) {
         connections++
-        servers += server
+        connected += settings
         attempt?.await()
+        problem?.let { throw it }
     }
 
     override suspend fun call(request: JsonObject, lane: CoreLane): JsonElement {
         calls += request
+        lanes[(request["op"] as JsonPrimitive).content] = lane
         yield()
         when (val op = (request["op"] as JsonPrimitive).content) {
             "next_event" -> return events.removeFirstOrNull() ?: CompletableDeferred<JsonElement>().also(listeners::addLast).await()
@@ -125,12 +142,23 @@ class FakeCore : Core {
         return JsonNull
     }
 
-    override fun cancel(transferId: String) { cancelled += transferId }
+    /** False while the core has not started the transfer. */
+    var canCancel = true
+    override fun cancel(transferId: String): Boolean {
+        if (canCancel) cancelled += transferId
+        return canCancel
+    }
     var running = emptyMap<String, RunProgress>()
     override fun progress() = running
     override fun close() { isClosed = true }
 
     companion object {
+        const val WORDS = "one-two-three-four"
+
+        /** [more] can hold the rule and the tag of a saved device. */
+        fun device(id: String, name: String, platform: String, isOnline: Boolean = true, more: String = "") =
+            """{"deviceId":"$id","deviceName":"$name","platform":"$platform","isConnected":$isOnline$more}"""
+
         fun failure(code: String, reason: String? = null) = CoreFailure(CoreError(code, "why", reason))
     }
 }

@@ -27,6 +27,8 @@ android {
         keyPassword = storePassword
     }
     buildTypes {
+        // A test build next to the real app, for example with -Psendcopy.debugSuffix=.dev.
+        debug { applicationIdSuffix = providers.gradleProperty("sendcopy.debugSuffix").orNull }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

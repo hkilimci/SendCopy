@@ -9,8 +9,8 @@ import kotlin.test.assertTrue
 
 class ConnectionNeedTest {
     private val now = Instant.parse("2026-12-23T09:00:00Z")
-    private val job = TransferJob.send("p", "a.txt", Peer("x", "Mac", "macos", true), "s", now)
-    private val offer = IncomingOffer("1", "a.txt", 1, "x", "Mac", TransferRoute.Paired, "{}")
+    private val job = TransferJob.send("p", "a.txt", false, Peer("x", "Mac", "macos", true), "s", now)
+    private val offer = IncomingOffer("1", "a.txt", 1, "x", "Mac")
 
     @Test
     fun `Phone is quiet when nobody needs it`() {
@@ -49,17 +49,23 @@ class ConnectionNeedTest {
 
     @Test
     fun `Codes keep the connection in both directions`() {
-        val share = OneTimeShare("123456", now, "Clipboard", "s", "p", "n")
+        val share = OneTimeShare(ShownCode("q", "123456", now), "Clipboard", "s", "p", "n", isClipboard = true)
         assertEquals(setOf(BackgroundWork.OneTimeCode), ConnectionNeed.of(now, isAppVisible = false, share = share).work)
-        val consent = ReceiveConsent().apply { codeEntered("x", now) }
-        fun need(at: Instant) = ConnectionNeed.of(at, isAppVisible = false, consent = consent)
-        assertTrue(need(now).isServiceNeeded)
-        assertFalse(need(now + Duration.ofMinutes(10)).isServiceNeeded)
+        assertEquals(setOf(BackgroundWork.OneTimeCode), ConnectionNeed.of(now, isAppVisible = false, awaitsContent = true).work)
     }
 
     @Test
-    fun `Waiting for a group keeps the connection`() {
-        assertEquals(setOf(BackgroundWork.Joining), ConnectionNeed.of(now, isAppVisible = false, isJoining = true).work)
+    fun `Meeting another device keeps the connection`() {
+        fun work(purpose: MeetingPurpose) = ConnectionNeed.of(now, isAppVisible = false, meeting = Meeting(MeetingStage.Waiting, purpose, MeetingRole.Guest)).work
+        assertEquals(setOf(BackgroundWork.Joining), work(MeetingPurpose.Join))
+        assertEquals(setOf(BackgroundWork.OneTimeCode), work(MeetingPurpose.Transfer))
+    }
+
+    @Test
+    fun `Verification code connects a hidden phone`() {
+        val need = ConnectionNeed.of(now, isAppVisible = false, hasVerificationCode = true)
+        assertEquals(setOf(BackgroundWork.AutoSend), need.work)
+        assertTrue(need.isConnectionNeeded && need.isServiceNeeded)
     }
 
     @Test

@@ -3,7 +3,6 @@ package com.sendcopy.domain
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PairingWordsTest {
@@ -28,11 +27,5 @@ class PairingWordsTest {
         assertTrue(pasted.words.isComplete)
         assertEquals(words("a", "b", "c", "d"), words("a", "b", "c", "").typed("d e f", 3).words)
         assertEquals(words("a", "", "", ""), words("a", "b", "", "").typed(" ", 1).words)
-    }
-
-    @Test
-    fun `Only a complete code is taken from a picture`() {
-        assertEquals("river-stone-cloud-lamp", PairingWords.parse(" River-stone-cloud-lamp ")?.code)
-        for (other in listOf("", "river-stone-cloud", "a-b-c-d-e", "https://example.com/a-b-c-d", "a-b-c-1")) assertNull(PairingWords.parse(other), other)
     }
 }

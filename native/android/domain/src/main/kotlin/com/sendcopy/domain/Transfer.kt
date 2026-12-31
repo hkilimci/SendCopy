@@ -12,29 +12,29 @@ import kotlinx.serialization.encoding.Encoder
 
 enum class TransferDirection { Send, Receive }
 
-/** How the two devices are allowed to exchange a file. */
-enum class TransferRoute { Paired, Known, OneTime }
-
 /** Another device that this phone can send to. */
-data class Peer(val id: String, val name: String, val platform: String, val isOnline: Boolean, val route: TransferRoute = TransferRoute.Paired)
+data class Peer(val id: String, val name: String, val platform: String, val isOnline: Boolean) {
+    /** Only a computer can put a verification code on its clipboard. */
+    val isComputer get() = platform.lowercase() in setOf("macos", "windows")
+}
 
 /** A failed core command. Decisions use [code] and [reason]; [message] is for people. */
-data class CoreError(val code: String, val message: String, val reason: String? = null)
+data class CoreError(val code: String, val message: String, val reason: String? = null) {
+    /** The relay did not answer, so the same command works later. */
+    val isConnectionTrouble get() = code in setOf("transport", "disconnected", "timeout", "retry_later", "busy")
+}
 
-/** A file from another device. [raw] is the offer as the core returned it. */
+/** A file or clipboard content from another device. */
 data class IncomingOffer(
     val transferId: String,
     val fileName: String,
     val fileSize: Long,
     val senderId: String,
     val senderName: String,
-    val route: TransferRoute,
-    val raw: String,
-    /** False for devices of the group, and for known devices that may always send. */
+    val isClipboard: Boolean = false,
+    /** False for devices of the group, for known devices that may always send, and after a one-time code. */
     val needsApproval: Boolean = true,
-) {
-    val isBundle get() = fileName == TransferJob.BUNDLE_NAME
-}
+)
 
 /**
  * One transfer that is running, waiting, or stopped with a problem. The host saves it before it
@@ -52,14 +52,16 @@ data class TransferJob(
      */
     val path: String,
     val name: String,
+    /** The file holds the formats of a clipboard item. The name never tells that, because the other device chose it. */
+    val isClipboard: Boolean,
     val peerId: String,
     val peerName: String,
     /** When the user started or last retried it. */
     @Serializable(InstantSerializer::class) val started: Instant,
-    val route: TransferRoute = TransferRoute.Paired,
-    val oneTimeCode: String? = null,
-    /** Raw offer of a received transfer. */
-    val offer: String? = null,
+    /** It goes to the device that used a one-time code, which counts for one transfer. */
+    val isOneTime: Boolean = false,
+    /** Bytes of a received file. */
+    val size: Long = 0,
     /** The received file in the Downloads folder. */
     val stored: StoredFile? = null,
     /** The content reached its place on this phone. Only the confirmation to the sender is missing. */
@@ -67,8 +69,7 @@ data class TransferJob(
     /** Why the transfer stopped. It then waits for Retry or Discard. */
     val problem: String? = null,
 ) {
-    val isBundle get() = name == BUNDLE_NAME
-    val title get() = if (isBundle) "Clipboard" else name
+    val title get() = if (isClipboard) "Clipboard" else name
 
     fun stopped(problem: String) = copy(problem = problem)
     fun retried(now: Instant) = copy(problem = null, started = now)
@@ -82,18 +83,15 @@ data class TransferJob(
 
     /** Decides what happens to this transfer after an error, so that one failure never blocks the others. */
     fun after(error: CoreError): TransferOutcome = when {
-        error.code in connectionTrouble -> TransferOutcome.Wait
+        error.isConnectionTrouble -> TransferOutcome.Wait
         error.code == "delivery_unknown" -> TransferOutcome.Hold(stopped("No answer from $peerName. Retry continues where it stopped."))
         // Nothing is left to do here. For example, the relay no longer knows the transfer.
         isSaved -> TransferOutcome.Drop(unconfirmed())
         error.reason == "cancelled" -> TransferOutcome.Drop(TransferEnd(TransferResult.Cancelled, "$title: transfer cancelled."))
-        // The relay accepts a code for one transfer only, so a one-time transfer cannot start again.
-        direction == TransferDirection.Send && oneTimeCode != null && error.reason == CODE_ENDED ->
-            failed("The code has ended. $NEW_CODE")
-        direction == TransferDirection.Send && oneTimeCode != null && error.reason in closedForGood ->
-            failed("${error.message} $NEW_CODE")
-        error.reason in closedForGood -> when (direction) {
-            // The relay has closed this ID. Sending again needs a new one.
+        // A code counts for one transfer, so this one cannot start again.
+        isOneTime && (isClosed(error) || error.reason in strangers) -> failed("${error.message} $NEW_CODE")
+        isClosed(error) -> when (direction) {
+            // Sending again needs a new ID.
             TransferDirection.Send -> TransferOutcome.Hold(stopped(error.message).copy(id = newId()))
             TransferDirection.Receive -> failed(error.message)
         }
@@ -112,28 +110,32 @@ data class TransferJob(
         else -> TransferEnd(TransferResult.Failed, note = problem.substringBefore(" Retry "))
     }
 
+    /** The ID is over for both devices. The relay also takes only one version of a file under it. */
+    private fun isClosed(error: CoreError) =
+        error.reason in closedForGood || (direction == TransferDirection.Send && (error.code == "integrity" || error.reason == "conflict"))
+
     private fun failed(note: String) = TransferOutcome.Drop(TransferEnd(TransferResult.Failed, "$title: $note", note))
 
     companion object {
-        /** Clipboard content travels as a file with this name. */
+        /** Name of the file with the formats of a clipboard item. */
         const val BUNDLE_NAME = "sendcopy-clipboard.scclip"
 
         private val RESUME_WINDOW: Duration = Duration.ofHours(1)
-        private val connectionTrouble = setOf("transport", "disconnected", "timeout", "retry_later", "busy")
-        private const val CODE_ENDED = "claim_unavailable"
         private const val NEW_CODE = "Create a new code to send it again."
-        private val closedForGood = setOf("declined", "peer_cancelled", "not_accepted", "expired", "unavailable")
+        private val closedForGood = setOf("declined", "peer_cancelled", "not_accepted", "expired", "unavailable", "removed")
+        /** The devices do not know each other any more. */
+        private val strangers = setOf("unknown_device", "not_authorized")
 
         fun newId() = UUID.randomUUID().toString()
 
-        fun send(path: String, name: String, peer: Peer, server: String, now: Instant) = TransferJob(
-            id = newId(), server = server, direction = TransferDirection.Send, path = path, name = name, peerId = peer.id, peerName = peer.name,
-            started = now, route = peer.route,
+        fun send(path: String, name: String, isClipboard: Boolean, peer: Peer, server: String, now: Instant) = TransferJob(
+            id = newId(), server = server, direction = TransferDirection.Send, path = path, name = name, isClipboard = isClipboard,
+            peerId = peer.id, peerName = peer.name, started = now,
         )
 
         fun receive(offer: IncomingOffer, server: String, path: String, now: Instant) = TransferJob(
-            id = offer.transferId, server = server, direction = TransferDirection.Receive, path = path, name = offer.fileName,
-            peerId = offer.senderId, peerName = offer.senderName, started = now, route = offer.route, offer = offer.raw,
+            id = offer.transferId, server = server, direction = TransferDirection.Receive, path = path, name = offer.fileName, isClipboard = offer.isClipboard,
+            peerId = offer.senderId, peerName = offer.senderName, started = now, size = offer.fileSize,
         )
     }
 }

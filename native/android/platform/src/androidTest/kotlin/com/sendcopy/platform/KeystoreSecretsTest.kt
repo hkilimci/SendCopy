@@ -25,15 +25,15 @@ class KeystoreSecretsTest {
 
     @Test
     fun secretSurvivesARestartAndIsNotReadableOnTheDisk() {
-        assertNull(open().read("pairing:https://relay.example/a?b"))
-        open().write("pairing:https://relay.example/a?b", "one two".encodeToByteArray())
-        open().write("pairing:https://relay.example/a?b", "three four".encodeToByteArray())
-        assertEquals("three four", open().read("pairing:https://relay.example/a?b")?.decodeToString())
+        assertNull(open().read("https://relay.example/a?b"))
+        open().write("https://relay.example/a?b", "one two".encodeToByteArray())
+        open().write("https://relay.example/a?b", "three four".encodeToByteArray())
+        assertEquals("three four", open().read("https://relay.example/a?b")?.decodeToString())
         val file = folder.listFiles()!!.single()
         assertFalse("three" in file.readBytes().decodeToString() || "relay" in file.name)
-        open().remove("pairing:https://relay.example/a?b")
+        open().remove("https://relay.example/a?b")
         open().remove("never saved")
-        assertNull(open().read("pairing:https://relay.example/a?b"))
+        assertNull(open().read("https://relay.example/a?b"))
     }
 
     @Test

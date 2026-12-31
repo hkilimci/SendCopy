@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sendcopy.presentation.AppModel
+import com.sendcopy.presentation.AutoSendModel
 import com.sendcopy.presentation.SettingsModel
 import com.sendcopy.presentation.Texts
 import com.sendcopy.presentation.UpdateStatus
@@ -36,6 +38,9 @@ fun SettingsScreen(model: AppModel, phone: Phone, close: () -> Unit) {
     val settings by model.settings.state.collectAsStateWithLifecycle()
     val canRename by model.settings.canRename.collectAsStateWithLifecycle()
     val hasNotifications by phone.hasNotifications.collectAsStateWithLifecycle()
+    val codes by model.autoSend.state.collectAsStateWithLifecycle()
+    var showsCodes by rememberSaveable { mutableStateOf(false) }
+    if (showsCodes) return CodesScreen(model, phone) { showsCodes = false }
     var isChoosingDays by remember { mutableStateOf(false) }
     var isChoosingAppearance by remember { mutableStateOf(false) }
     if (isChoosingDays) ChoiceDialog("Keep items for", SettingsModel.KEEP_CHOICES, settings.keepDays, Texts::keepDays, { "keep.$it" }, model.settings::keepDays) { isChoosingDays = false }
@@ -57,6 +62,7 @@ fun SettingsScreen(model: AppModel, phone: Phone, close: () -> Unit) {
             Line()
             SwitchCell("Copy received items", "copyReceived", settings.copiesReceived, model.settings::copyReceived)
         }
+        Group(footer = AutoSendModel.HELP) { ValueCell("Send verification codes", codes.summary, "codes") { showsCodes = true } }
         Group(footer = "Your devices can send to this phone at any time. This uses more battery.") {
             SwitchCell("Stay reachable", "stayReachable", settings.staysReachable, model.settings::stayReachable)
             // Some phones end apps in the background.
@@ -165,11 +171,4 @@ private fun ValueCell(text: String, value: String, tag: String, choose: () -> Un
         Text(text, Modifier.weight(1f))
         hint()
     }
-}
-
-/** A line that leads to the settings of Android. */
-@Composable
-private fun LinkCell(text: String, tag: String, open: () -> Unit) = Cell(Modifier.testTag(tag), open) {
-    Text(text, Modifier.weight(1f))
-    Icon(painterResource(R.drawable.ic_chevron), null, tint = MaterialTheme.colorScheme.outline)
 }

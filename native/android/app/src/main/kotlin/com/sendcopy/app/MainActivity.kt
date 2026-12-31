@@ -3,15 +3,18 @@ package com.sendcopy.app
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import com.sendcopy.domain.StoredFile
+import com.sendcopy.platform.CodeListener
 import com.sendcopy.platform.Host
 import com.sendcopy.platform.PhoneNotifications
 import com.sendcopy.platform.ShareMenu
@@ -33,6 +36,7 @@ class MainActivity : ComponentActivity(), Phone {
             if (peer != null) it.send.sendTo(peer)
         }
     }
+    private val pairing = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { host.codeAccess.update() }
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { updateNotifications() }
 
     override val hasNotifications = MutableStateFlow(true)
@@ -54,6 +58,7 @@ class MainActivity : ComponentActivity(), Phone {
     override fun onResume() {
         super.onResume()
         updateNotifications()
+        host.codeAccess.update()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -93,13 +98,27 @@ class MainActivity : ComponentActivity(), Phone {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }
 
+    override fun openCodeAccess() = start(NO_SETTINGS) {
+        val list = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        val page = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) list else Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+            .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, CodeListener.component(this).flattenToString())
+        // Some phones have only the list of all apps.
+        try { startActivity(page) } catch (_: ActivityNotFoundException) { startActivity(list) }
+    }
+
+    override fun pairComputer() {
+        // Older versions of Android do not ask for it, and the page does not offer it there.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        host.codeAccess.pair({ pairing.launch(IntentSenderRequest.Builder(it).build()) }) { problem -> withModel { it.activity.note(problem) } }
+    }
+
     override fun openPrivacyPolicy() = start("Open $PRIVACY_POLICY in a browser.") { startActivity(Intent(Intent.ACTION_VIEW, PRIVACY_POLICY.toUri())) }
 
     private fun receive(intent: Intent) {
         // The list of recent apps starts an app with its old intent.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         withModel { model ->
-            if (intent.getBooleanExtra(PhoneNotifications.EXTRA_SHOW_TRANSFERS, false)) model.show(Section.Transfers)
+            Section.entries.find { it.name == intent.getStringExtra(PhoneNotifications.EXTRA_SECTION) }?.let(model::show)
             menu.read(intent)?.let(model.send::begin)
         }
     }

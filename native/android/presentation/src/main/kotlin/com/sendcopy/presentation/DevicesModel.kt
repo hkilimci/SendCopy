@@ -1,10 +1,12 @@
 package com.sendcopy.presentation
 
-import com.sendcopy.domain.JoinRequest
-import com.sendcopy.domain.Peer
+import com.sendcopy.domain.DeviceGroup
+import com.sendcopy.domain.Newcomer
 import com.sendcopy.domain.PairingWords
+import com.sendcopy.domain.Peer
 import com.sendcopy.domain.RelayAddress
 import com.sendcopy.session.ConnectionState
+import com.sendcopy.session.CoreFailure
 import com.sendcopy.session.RelaySession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 /** Another device that this phone can send to. */
 data class PeerRow(val id: String, val name: String, val detail: String, val isOnline: Boolean, val isPhone: Boolean = false) {
     internal constructor(peer: Peer) : this(
-        peer.id, peer.name, if (peer.isOnline) Texts.platform(peer.platform) else "${Texts.platform(peer.platform)} · offline", peer.isOnline,
+        peer.id, peer.name, "${Texts.platform(peer.platform)}${if (peer.isOnline) "" else " · offline"}", peer.isOnline,
         peer.platform.lowercase() in setOf("android", "ios"),
     )
 }
@@ -28,28 +30,40 @@ data class ConnectionUi(
 
 /** The group of this phone. */
 sealed interface GroupUi {
-    /** The group is known only while the phone is connected. */
-    data object Unknown : GroupUi
+    /** The phone is not connected, so nobody can be reached. */
+    data class Unknown(/** The user can leave the group without the relay. */ val canForget: Boolean = false) : GroupUi
     data object None : GroupUi
-    /** A member of the group must accept this phone first. */
-    data class Waiting(val pairingCode: String) : GroupUi
-    data class Member(val pairingCode: String, val peers: List<PeerRow>) : GroupUi
+    data class Member(
+        val peers: List<PeerRow>,
+        /** Why nothing can be sent to the group now. */
+        val problem: String? = null,
+    ) : GroupUi
 }
 
-/** A device that wants to join the group. */
-data class JoinRow(val id: String, val name: String, val detail: String) {
-    internal constructor(request: JoinRequest) : this(request.deviceId, request.name, Texts.platform(request.platform))
+/** A device that has just joined the group. */
+data class NewcomerRow(
+    val id: String,
+    val text: String,
+    /** This phone added it. */
+    val canUndo: Boolean,
+) {
+    internal constructor(device: Newcomer) : this(device.id, "${device.name} joined your group." + device.addedBy?.let { " $it added it." }.orEmpty(), device.addedBy == null)
 }
+
+/** A question that the user has to answer before SendCopy goes on. */
+data class DeviceQuestion(val title: String, val text: String, val button: String)
 
 /** The connection to the relay, and the group of this phone. */
 class DevicesModel internal constructor(
     private val session: RelaySession,
     private val activity: Activity,
+    private val meetings: MeetingsModel,
     scope: CoroutineScope,
 ) {
     // Text fields have a state of their own, because a delayed one would move the cursor while the user types.
     private val server = MutableStateFlow(session.settings.value.run { ownServer.ifEmpty { this.server.takeIf { it != RelayAddress.SENDCOPY }.orEmpty() } })
     private val ownRelay = MutableStateFlow(session.settings.value.server.let { it.isNotEmpty() && it != RelayAddress.SENDCOPY })
+    private val canForget = MutableStateFlow(false)
     private val words = List(PairingWords.COUNT) { MutableStateFlow("") }
 
     /** False uses the relay of SendCopy. */
@@ -74,19 +88,26 @@ class DevicesModel internal constructor(
         ConnectionUi(text, session.state.value == ConnectionState.Online, isWanted)
     }
 
-    val group: StateFlow<GroupUi> = scope.derive(session.state, session.pairingCode, session.joining, session.peers) {
-        val code = session.pairingCode.value
-        val joining = session.joining.value
+    val group: StateFlow<GroupUi> = scope.derive(session.state, session.devices.list) {
+        val group = session.devices.list.value.group
         when {
-            session.state.value != ConnectionState.Online -> GroupUi.Unknown
-            code != null -> GroupUi.Member(code, session.peers.value.map(::PeerRow))
-            joining != null -> GroupUi.Waiting(joining)
+            session.state.value != ConnectionState.Online -> GroupUi.Unknown(canForget = session.state.value == ConnectionState.Reconnecting && group != null)
+            group != null -> GroupUi.Member(group.members.map(::PeerRow), problem(group))
             else -> GroupUi.None
         }
     }
 
-    /** Devices that wait for the answer of a member. */
-    val requests: StateFlow<List<JoinRow>> = scope.derive(session.joinRequests) { session.joinRequests.value.map(::JoinRow) }
+    /** Devices that joined the group since the user last looked. */
+    val newcomers: StateFlow<List<NewcomerRow>> = scope.derive(session.devices.newcomers) { session.devices.newcomers.value.map(::NewcomerRow) }
+
+    /** Null when there is nothing to ask. */
+    val question: StateFlow<DeviceQuestion?> = scope.derive(session.isDamaged, canForget) {
+        when {
+            session.isDamaged.value -> DeviceQuestion("Start again as a new device?", "SendCopy cannot open the keys of this device. It then has to join its group again. Your history stays.", "Start again")
+            canForget.value -> DeviceQuestion("The relay did not answer", "Forget the group only on this device?", "Forget")
+            else -> null
+        }
+    }
 
     val canJoin: StateFlow<Boolean> = scope.derive(*words.toTypedArray(), activity.current) { pairing.isComplete && activity.current.value == null }
 
@@ -109,12 +130,6 @@ class DevicesModel internal constructor(
         return typed.next
     }
 
-    /** The user scanned the QR code of another device. */
-    fun scanned(text: String) {
-        pairing = PairingWords.parse(text) ?: return activity.note("This is not a pairing code of SendCopy.")
-        joinGroup()
-    }
-
     fun connect() = activity.run("Connecting…", "Connected.") {
         if (ownRelay.value) {
             session.connect(server.value)
@@ -124,31 +139,60 @@ class DevicesModel internal constructor(
     }
 
     fun disconnect() = activity.run("Disconnecting…", "Disconnected.") { session.disconnect() }
-    fun createGroup() = activity.run("Creating a group…", "Enter the pairing code on your other device, then accept it here.") { session.createGroup() }
-    fun leaveGroup() = activity.run("Leaving the group…", "This phone left the group.") { session.leaveGroup() }
+    fun createGroup() = activity.run("Creating a group…", "Your group is ready. Add your other devices now.") { session.devices.createGroup() }
 
-    fun joinGroup() {
-        val typed = pairing
-        if (!typed.isComplete) return
-        activity.run("Joining the group…") {
-            val isMember = session.joinGroup(typed.code)
-            pairing = PairingWords()
-            activity.note(if (isMember) "This phone joined the group." else "Accept this phone on any device of the group.")
+    fun leaveGroup() = activity.run("Leaving the group…", "This phone left the group.") {
+        try {
+            session.devices.leaveGroup()
+        } catch (failure: CoreFailure) {
+            canForget.value = true
+            throw failure
         }
     }
 
-    fun cancelJoin() = activity.run("Cancelling…", "Request cancelled.") { session.cancelJoin() }
+    /** For a relay that does not answer. It asks first. */
+    fun forgetGroup() {
+        canForget.value = true
+    }
 
-    /** Lets a device into the group, or refuses it. */
-    fun answer(id: String, accept: Boolean) {
-        val request = session.joinRequests.value.find { it.deviceId == id }
-        // A notification can show a request that another member already answered.
-        if (request == null) return activity.note("This request is no longer waiting.")
-        activity.attempt(if (accept) "${request.name} can join now." else "${request.name} was declined.") { session.answerJoin(request, accept) }
+    /** The answer to [question]. */
+    fun answer(isYes: Boolean) {
+        val isDamaged = session.isDamaged.value
+        if (!isDamaged) canForget.value = false
+        when {
+            isDamaged && isYes -> activity.run("Starting again…", "This is a new device now.") { session.startAgain() }
+            // Another attempt would end with the same question.
+            isDamaged -> activity.attempt { session.disconnect() }
+            isYes -> activity.run("Forgetting the group…", "This phone forgot the group.") { session.devices.forgetGroup() }
+        }
+    }
+
+    /** Asks to join the group with the typed words. */
+    fun joinGroup() {
+        val typed = pairing
+        if (typed.isComplete) meetings.enter(typed.code) { pairing = PairingWords() }
+    }
+
+    fun undo(id: String) {
+        val device = session.devices.newcomers.value.find { it.id == id } ?: return
+        activity.run("Removing ${device.name}…", "${device.name} was removed.") { session.devices.undoJoin(device) }
+    }
+
+    /** The user has seen it. */
+    fun dismiss(id: String) {
+        session.devices.newcomers.value.find { it.id == id }?.let(session.devices::dismiss)
     }
 
     fun remove(id: String) {
-        val peer = session.peers.value.find { it.id == id } ?: return
-        activity.run("Removing ${peer.name}…", "${peer.name} was removed.") { session.removeDevice(peer) }
+        val peer = session.devices.list.value.group?.members?.find { it.id == id } ?: return
+        activity.run("Removing ${peer.name}…", "${peer.name} was removed.") { session.devices.remove(peer) }
+    }
+
+    private companion object {
+        fun problem(group: DeviceGroup): String? {
+            val warning = group.warning ?: return if (group.isStopped) "Checking the group…" else null
+            return warning.deviceName?.let { "$it knows a different version of this group, so nothing is sent. Leave the group on one of the two devices and join again." }
+                ?: "The devices of this group do not agree on its members, so nothing is sent. Leave the group and join again."
+        }
     }
 }

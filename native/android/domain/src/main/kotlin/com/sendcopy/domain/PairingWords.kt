@@ -25,11 +25,5 @@ data class PairingWords(val words: List<String> = List(COUNT) { "" }) {
     companion object {
         const val COUNT = 4
         private val SEPARATOR = Regex("[^\\p{L}]")
-
-        /** Null when [text] is not a pairing code. */
-        fun parse(text: String): PairingWords? {
-            val words = text.trim().lowercase().split(Regex("[\\s-]+"))
-            return PairingWords(words).takeIf { words.size == COUNT && words.all { word -> word.isNotEmpty() && word.all(Char::isLetter) } }
-        }
     }
 }

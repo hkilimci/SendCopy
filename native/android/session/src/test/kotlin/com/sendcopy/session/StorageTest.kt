@@ -7,7 +7,6 @@ import com.sendcopy.domain.ClipPart
 import com.sendcopy.domain.StoredFile
 import com.sendcopy.domain.TransferDirection
 import com.sendcopy.domain.TransferJob
-import com.sendcopy.domain.TransferRoute
 import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -53,22 +52,17 @@ class StorageTest {
     }
 
     @Test
-    fun `Identity is created once`() {
+    fun `Seed is created once`() {
         val seed = ByteArray(32) { it.toByte() }
-        val identity = DeviceIdentity.loadOrCreate(secrets) { seed }
-        val again = DeviceIdentity.loadOrCreate(secrets) { error("A second identity") }
-        assertEquals(identity.id, again.id)
-        assertContentEquals(seed, again.seed)
+        assertContentEquals(seed, DeviceSeed.loadOrCreate(secrets) { seed })
+        assertContentEquals(seed, DeviceSeed.loadOrCreate(secrets) { error("A second seed") })
     }
 
     @Test
-    fun `Damaged identity is reported without its content`() {
-        for (damaged in listOf("""{"id":"x","seed":[1]}""", """{"id":"private-id","seed":""", "")) {
-            secrets.write("identity", damaged.encodeToByteArray())
-            val error = assertFailsWith<IOException> { DeviceIdentity.loadOrCreate(secrets) { ByteArray(32) } }
-            assertEquals("The saved identity is not valid.", error.message)
-            assertNull(error.cause)
-        }
+    fun `Damaged seed is not replaced`() {
+        secrets.write("device-seed", ByteArray(31))
+        assertFailsWith<IOException> { DeviceSeed.loadOrCreate(secrets) { ByteArray(32) } }
+        assertEquals(31, secrets.values["device-seed"]?.size)
     }
 
     @Test
@@ -159,8 +153,8 @@ class StorageTest {
     @Test
     fun `Transfers return with every field`() {
         val job = TransferJob(
-            "1", "s", TransferDirection.Receive, "p", "n", "x", "X", Instant.parse("2026-12-23T09:00:00Z"),
-            TransferRoute.OneTime, "123456", "{}", StoredFile("content://1", "n"), isSaved = true, problem = "why",
+            "1", "s", TransferDirection.Receive, "p", "n", isClipboard = true, "x", "X", Instant.parse("2026-12-23T09:00:00Z"),
+            isOneTime = true, size = 5, StoredFile("content://1", "n"), isSaved = true, problem = "why",
         )
         open().saveJson("transfers", listOf(job))
         assertEquals(listOf(job), open().loadJson<List<TransferJob>>("transfers"))

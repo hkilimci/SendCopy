@@ -49,6 +49,8 @@ class HostTest {
         private val saved = mutableMapOf<String, ByteArray>()
         lateinit var session: RelaySession
 
+        val peers get() = session.devices.list.value.group?.members.orEmpty()
+
         suspend fun start() {
             val secrets = object : SecretStore {
                 override fun read(name: String) = saved[name]
@@ -82,35 +84,31 @@ class HostTest {
         val other = OtherDevice(scope, server)
         var activity: Activity = openActivity()
 
-        // The phone asks to join the group of the other device, which accepts it.
+        // The phone joins the group of the other device with its QR code.
         onMain {
             other.start()
-            other.session.createGroup()
+            other.session.devices.createGroup()
+            other.session.meetings.showGroupCode()
             model.devices.useOwnRelay(true)
             model.devices.typeServer(server)
             model.devices.connect()
         }
         waitFor("connection") { model.devices.connection.value.isOnline && model.activity.current.value == null }
-        onMain {
-            model.devices.typeWord(0, other.session.pairingCode.value!!)
-            model.devices.joinGroup()
-        }
-        waitFor("join request") { other.session.joinRequests.value.size == 1 }
-        onMain { other.session.answerJoin(other.session.joinRequests.value.single(), true) }
-        waitFor("devices") { (model.devices.group.value as? GroupUi.Member)?.peers?.size == 1 && other.session.peers.value.size == 1 }
+        onMain { model.meetings.scanned(other.session.meetings.groupCode.value!!.qr) }
+        waitFor("devices") { (model.devices.group.value as? GroupUi.Member)?.peers?.singleOrNull()?.isOnline == true && other.peers.singleOrNull()?.isOnline == true }
 
         // "Stay reachable" starts the service while the app is visible, and it lives on without a screen.
         onMain { model.settings.stayReachable(true) }
         waitFor("service") { title(service) == "Ready to receive" }
         close(activity)
-        waitFor("rest") { !other.session.peers.value.isEmpty() && notification(1) == null }
+        waitFor("rest") { !other.peers.isEmpty() && notification(1) == null }
         Thread.sleep(35_000)
         assertTrue(onMain { model.devices.connection.value.isOnline }, "The hidden app lost its connection.")
 
         // A file of the group arrives without a question.
         val content = Random.nextBytes(3_000_000)
         val name = "host-${System.nanoTime()}.bin"
-        onMain { other.session.send(SharedContent(files = listOf(other.file(name, content))), other.session.peers.value.single()) }
+        onMain { other.session.send(SharedContent(files = listOf(other.file(name, content))), other.peers.single()) }
         waitFor("file") { model.history.state.value.rows.any { it.title == name } }
         val entry = model.history.state.value.rows.first { it.title == name }.let { model.history.entry(it.id)!! }
         assertEquals(ClipKind.File, entry.kind)
@@ -121,7 +119,7 @@ class HostTest {
 
         // Clipboard content of the group arrives in the same way.
         val text = "hello-${System.nanoTime()}"
-        onMain { other.session.send(SharedContent(text), other.session.peers.value.single()) }
+        onMain { other.session.send(SharedContent(text), other.peers.single()) }
         waitFor("clipboard") { model.history.state.value.rows.any { it.title == text } }
 
         // The phone sends a file from the share menu.

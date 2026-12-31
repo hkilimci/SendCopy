@@ -1,14 +1,16 @@
 package com.sendcopy.session
 
 import com.sendcopy.core.NativeCore
+import com.sendcopy.domain.BackgroundWork
 import com.sendcopy.domain.ClipEntry
 import com.sendcopy.domain.ClipFormat
 import com.sendcopy.domain.ClipHistory
 import com.sendcopy.domain.ClipPart
 import com.sendcopy.domain.ConnectionNeed
-import com.sendcopy.domain.DeviceRule
+import com.sendcopy.domain.Delivery
 import com.sendcopy.domain.GroupText
-import com.sendcopy.domain.JoinRequest
+import com.sendcopy.domain.MeetingPurpose
+import com.sendcopy.domain.MeetingRole
 import com.sendcopy.domain.PastTransfer
 import com.sendcopy.domain.Peer
 import com.sendcopy.domain.PngImage
@@ -39,8 +41,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.put
 
 /** `Reconnecting` means that the core restores a lost connection on its own. */
@@ -70,17 +70,21 @@ data class SessionSettings(
     val copiesReceived: Boolean = true,
     /** Suggestions to save a device that the user does not want to see again. */
     val dismissedContacts: Set<String> = emptySet(),
-    /** A known device can send to this phone. The relay has the list, but this must be known also without a connection. */
-    val hasKnownSenders: Boolean = false,
+    /** Another device can send to this phone. Only a connected core knows the devices, but this must be known before. */
+    val hasSenders: Boolean = false,
+    /** Send the verification codes of messages to [codeReceivers]. */
+    val sendsCodes: Boolean = false,
+    /** IDs of computers in the group. */
+    val codeReceivers: Set<String> = emptySet(),
     /** Look for a newer version of the app once a day. */
     val checksForUpdates: Boolean = true,
 )
 
-/** Text that another device wants to put into the history. */
+/** Text that another device wants to put into the history. It waits until the connection ends. */
 data class TextOffer(val id: String, val text: String, val senderName: String)
 
 /**
- * The connection to the relay and the group of this device. It owns all other parts of the session.
+ * The connection to the relay. It owns all other parts of the session.
  *
  * The app has one session, not one for each screen. Every call is made on the main thread, and all
  * state changes happen there, so nothing here needs a lock. Suspending calls finish also when their
@@ -88,7 +92,6 @@ data class TextOffer(val id: String, val text: String, val senderName: String)
  */
 class RelaySession private constructor(
     private val options: SessionOptions,
-    private val secrets: SecretStore,
     private val core: Core,
     private val files: PhoneFiles,
     private val clock: Clock,
@@ -98,34 +101,25 @@ class RelaySession private constructor(
 ) {
     /** What [open] read from the disk. */
     private class Stored(
-        val vault: Vault, val identity: DeviceIdentity, val settings: SessionSettings, val store: HistoryStore,
-        val history: ClipHistory, val jobs: List<TransferJob>, val recent: List<PastTransfer>, val isGroupMember: Boolean,
+        val vault: Vault, val seed: ByteArray, val settings: SessionSettings, val store: HistoryStore,
+        val history: ClipHistory, val jobs: List<TransferJob>, val recent: List<PastTransfer>, val closing: List<ClosedTransfer>,
     )
 
     private val background = Background(scope)
     private val settingsState = MutableStateFlow(stored.settings)
     private val settingsWriter = StateWriter(settingsState, io) { stored.vault.saveJson(SETTINGS, it) }
     private val connectionState = MutableStateFlow(ConnectionState.Disconnected)
-    private val code = MutableStateFlow<String?>(null)
-    private val joinCode = MutableStateFlow<String?>(null)
-    private val requestList = MutableStateFlow(emptyList<JoinRequest>())
-    private val peerList = MutableStateFlow(emptyList<Peer>())
-    private val incomingText = MutableStateFlow<TextOffer?>(null)
+    private val damagedState = MutableStateFlow(false)
+    private val incomingTexts = MutableStateFlow(emptyList<TextOffer>())
     private val needState = MutableStateFlow(ConnectionNeed(isAppVisible = false, work = emptySet()))
 
     private val wantedRelay = MutableStateFlow(stored.settings.server.takeIf { stored.settings.autoConnect && it.isNotEmpty() })
     private var wanted by wantedRelay::value
-    /** Known also without a connection. */
-    private var isGroupMember = stored.isGroupMember
     private var isAppVisible = false
     private var offlineSince: Instant? = clock.instant()
     private var unneededSince: Instant? = null
     private var nextConnect = Instant.MIN
     private var nextExpiry = Instant.MIN
-    private var nextJoinCheck = Instant.MIN
-    /** Until then a hidden phone stays connected for the answer of the group. */
-    private var joinPatienceEnd = Instant.MIN
-    private var nextRequestCheck = Instant.MIN
     private val groupText = GroupText()
     /** Copied text that no device of the group could receive yet. */
     private var copiedText: String? = null
@@ -139,15 +133,19 @@ class RelaySession private constructor(
 
     val history = HistoryLibrary(stored.store, stored.history, files, clock, io, background)
     private val received = ReceivedClips(settingsState, groupText)
-    val transfers = TransferManager(core, stored.vault, history, files, clock, io, background, received, stored.jobs, stored.recent)
-    val codes = OneTimeCodes(core, transfers, clock, background)
-    val known = KnownDevices(core, background) { devices ->
-        val hasSenders = devices.any { it.rule != DeviceRule.OneTimeCode }
-        if (hasSenders != settingsState.value.hasKnownSenders) applySettings { it.copy(hasKnownSenders = hasSenders) }
+    val transfers = TransferManager(core, stored.vault, history, files, clock, io, background, received, stored.jobs, stored.recent, stored.closing)
+    val devices: Devices = Devices(core, background) { list ->
+        meetings.follow(list.group)
+        val members = list.group?.members.orEmpty().map { it.id }.toSet()
+        // A computer that left the group gets no codes, also after it came back.
+        val change = { it: SessionSettings -> it.copy(hasSenders = list.hasSenders, codeReceivers = it.codeReceivers.intersect(members)) }
+        if (change(settingsState.value) != settingsState.value) applySettings(change)
+        background.launch { sendCopiedText() }
     }
-
-    /** Messages for the user about what happened in the background. */
+    val meetings: Meetings = Meetings(core, clock, background, ::meetingOver)
+    val codes: OneTimeCodes = OneTimeCodes(core, transfers, meetings, clock, background)
     val traffic = RelayTraffic(core, background)
+    /** Messages for the user about what happened in the background. */
     val notices: SharedFlow<String> = background.notices
     val settings: StateFlow<SessionSettings> = settingsState.asStateFlow()
     val state: StateFlow<ConnectionState> = connectionState.asStateFlow()
@@ -155,18 +153,17 @@ class RelaySession private constructor(
     val relay: StateFlow<String?> = wantedRelay.asStateFlow()
     /** The foreground service runs while this needs it. */
     val need: StateFlow<ConnectionNeed> = needState.asStateFlow()
-    /** Null when this device is not in a group or not connected. */
-    val pairingCode: StateFlow<String?> = code.asStateFlow()
-    /** The pairing code of the group that this phone asked to join. */
-    val joining: StateFlow<String?> = joinCode.asStateFlow()
-    /** Devices that want to join the group of this phone. */
-    val joinRequests: StateFlow<List<JoinRequest>> = requestList.asStateFlow()
+    /** The core cannot read the keys of this device. Only [startAgain] or [disconnect] goes on. */
+    val isDamaged: StateFlow<Boolean> = damagedState.asStateFlow()
     /** Received content that belongs on the clipboard of the phone now. It is already in the history. */
     val toCopy: SharedFlow<ClipEntry> = received.toCopy
-    /** The other devices of the group. */
-    val peers: StateFlow<List<Peer>> = peerList.asStateFlow()
-    val textOffer: StateFlow<TextOffer?> = incomingText.asStateFlow()
-    private var textOfferEnd = Instant.MAX
+    /** Texts that wait for an answer, the oldest first. */
+    val textOffers: StateFlow<List<TextOffer>> = incomingTexts.asStateFlow()
+    private var textPatienceEnd = Instant.MIN
+    val autoSend = AutoSend(core, settings, devices.list, relay, state, clock, background) {
+        nextConnect = Instant.MIN
+        tick()
+    }
     /** What the other devices call this phone. */
     val deviceName get() = settingsState.value.deviceName.ifEmpty { options.deviceName }
 
@@ -185,7 +182,6 @@ class RelaySession private constructor(
     fun tick() {
         val now = clock.instant()
         if (now >= nextExpiry) expireHistory()
-        if (now >= textOfferEnd) incomingText.value = null
         updateNeed(now)
         if (shouldConnect(now) || shouldRest(now)) background.launch {
             // An action of the user can come first.
@@ -193,27 +189,28 @@ class RelaySession private constructor(
             if (server != null && shouldConnect(now)) retryConnect(server)
             else if (shouldRest(now)) exclusive { detach() }
         }
-        if (connectionState.value == ConnectionState.Online) {
-            codes.tick()
-            // The relay also announces both, but an announcement can get lost.
-            if (joinCode.value != null && now >= nextJoinCheck) background.launch { checkJoin() }
-            if (code.value != null && now >= nextRequestCheck) background.launch { refreshJoinRequests() }
-        }
+        if (connectionState.value == ConnectionState.Online) meetings.tick()
+        // The time of a code also ends without a connection.
+        codes.tick()
         transfers.tick()
+        autoSend.tick()
     }
 
     suspend fun changeSettings(change: (SessionSettings) -> SessionSettings) = background.complete { applySettings(change) }
 
-    /** Connects to a relay and returns to the group of this device there. If it fails, [tick] tries again until [disconnect]. */
+    /** Connects to a relay. If it fails, [tick] tries again until [disconnect]. */
     suspend fun connect(server: String) = background.complete { exclusive { attach(server) } }
+
+    /** Begins as a new device after [isDamaged]. Its group and its saved devices are lost. */
+    suspend fun startAgain() = background.complete { exclusive { attach(wanted ?: return@exclusive, reset = true) } }
 
     /** Also ends an attempt to connect, because that can take long while the relay does not answer. */
     suspend fun disconnect() = background.complete { if (connectionState.value == ConnectionState.Connecting) end() else exclusive(::end) }
 
     private suspend fun end() {
         wanted = null
-        joinCode.value = null
-        transfers.consent.withdraw()
+        damagedState.value = false
+        transfers.withdrawConsent()
         detach()
         applySettings { it.copy(autoConnect = false) }
     }
@@ -229,90 +226,23 @@ class RelaySession private constructor(
     /** The core signs in again with the name that it knows, so a name that the user changed meanwhile has to follow. */
     private suspend fun announce(name: String) {
         if (name == announcedName) return
-        core.call(request("update_device_info") {
+        core.call(request("rename") {
             put("deviceName", name)
             put("platform", "android")
         })
         announcedName = name
     }
 
-    /** Creates a group with a new pairing code. Each device that enters the code needs the yes of a member. */
-    suspend fun createGroup() = background.complete {
-        exclusive {
-            requireGroup(false)
-            val created = core.call(request("generate_pairing_code") { put("approval", true) })
-            pair(created.text("pairingCode") ?: throw SessionException("The relay sent no pairing code."))
-        }
-    }
-
-    /** Returns false when a member of the group must accept this phone first. [joining] then has the code, and the phone joins by itself. */
-    suspend fun joinGroup(pairingCode: String): Boolean = background.complete {
-        var isMember = false
-        exclusive {
-            requireGroup(false)
-            val typed = pairingCode.trim().lowercase()
-            try {
-                pair(typed)
-                isMember = true
-            } catch (failure: CoreFailure) {
-                if (failure.error.reason != APPROVAL_REQUIRED) throw failure
-                nextJoinCheck = clock.instant() + JOIN_PAUSE
-                waitForApproval(typed)
-            }
-        }
-        isMember
-    }
-
-    /** Withdraws the request of [joinGroup]. */
-    suspend fun cancelJoin() = background.complete {
-        waitForApproval(null)
-        core.call(request("cancel_join"))
-    }
-
-    /** The answer can take a while, so the request also survives the end of the app. */
-    private suspend fun waitForApproval(pairingCode: String?) {
-        val secret = joinSecret(wanted ?: return)
-        joinCode.value = pairingCode
-        joinPatienceEnd = clock.instant() + JOIN_PATIENCE
-        withContext(io) { if (pairingCode == null) secrets.remove(secret) else secrets.write(secret, pairingCode.encodeToByteArray()) }
-    }
-
-    /** Any member can answer. */
-    suspend fun answerJoin(request: JoinRequest, accept: Boolean) = background.complete {
-        try {
-            core.call(request("answer_join") {
-                put("deviceId", request.deviceId)
+    /** Accepted text arrives in the history. */
+    suspend fun answerText(offer: TextOffer, accept: Boolean) = background.complete {
+        if (offer in incomingTexts.value) {
+            // It is also over when the answer fails, because then the core does not have it any more.
+            incomingTexts.update { it - offer }
+            val answer = core.call(request("answer_text") {
+                put("messageId", offer.id)
                 put("accept", accept)
-            })
-            requestList.update { requests -> requests.filter { it.deviceId != request.deviceId } }
-        } finally {
-            background.launch { refreshJoinRequests() }
-        }
-    }
-
-    suspend fun leaveGroup() = background.complete {
-        exclusive {
-            requireGroup(true)
-            core.call(request("leave_group"))
-            forgetGroup()
-        }
-    }
-
-    suspend fun removeDevice(peer: Peer) = background.complete {
-        exclusive {
-            requireGroup(true)
-            core.call(request("remove_device") { put("deviceId", peer.id) })
-            peerList.update { peers -> peers.filter { it.id != peer.id } }
-        }
-    }
-
-    /** Answers [textOffer]. Accepted text arrives in the history. */
-    suspend fun answerText(accept: Boolean) = background.complete {
-        val offer = incomingText.value
-        if (offer != null) {
-            // It is also over when the answer fails, because then the relay has already dropped it.
-            incomingText.value = null
-            core.call(request(if (accept) "clipboard_accept" else "clipboard_reject") { put("offerId", offer.id) })
+            }, CoreLane.Own)
+            answer.text("text")?.let { receive(it, offer.senderName) }
         }
     }
 
@@ -352,34 +282,22 @@ class RelaySession private constructor(
         }
     }
 
-    private suspend fun attach(server: String) {
+    private suspend fun attach(server: String, reset: Boolean = false) {
         val address = RelayAddress.normalize(server) ?: throw SessionException("Enter a relay address with https://.")
         wanted = address
+        damagedState.value = false
         detach()
         connectionState.value = ConnectionState.Connecting
         val current = connection
-        // The core finishes an attempt even when the user disconnects meanwhile.
-        fun mustContinue() {
-            if (current != connection) throw SessionException("The connection was interrupted.")
-        }
         try {
             val name = deviceName
-            core.connect(RelayAddress.toConnect(address), stored.identity, name)
+            core.connect(CoreSettings(address, File(options.dataFolder, CORE_FOLDER), name, reset), stored.seed)
             announcedName = name
-            mustContinue()
-            val saved = withContext(io) { secrets.read(groupSecret(address)) }
-            val asked = if (saved == null) withContext(io) { secrets.read(joinSecret(address)) }?.decodeToString() else null
-            mustContinue()
-            isGroupMember = saved != null
-            if (asked != joinCode.value) {
-                joinCode.value = asked
-                joinPatienceEnd = clock.instant() + JOIN_PATIENCE
-            }
-            // Without this step the device would look connected but miss its group.
-            if (saved != null) reattach(saved.decodeToString())
-            mustContinue()
+            // The core finishes an attempt even when the user disconnects meanwhile.
+            if (current != connection) throw SessionException("The connection was interrupted.")
         } catch (error: Exception) {
             nextConnect = clock.instant() + CONNECT_PAUSE
+            if (current == connection && (error as? CoreFailure)?.error?.reason == STATE_DAMAGED) damagedState.value = true
             detach()
             throw error
         }
@@ -398,8 +316,8 @@ class RelaySession private constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            // The user ended the attempt, or already knows the problem.
-            if (wanted == null || error.text == connectProblem) return
+            // The user ended the attempt, has to answer a question, or already knows the problem.
+            if (wanted == null || damagedState.value || error.text == connectProblem) return
             connectProblem = error.text
             throw error
         }
@@ -407,8 +325,9 @@ class RelaySession private constructor(
 
     private suspend fun detach() {
         connection++
-        codes.cancel()
-        loseGroupState()
+        codes.end()
+        meetings.end()
+        incomingTexts.value = emptyList()
         goOffline(ConnectionState.Disconnected)
         // On its own thread, because the command thread may wait for the relay.
         core.call(request("disconnect"), CoreLane.Own)
@@ -433,124 +352,81 @@ class RelaySession private constructor(
         }
     }
 
+    /** One event after another, so that a later one never comes first. Nothing here may wait for the relay. */
     private suspend fun handle(name: String, data: JsonElement) {
         when (name) {
-            "core-offline" -> goOffline(ConnectionState.Reconnecting)
+            "core-offline" -> {
+                goOffline(ConnectionState.Reconnecting)
+                // The core still knows the group, and the user can forget it now.
+                devices.refresh()
+            }
             "core-resync" -> {
                 setState(ConnectionState.Online)
-                val group = code.value
-                if (data.text("membership") == "lost") loseGroup()
-                // Events got lost. The relay sends the device list again after this.
-                else if (data.text("cause") == "overflow" && group != null) background.launch { recover(group) }
                 refresh()
             }
-            "transfer-v2-offers" -> background.launch { transfers.refreshOffers() }
-            "devices-updated" -> {
-                peerList.value = ((data as? JsonObject)?.get("devices") as? JsonArray).orEmpty().mapNotNull(::parsePeer).filter { it.id != stored.identity.id }
-                background.launch { sendCopiedText() }
+            "devices-changed" -> devices.refresh()
+            "offers-changed" -> background.launch { transfers.refreshOffers() }
+            "requests-changed" -> meetings.refreshRequests()
+            "meeting" -> meetings.follow(data)
+            "member-added" -> devices.welcome(data)
+            "removed-from-group" -> {
+                background.notify(data.text("by")?.let { "$it removed this phone from the group." } ?: "This phone is no longer in the group.")
+                devices.refresh()
             }
-            "join-requests-changed" -> background.launch { refreshJoinRequests() }
-            "join-answered" -> background.launch { checkJoin() }
-            "known-devices-changed" -> background.launch { known.refresh() }
             "relay-usage-warning" -> traffic.warn(data)
-            "device-removed" -> {
-                // The message can be about a group that this device already left.
-                val group = code.value ?: return
-                if (data.text("pairingCode").let { it != null && it != group }) return
-                loseGroup()
-                background.launch { transfers.refreshOffers() }
+            "text" -> data.text("text")?.let { receive(it, senderName(data)) }
+            "text-waiting" -> {
+                val offer = TextOffer(data.text("messageId") ?: return, data.text("text").orEmpty(), senderName(data))
+                textPatienceEnd = clock.instant() + TEXT_PATIENCE
+                // The core keeps as many.
+                incomingTexts.update { (it + offer).takeLast(MAX_TEXTS) }
             }
-            "clipboard-update" -> {
-                val text = data.text("text")
-                if (text.isNullOrEmpty()) return
-                val sender = senderName(data)
-                val entry = ClipEntry.content(listOf(ClipPart.text(text)), sender, clock.instant())
-                history.add(entry)
-                received.accept(entry)
-                background.notify("Received text from $sender. ${received.hint}")
-            }
-            "clipboard-incoming" -> data.text("clipboardTransferId")?.let {
-                textOfferEnd = clock.instant() + TEXT_OFFER_TIME
-                incomingText.value = TextOffer(it, data.text("text").orEmpty(), senderName(data))
-            }
-            "one-time-file-ready-to-send" -> background.launch { codes.claimed(data) }
+            "text-answered" -> if (data.flag("accepted") == false) Delivery.Declined.problem(senderName(data))?.let(background::notify)
         }
     }
 
-    /** Events are only hints, so everything the relay knows is read again after a gap. */
-    private fun refresh() {
+    private fun receive(text: String, sender: String) {
+        if (text.isEmpty()) return
+        val entry = ClipEntry.content(listOf(ClipPart.text(text)), sender, clock.instant())
+        history.add(entry)
+        received.accept(entry)
+        background.notify("Received text from $sender. ${received.hint}")
+    }
+
+    private suspend fun meetingOver(end: MeetingEnd) {
+        val peer = end.peer
+        if (peer != null && end.purpose == MeetingPurpose.Transfer) {
+            // A new code brings back a suggestion that the user has dismissed.
+            if (peer.id in settingsState.value.dismissedContacts) applySettings { it.copy(dismissedContacts = it.dismissedContacts - peer.id) }
+        }
+        if (peer != null && end.role == MeetingRole.Guest) {
+            if (end.purpose == MeetingPurpose.Transfer) transfers.expect(peer.id)
+            background.notify(if (end.purpose == MeetingPurpose.Transfer) "Connected to ${peer.name}. The content arrives now." else "This phone is now in a group with ${peer.name}.")
+        }
+        codes.over(end)
+    }
+
+    /** Events are only hints, so everything is read again after a gap. */
+    private suspend fun refresh() {
         transfers.online(wanted ?: return)
-        nextJoinCheck = Instant.MIN
-        nextRequestCheck = Instant.MIN
+        devices.refresh()
+        meetings.refresh()
+        traffic.refresh()
         background.launch { announce(deviceName) }
-        background.launch { codes.check() }
-        background.launch { known.refresh() }
+        autoSend.tick()
     }
 
     private fun goOffline(state: ConnectionState) {
         transfers.offline()
-        known.offline()
+        devices.offline()
+        meetings.offline()
         traffic.offline()
-        peerList.value = emptyList()
-        requestList.value = emptyList()
-        incomingText.value = null
         setState(state)
     }
 
     private fun setState(state: ConnectionState) {
         offlineSince = if (state == ConnectionState.Online) null else offlineSince ?: clock.instant()
         connectionState.value = state
-    }
-
-    private suspend fun pair(pairingCode: String) {
-        val secret = groupSecret(wanted!!)
-        core.call(request("pair") { put("pairingCode", pairingCode) })
-        withContext(io) { secrets.write(secret, pairingCode.encodeToByteArray()) }
-        code.value = pairingCode
-        isGroupMember = true
-        if (joinCode.value != null) waitForApproval(null)
-    }
-
-    /** Joins when a member accepted this phone. */
-    private suspend fun checkJoin() {
-        val wantedCode = joinCode.value ?: return
-        val current = connection
-        nextJoinCheck = clock.instant() + JOIN_PAUSE
-        val state = try {
-            core.call(request("join_state") { put("pairingCode", wantedCode) }).text("state")
-        } catch (_: CoreFailure) {
-            // The next check asks again.
-            return
-        }
-        if (joinCode.value != wantedCode || current != connection) return
-        when (state) {
-            // Another action can run now. The next check then joins.
-            "approved" -> if (isBusy) nextJoinCheck = Instant.MIN else {
-                try {
-                    exclusive { pair(wantedCode) }
-                } catch (failure: CoreFailure) {
-                    // For example, the group is full now. Another attempt would get the same answer.
-                    if (failure.error.reason == REJECTED) background.launch { cancelJoin() }
-                    throw failure
-                }
-                background.notify("This phone joined the group.")
-            }
-            "none" -> {
-                waitForApproval(null)
-                background.notify("The group did not accept this phone, or the request is too old. You can ask again.")
-            }
-        }
-    }
-
-    private suspend fun refreshJoinRequests() {
-        val group = code.value ?: return
-        nextRequestCheck = clock.instant() + REQUEST_PAUSE
-        val list = try {
-            core.call(request("join_requests"))
-        } catch (_: CoreFailure) {
-            return
-        }
-        if (code.value == group && connectionState.value == ConnectionState.Online) requestList.value = (list as? JsonArray).orEmpty().mapNotNull(::parseRequest)
     }
 
     /** Sends copied text to the group when the user wants that. The phone may still be connecting. */
@@ -569,57 +445,25 @@ class RelaySession private constructor(
         if (clock.instant() >= copiedTextEnd || !settingsState.value.sharesCopies) {
             copiedText = null
             groupText.failed(text)
-        } else if (connectionState.value == ConnectionState.Online && code.value != null && peerList.value.any { it.isOnline }) {
+        } else if (connectionState.value == ConnectionState.Online && devices.list.value.group?.isStopped == false && devices.members.any { it.isOnline }) {
             copiedText = null
-            try {
-                core.call(request("send_text_to_group") { put("text", text) })
+            val names = devices.members.associate { it.id to it.name }
+            val answers = try {
+                (core.call(request("send_text_to_group") { put("text", text) }, CoreLane.Own) as? JsonArray).orEmpty()
             } catch (failure: CoreFailure) {
                 groupText.failed(text)
                 throw failure
             }
-            background.notify("Copied text sent to your group.")
+            val states = answers.map { (names[it.text("deviceId")] ?: "Another device") to Delivery.of(it.text("state")) }
+            if (states.all { it.second == Delivery.Offline }) return groupText.failed(text)
+            // A device that is offline is no problem, because it is not at hand.
+            val problems = states.filter { it.second != Delivery.Offline }.mapNotNull { (name, state) -> state.problem(name) }
+            background.notify(problems.joinToString(" ").ifEmpty { "Copied text sent to your group." })
         }
-    }
-
-    private suspend fun reattach(pairingCode: String) {
-        try {
-            core.call(request("reattach") { put("pairingCode", pairingCode) })
-            code.value = pairingCode
-        } catch (failure: CoreFailure) {
-            if (failure.error.reason != "membership_unavailable") throw failure
-            loseGroup()
-        }
-    }
-
-    /** Without an answer the device list could stay wrong, so [tick] connects again. */
-    private suspend fun recover(pairingCode: String) {
-        val current = connection
-        try {
-            reattach(pairingCode)
-        } catch (_: CoreFailure) {
-            if (current == connection) detach()
-        }
-    }
-
-    private suspend fun loseGroup() {
-        forgetGroup()
-        background.notify("This phone is no longer in the group. Enter the pairing code to ask to join again.")
-    }
-
-    private suspend fun forgetGroup() {
-        isGroupMember = false
-        loseGroupState()
-        wanted?.let { server -> withContext(io) { secrets.remove(groupSecret(server)) } }
-    }
-
-    private fun loseGroupState() {
-        code.value = null
-        peerList.value = emptyList()
-        requestList.value = emptyList()
     }
 
     private fun shouldConnect(now: Instant) =
-        !isBusy && wanted != null && needState.value.isConnectionNeeded && connectionState.value == ConnectionState.Disconnected && now >= nextConnect
+        !isBusy && wanted != null && !damagedState.value && needState.value.isConnectionNeeded && connectionState.value == ConnectionState.Disconnected && now >= nextConnect
 
     /** Nobody needs the connection, so the phone can save its battery. */
     private fun shouldRest(now: Instant) =
@@ -627,13 +471,19 @@ class RelaySession private constructor(
 
     private fun updateNeed(now: Instant) {
         val need = ConnectionNeed.of(
-            now, isAppVisible, settingsState.value.staysReachable, isGroupMember || settingsState.value.hasKnownSenders,
-            joinCode.value != null && now < joinPatienceEnd, transfers.isPreparing.value, transfers.jobs.value.filter { it.server == wanted },
-            transfers.offers.value, incomingText.value != null, codes.share.value, transfers.consent, offlineSince,
+            now, isAppVisible, settingsState.value.staysReachable, settingsState.value.hasSenders,
+            meetings.current.value, transfers.isPreparing.value, transfers.jobs.value.filter { it.server == wanted },
+            transfers.offers.value, incomingTexts.value.isNotEmpty() && now < textPatienceEnd, codes.share.value, transfers.awaitsContent, autoSend.isSending, offlineSince,
         )
-        // Without a relay there is nothing to stay connected to.
-        needState.value = if (wanted == null) need.copy(work = emptySet()) else need
-        unneededSince = if (needState.value.isConnectionNeeded) null else unneededSince ?: now
+        val before = needState.value
+        // Without a relay there is nothing to stay connected to, and without keys nothing works.
+        needState.value = if (wanted == null || damagedState.value) need.copy(work = emptySet()) else need
+        unneededSince = when {
+            needState.value.isConnectionNeeded -> null
+            // Nobody returns after a verification code. Android can block this connection soon, and the next code would get lost in it.
+            before == ConnectionNeed(isAppVisible = false, setOf(BackgroundWork.AutoSend)) -> now - IDLE_PAUSE
+            else -> unneededSince ?: now
+        }
     }
 
     /** The history keeps the text and a PNG copy of each image that is not too large. */
@@ -649,9 +499,17 @@ class RelaySession private constructor(
     }
 
     private suspend fun applySettings(change: (SessionSettings) -> SessionSettings) {
-        settingsState.update(change)
+        val before = settingsState.value
+        val after = change(before)
+        settingsState.value = after
+        try {
+            settingsWriter.save()
+        } catch (error: IOException) {
+            // A switch must not show what the next start does not know.
+            settingsState.compareAndSet(after, before)
+            throw error
+        }
         expireHistory()
-        settingsWriter.save()
     }
 
     private fun expireHistory() {
@@ -660,12 +518,7 @@ class RelaySession private constructor(
         if (days > 0) history.removeOlderThan(Duration.ofDays(days.toLong()))
     }
 
-    private fun requireGroup(isMember: Boolean) {
-        if (connectionState.value != ConnectionState.Online) throw SessionException("SendCopy is not connected.")
-        if ((code.value != null) != isMember) throw SessionException(if (isMember) "This phone is not in a group." else "Leave the current group first.")
-    }
-
-    /** Actions that change the connection or the group do not overlap. */
+    /** Actions that change the connection do not overlap. */
     private suspend fun exclusive(action: suspend () -> Unit) {
         if (isBusy) throw SessionException("Wait until the current action is finished.")
         isBusy = true
@@ -686,15 +539,11 @@ class RelaySession private constructor(
         private val EXPIRY_PAUSE: Duration = Duration.ofMinutes(10)
         /** The user often leaves the app only for a moment, for example to copy something. */
         private val IDLE_PAUSE: Duration = Duration.ofSeconds(30)
-        /** The relay drops a text offer that nobody answers after this time. */
-        private val TEXT_OFFER_TIME: Duration = Duration.ofMinutes(2)
-        /** The relay refuses for good. Other reasons can pass, for example a failure of its storage. */
-        private const val REJECTED = "rejected"
-        private const val APPROVAL_REQUIRED = "approval_required"
-        private val JOIN_PAUSE: Duration = Duration.ofSeconds(30)
-        /** The user probably accepts this phone soon. A longer connection would cost battery. */
-        private val JOIN_PATIENCE: Duration = Duration.ofMinutes(10)
-        private val REQUEST_PAUSE: Duration = Duration.ofMinutes(1)
+        /** The core forgets the waiting texts when it disconnects, so a hidden phone stays connected for them. */
+        private val TEXT_PATIENCE: Duration = Duration.ofHours(1)
+        private const val MAX_TEXTS = 16
+        private const val STATE_DAMAGED = "state_damaged"
+        private const val CORE_FOLDER = "core"
         /** An older text would surprise the user on the other devices. */
         private val COPY_PATIENCE: Duration = Duration.ofMinutes(1)
         private const val MAX_NAME = 60
@@ -715,32 +564,20 @@ class RelaySession private constructor(
         ): RelaySession {
             val stored = withContext(io) {
                 val vault = Vault.open(options.dataFolder, secrets)
-                val identity = DeviceIdentity.loadOrCreate(secrets, generateSeed)
+                val seed = DeviceSeed.loadOrCreate(secrets, generateSeed)
                 val settings = vault.loadJson<SessionSettings>(SETTINGS) ?: SessionSettings()
                 val jobs = vault.loadJson<List<TransferJob>>(TransferManager.STORE).orEmpty()
-                // Nothing depends on this list, so a damaged one only starts again.
+                // Nothing depends on these lists, so a damaged one only starts again.
                 val recent = runCatching { vault.loadJson<List<PastTransfer>>(TransferManager.RECENT) }.getOrNull().orEmpty()
+                val closing = runCatching { vault.loadJson<List<ClosedTransfer>>(TransferManager.CLOSING) }.getOrNull().orEmpty()
                 vault.removeUnusedWorkFolders(jobs.map { it.path })
                 val store = HistoryStore(vault)
-                Stored(vault, identity, settings, store, store.load(), jobs, recent, secrets.read(groupSecret(settings.server)) != null)
+                Stored(vault, seed, settings, store, store.load(), jobs, recent, closing)
             }
             val sessionScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
-            return RelaySession(options, secrets, core, files, clock, io, sessionScope, stored)
+            return RelaySession(options, core, files, clock, io, sessionScope, stored)
         }
 
-        private fun groupSecret(server: String) = "pairing:$server"
-        private fun joinSecret(server: String) = "joining:$server"
-
-        private fun senderName(data: JsonElement) = (data as? JsonObject)?.get("from")?.text("deviceName")?.ifEmpty { null } ?: "another device"
-
-        private fun parseRequest(device: JsonElement): JoinRequest? =
-            JoinRequest(device.text("deviceId") ?: return null, device.text("deviceName") ?: "Device", device.text("platform").orEmpty())
-
-        private fun parsePeer(device: JsonElement): Peer? = Peer(
-            id = device.text("deviceId") ?: return null,
-            name = device.text("deviceName") ?: "Device",
-            platform = device.text("platform").orEmpty(),
-            isOnline = ((device as JsonObject)["isConnected"] as? JsonPrimitive)?.booleanOrNull == true,
-        )
+        private fun senderName(data: JsonElement) = data.text("deviceName")?.ifEmpty { null } ?: "Another device"
     }
 }

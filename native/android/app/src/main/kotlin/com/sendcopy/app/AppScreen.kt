@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sendcopy.domain.MeetingPurpose
 import com.sendcopy.domain.StoredFile
 import com.sendcopy.platform.Host
 import com.sendcopy.platform.Startup
@@ -80,6 +81,10 @@ interface Phone {
     fun openNotificationSettings()
     /** The page of SendCopy in the settings of Android, with its permissions and its use of the battery. */
     fun openAppSettings()
+    /** The page of Android that lets SendCopy read notifications. */
+    fun openCodeAccess()
+    /** Lets the user choose a computer that is near, with Bluetooth. */
+    fun pairComputer()
     fun openPrivacyPolicy()
 }
 
@@ -127,6 +132,9 @@ fun AppScreen(model: AppModel, phone: Phone) {
         } else Sections(model, phone)
     }
     SendSheet(model)
+    val question by model.devices.question.collectAsStateWithLifecycle()
+    // The model takes the question away.
+    QuestionDialog(question?.let { Question(it.title, it.text, it.button) { model.devices.answer(true) } }, { model.devices.answer(false) }) {}
 }
 
 /** The first thing that a person sees. One tap is enough, because SendCopy has a relay of its own. */
@@ -159,10 +167,12 @@ private fun Sections(model: AppModel, phone: Phone) {
     val action by model.activity.current.collectAsStateWithLifecycle()
     val transfers by model.transfers.state.collectAsStateWithLifecycle()
     val group by model.devices.group.collectAsStateWithLifecycle()
-    val requests by model.devices.requests.collectAsStateWithLifecycle()
+    val requests by model.meetings.requests.collectAsStateWithLifecycle()
+    val meeting by model.meetings.state.collectAsStateWithLifecycle()
+    val newcomers by model.devices.newcomers.collectAsStateWithLifecycle()
     fun waiting(section: Section) = when (section) {
         Section.Transfers -> transfers.incomingCount
-        Section.Devices -> requests.size
+        Section.Devices -> requests.size + newcomers.size
         else -> 0
     }
     var lastTab by rememberSaveable { mutableStateOf(Section.History) }
@@ -196,6 +206,9 @@ private fun Sections(model: AppModel, phone: Phone) {
                 AnimatedVisibility(transfers.incomingCount > 0 && section != Section.Transfers) { Banner("${Texts.count(transfers.incomingCount, "item")} waiting", "showIncoming") { model.show(Section.Transfers) } }
                 AnimatedVisibility(requests.isNotEmpty() && section != Section.Devices) {
                     Banner(if (requests.size == 1) "A device wants to join" else "${requests.size} devices want to join", "showRequests") { model.show(Section.Devices) }
+                }
+                AnimatedVisibility(meeting != null && section != Section.Devices && section != Section.Transfers) {
+                    Banner("Connecting your devices", "showMeeting") { model.show(if (meeting?.purpose == MeetingPurpose.Transfer) Section.Transfers else Section.Devices) }
                 }
                 Crossfade(section, Modifier.weight(1f)) {
                     Box(Modifier.fillMaxSize(), Alignment.TopCenter) {

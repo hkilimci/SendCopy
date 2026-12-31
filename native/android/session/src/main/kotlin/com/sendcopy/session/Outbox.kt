@@ -16,7 +16,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
 /** A private copy that is ready to be sent, alone in its work folder. */
-internal class Prepared(val path: String, val name: String, val title: String, val size: Long)
+internal class Prepared(val path: String, val name: String, val title: String, val isClipboard: Boolean)
 
 /** Copies content into private work folders, because the permission to read a shared file ends soon. */
 internal class Outbox(private val core: Core, private val vault: Vault, private val files: PhoneFiles, private val io: CoroutineDispatcher) {
@@ -58,7 +58,7 @@ internal class Outbox(private val core: Core, private val vault: Vault, private 
         // The other app may not know the size, or tell a wrong one.
         check(file, size, Long.MAX_VALUE)
         val name = ReceivedFile.safeName(file.name)
-        Prepared(target.path, name, name, size)
+        Prepared(target.path, name, name, isClipboard = false)
     }
 
     /** Packs clipboard formats into one file. */
@@ -77,7 +77,7 @@ internal class Outbox(private val core: Core, private val vault: Vault, private 
         }, CoreLane.Own)
         withContext(io) {
             for ((_, file) in parts) file.delete()
-            Prepared(bundle.path, bundle.name, entry.title, bundle.length())
+            Prepared(bundle.path, bundle.name, entry.title, isClipboard = true)
         }
     }
 

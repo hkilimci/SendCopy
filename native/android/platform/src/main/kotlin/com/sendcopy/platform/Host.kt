@@ -7,8 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.annotation.MainThread
+import com.sendcopy.domain.PhoneNotice
 import com.sendcopy.presentation.AppModel
 import com.sendcopy.presentation.Updater
 import com.sendcopy.session.ConnectionState
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -47,6 +50,7 @@ class Host private constructor(private val context: Application, private val upd
 
     val startup: StateFlow<Startup> = progress.asStateFlow()
     internal val notifications = PhoneNotifications(context)
+    val codeAccess = PhoneCodeAccess(context)
     /** From Android 13 on the user must allow them, and can turn them off at any time. */
     val areNotificationsAllowed get() = notifications.areAllowed
 
@@ -64,7 +68,7 @@ class Host private constructor(private val context: Application, private val upd
                 val folder = context.noBackupFilesDir
                 val storage = SharedStorage(context)
                 val session = RelaySession.open(SessionOptions(File(folder, "data"), deviceName()), KeystoreSecrets(File(folder, "secrets")), storage, scope)
-                val model = AppModel(session, PhoneClipboard(context, storage), scope, updater = updater)
+                val model = AppModel(session, PhoneClipboard(context, storage), scope, updater = updater, codeAccess = codeAccess.state)
                 // The first tick finds out what there is to do, also when no screen is visible. A service that
                 // Android has restarted waits for this answer. If it stopped too early, it could not start again.
                 model.tick()
@@ -87,6 +91,19 @@ class Host private constructor(private val context: Application, private val upd
         scope.launch { model()?.let { action(it) } }
     }
 
+    /** Keeps the processor awake until the code is sent or given up, because the screen can be off. */
+    internal fun sendCode(notice: PhoneNotice, apps: Set<String>, appName: String) {
+        val wakeLock = context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SendCopy:code")
+        wakeLock.acquire(CODE_LIMIT)
+        scope.launch {
+            try {
+                model()?.autoSend?.take(notice, apps, appName)
+            } finally {
+                if (wakeLock.isHeld) wakeLock.release()
+            }
+        }
+    }
+
     /** Does nothing when there is no work. */
     internal fun startService() {
         val model = (progress.value as? Startup.Ready)?.model ?: return
@@ -101,6 +118,9 @@ class Host private constructor(private val context: Application, private val upd
     private fun run(session: RelaySession, model: AppModel) {
         scope.launch { isVisible.collect { if (it != session.need.value.isAppVisible) model.setVisible(it) } }
         scope.launch { model.notifications.alerts.collect(notifications::show) }
+        scope.launch {
+            model.autoSend.state.map { it.isOn }.distinctUntilChanged().collect { if (it) CodeListener.connect(context) else CodeListener.disconnect() }
+        }
         // The second try is for a start that Android refused in the background.
         scope.launch {
             combine(model.notifications.service, isVisible) { status, isVisible -> Pair(status != null, isVisible) }.distinctUntilChanged().collect { startService() }
@@ -141,6 +161,8 @@ class Host private constructor(private val context: Application, private val upd
 
     companion object {
         private const val TICK_PAUSE = 500L
+        /** A little longer than a code is worth sending. */
+        private const val CODE_LIMIT = 90_000L
         private var instance: Host? = null
 
         /** Only the application can give an [updater], because it makes the first call. */

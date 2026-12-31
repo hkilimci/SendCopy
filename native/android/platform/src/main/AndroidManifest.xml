@@ -7,6 +7,19 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- SendCopy does not change the network. A service of the type "connectedDevice" must have one of a few permissions, and this one needs no question. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- A message comes while nobody sees the app. After the pairing with a computer the service may start then. -->
+    <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <uses-feature
+        android:name="android.software.companion_device_setup"
+        android:required="false" />
+
+    <!-- The name of the messages app, which goes to the computer together with a verification code. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="smsto" />
+        </intent>
+    </queries>
 
     <application>
         <!-- This type has no time limit. "dataSync" ends after six hours a day since Android 15. -->
@@ -14,6 +27,20 @@
             android:name=".ConnectionService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+        <!-- Finds verification codes. The user turns it on in the settings of Android. -->
+        <service
+            android:name=".CodeListener"
+            android:exported="true"
+            android:label="SendCopy verification codes"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <!-- Messages are never of this kind, so Android does not even hand it over. -->
+            <meta-data
+                android:name="android.service.notification.disabled_filter_types"
+                android:value="ongoing" />
+        </service>
         <receiver
             android:name=".AlertReceiver"
             android:exported="false" />
