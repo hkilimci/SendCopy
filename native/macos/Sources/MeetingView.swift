@@ -10,6 +10,8 @@ struct MeetingCard:View{
     @ObservedObject var model:AppModel
     /// Nil shows every meeting.
     var purpose:Meeting.Purpose?=nil
+    /// Tells the panel, which otherwise takes some keys for its list.
+    var typingChanged:(Bool)->Void={_ in}
     @State private var number=""
     @FocusState private var typing:Bool
     var body:some View{
@@ -27,7 +29,7 @@ struct MeetingCard:View{
                     if let detail=meeting.detail{Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
                     if meeting.step == .enterNumber{
                         TextField("Number",text:$number,prompt:Text("123 456")).textFieldStyle(.roundedBorder).font(.system(.title3,design:.monospaced)).focused($typing).onSubmit(send).onAppear{number="";typing=true}
-                            .onChange(of:typing){model.isTypingNumber=$0}.onDisappear{model.isTypingNumber=false}
+                            .onChange(of:typing,perform:typingChanged).onDisappear{typingChanged(false)}
                     }
                     HStack{
                         Spacer()

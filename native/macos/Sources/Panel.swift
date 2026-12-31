@@ -48,7 +48,7 @@ struct ClipboardPanel:View {
                 .padding(9).background(Color(nsColor:.controlBackgroundColor),in:RoundedRectangle(cornerRadius:8))
                 .onAppear{searching=true}.onChange(of:model.presented){_ in searching=true}
             FilterTabs(list:list)
-            if !model.compact{MeetingCard(model:model);JoinCards(model:model);IncomingCards(model:model)}
+            if !model.compact{MeetingCard(model:model,typingChanged:{model.isTypingNumber=$0});JoinCards(model:model);IncomingCards(model:model)}
             if list.shown.isEmpty{
                 VStack(spacing:8){
                     Spacer();Image(systemName:"clipboard").font(.system(size:28)).foregroundStyle(.secondary)

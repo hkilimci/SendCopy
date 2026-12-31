@@ -170,7 +170,7 @@ struct DevicesView:View {
                     }header:{Text("Devices")}footer:{Text("Drop files on a device to send them. Everything is encrypted from device to device.").font(.caption).foregroundStyle(.secondary)}
                     Section("Group"){
                         LabeledContent{
-                            Button("Add a device…"){model.showsGroupCode=true}.disabled(group.code==nil || !group.isUsable || model.oneTime != nil).help(model.oneTime==nil ? "":"First end the one-time code under Transfers")
+                            Button("Add a device…"){model.showsGroupCode=true}.disabled(group.code==nil || !group.isUsable || model.hasShare).help(model.hasShare ? "First end the one-time code under Transfers":"")
                                 .popover(isPresented:$model.showsGroupCode,arrowEdge:.bottom){GroupCodeView(model:model)}
                         }label:{Text("New device");Text("It scans a QR code or enters four words.")}
                         LabeledContent("This Mac"){Button("Leave group…",role:.destructive){confirmLeave=true}.disabled(model.busy)}

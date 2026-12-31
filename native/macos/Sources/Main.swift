@@ -205,7 +205,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate{
         }
         guard let target else{return}
         let change=NSPasteboard.general.changeCount
-        Task{if await !DirectPaste.send(to:target,while:{NSPasteboard.general.changeCount==change}){model.tell("Copied. Press ⌘V to paste.")}}
+        let isUnchanged={NSPasteboard.general.changeCount==change}
+        Task{if await !DirectPaste.send(to:target,while:isUnchanged),isUnchanged(){model.tell("Copied. Press ⌘V to paste.")}}
     }
     // The panel's text fields also need the Edit menu for ⌘X, ⌘C, ⌘V and ⌘A.
     private func mainMenu()->NSMenu{

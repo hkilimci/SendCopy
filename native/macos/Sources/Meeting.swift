@@ -13,6 +13,8 @@ struct Meeting:Equatable{
     let purpose:Purpose;let isHost:Bool;let step:Step
     /// Name of the other device, as soon as it has told it.
     let device:String
+    /// The one-time code that was used, for its host.
+    let code:String?
     /// The user has typed the number, so the other device has to confirm it now.
     var isAccepted=false
     /// Nil when it is over, or for a stage that this version does not know.
@@ -26,7 +28,7 @@ struct Meeting:Equatable{
         case "finishing":step = .finishing
         default:return nil
         }
-        self.purpose=purpose;isHost=v["role"] as? String=="host";device=v["deviceName"] as? String ?? "the other device"
+        self.purpose=purpose;isHost=v["role"] as? String=="host";device=v["deviceName"] as? String ?? "the other device";code=v["code"] as? String
     }
     /// The meeting goes on. The number was right if it comes after the question for it.
     mutating func follow(_ before:Meeting?){isAccepted=isHost && step == .finishing && (before?.step == .enterNumber || before?.isAccepted==true)}

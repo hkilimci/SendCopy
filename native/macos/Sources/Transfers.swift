@@ -13,8 +13,11 @@ struct TransferJob:Codable,Equatable,Identifiable {
     let bundle:Bool
     /// It goes to the device that used a one-time code, which counts for one transfer.
     var isOneTime=false
-    /// The core has the whole content. A clipboard bundle is not in the history yet, so its file is the only copy.
-    var isDownloaded:Bool?=nil
+    /// The core gives a file its final name when it is complete. Until a clipboard bundle is in the history, that file is the only copy.
+    var isDownloaded:Bool{
+        guard bundle,direction == .receive,let size=try? FileManager.default.attributesOfItem(atPath:path)[.size] as? Int else{return false}
+        return size>0
+    }
     /// The content is safe here; only the confirmation to the sender is missing.
     var saved=false
     /// Why the transfer stopped. It then waits for Retry or Discard.
@@ -109,6 +112,8 @@ struct OneTimeShare {
     let code:String;let qr:String;let expires:Date;let title:String;let job:TransferJob
     /// No window shows it, because an AI agent tells the code to its user.
     var isForAgent=false
+    /// Another device has used the code. The content has to stay until this meeting is over, also while the connection is away.
+    var used:Date?=nil
 }
 
 /// Permission that the user already gave, so that an offer needs no second question.
