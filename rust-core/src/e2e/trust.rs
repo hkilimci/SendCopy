@@ -44,6 +44,8 @@ pub enum Way { Group, Known, OneTime }
 
 /// How long the relay connects two devices after a one-time code, if no file follows.
 const ONE_TIME: Duration = Duration::from_secs(10 * 60);
+/// How long the file of a one-time code keeps the place for itself. Another code would end its way.
+const ONE_TIME_ALONE: Duration = Duration::from_secs(2 * 60);
 
 /// Which side of a one-time code this device is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -469,6 +471,9 @@ impl Trust {
         self.one_time = None;
         self.drop_strangers();
     }
+
+    /// The file of the last code has not come far enough for another code.
+    pub fn is_one_time_open(&self, now: Instant) -> bool { self.one_time.as_ref().is_some_and(|one| now + (ONE_TIME - ONE_TIME_ALONE) < one.until) }
 
     /// The meeting has led to nothing.
     pub fn forget_one_time(&mut self, peer: &DeviceKey) {

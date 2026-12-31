@@ -119,7 +119,7 @@ If the received content is already saved on this device, an error never means th
 - Files: `send_file` (transferId, deviceId, path, name, optional mediaType, content `file` or `clipboard`, disableLan, lanBind) takes the way that the devices have: group, saved device or one-time code. `receive_file` (transferId, destination, optional spareBytes: free space that the app needs besides the file, for example for a copy). `pending_offers` returns `{transferId, senderDeviceId, senderDeviceName, fileName, mediaType, content, fileSize, needsApproval, expiresAt}`; the file name is only a text for people and never a path. Also `transfer_status`, `reject_transfer`, `cancel_transfer`, `discard_transfer`.
 - Relay traffic: `relay_usage` returns `{groupBytes, groupLimit?, resetsAt}`. Without `groupLimit` the relay does not limit groups, and the settings show nothing. The traffic of all groups is only in the Monitor. The days of the relay are in UTC. The event `relay-usage-warning` has the same fields; tell the user once.
 - The apps have no size limit of their own. The core checks the free space of the receiver.
-- One-time codes: text and images are sent by code as a clipboard bundle. Neither device needs a group. Three codes a minute can be entered per connection.
+- One-time codes: text and images are sent by code as a clipboard bundle. Neither device needs a group. Three codes a minute can be entered per connection. After a meeting for a file the core refuses another one-time code (`busy`) until both devices have the file in their lists, at most for two minutes.
 - Local: `pack_clipboard_bundle`, `unpack_clipboard_bundle`, `lan_addresses`, `disconnect`.
 
 ## Releases

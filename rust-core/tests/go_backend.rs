@@ -480,6 +480,18 @@ async fn one_time_codes_and_saved_devices() {
 
 /// The app of the receiver starts again before its user has answered. The core of the sender seals the offer again.
 #[tokio::test]
+async fn the_next_code_waits_for_the_file_of_the_last_one() {
+    let Some(relay) = Backend::start().await else { return };
+    let (host, guest) = (Device::new(&relay, "Mac").await, Device::new(&relay, "Phone").await);
+    let root = tempfile::tempdir().unwrap();
+    meet_for_a_file(&host, &guest, true).await;
+    assert_eq!(host.create_one_time_code().await.unwrap_err().reason(), Some("busy"));
+    assert_eq!(guest.enter_code("123456").await.unwrap_err().reason(), Some("busy"));
+    exchange(&host, &guest, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
+    meet_for_a_file(&guest, &host, true).await;
+}
+
+#[tokio::test]
 async fn an_offer_survives_a_restart_of_the_receiver() {
     let Some(relay) = Backend::start().await else { return };
     let (a, mut b) = group(&relay).await;

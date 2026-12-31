@@ -84,6 +84,8 @@ fn purpose_name(purpose: Purpose) -> &'static str { match purpose { Purpose::Joi
 
 fn over() -> Error { Error::rejected("unavailable", "This request is over.") }
 
+fn one_time_open() -> Error { Error::rejected("busy", "The content of the last one-time code is still on its way. Please try again in a moment.") }
+
 fn busy() -> Error { Error::rejected("busy", "This device is meeting another one already.") }
 
 impl Meetings {
@@ -134,6 +136,7 @@ impl Client {
                 let (guest, message) = Guest::ask(me, purpose, &code);
                 (guest.id(), purpose, code, Some(Stage::Asked(guest)), message, None)
             };
+            if purpose == Purpose::Transfer && trust.is_one_time_open(now) { return Err(one_time_open()); }
             if purpose == Purpose::Join && trust.group().is_some() { return Err(Error::rejected("in_group", "Leave the group of this device first.")); }
             let is_typed_join = stage.is_some() && purpose == Purpose::Join;
             let host_id = host.as_ref().map(|guest| guest.host().device_id());
@@ -211,6 +214,7 @@ impl Client {
     pub async fn create_one_time_code(&self) -> Result<Value> {
         self.save().await?;
         self.meetings().check_free()?;
+        if self.trust().is_one_time_open(Instant::now()) { return Err(one_time_open()); }
         let answer = self.command("create-one-time-code", json!({})).await?;
         let code = required_string(&answer, "code")?;
         let mut meetings = self.meetings();
