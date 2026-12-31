@@ -130,7 +130,8 @@ public sealed class TransfersModel : Observable
     public TransferRow? Current => Rows.FirstOrDefault(r => r.IsRunning) ?? Rows.FirstOrDefault(r => r.IsStopped) ?? Rows.FirstOrDefault();
     public bool HasCurrent => Current is not null;
     public string MoreText => Rows.Count > 1 ? $"+{Rows.Count - 1} more" : "";
-    public int StoppedCount => Rows.Count(r => r.IsStopped);
+    public IReadOnlyList<string> Stopped => [.. Rows.Where(r => r.IsStopped).Select(r => r.Id)];
+    public int StoppedCount => Stopped.Count;
     public bool HasManyStopped => StoppedCount > 1;
 
     /// While another device uses the code, the card of the meeting is there instead.
@@ -141,13 +142,13 @@ public sealed class TransfersModel : Observable
     public string ShareTitle => _share?.Title ?? "";
     public string ShareCountdown { get => _countdown; private set => Set(ref _countdown, value); }
     /// The core shows one code at a time, so the window that adds a device must be closed.
-    public bool CanShare => _online && !_session.Codes.IsSharing && _session.Meetings is { Current: null, GroupCode: null };
+    public bool CanShare => _online && !_session.Codes.IsSharing && !_session.Transfers.IsStartingByCode && _session.Meetings is { Current: null, GroupCode: null };
     public string CodeInput
     {
         get => _codeInput;
         set { if (Set(ref _codeInput, value)) Raise(nameof(CanEnterCode)); }
     }
-    public bool CanEnterCode => _online && _session.Meetings.Current is null && SixDigits.Normalize(CodeInput).Length == SixDigits.Length;
+    public bool CanEnterCode => _online && !_session.Transfers.IsStartingByCode && _session.Meetings.Current is null && SixDigits.Normalize(CodeInput).Length == SixDigits.Length;
 
     public void Accept(OfferRow row, bool all = false) => _activity.Try(() => _session.Transfers.Accept(row.Offer, all));
     public async Task RejectAsync(OfferRow row)
@@ -161,10 +162,11 @@ public sealed class TransfersModel : Observable
     public void Retry(TransferRow row) => Continue([row.Id]);
     public void RetryAll() => Continue(null);
     public void Discard(TransferRow row) => _activity.Try(() => _session.Transfers.Discard([row.Id]));
-    public void DiscardStopped()
+    /// Only those of `ids` that are still stopped. The user has seen how many there are.
+    public void DiscardStopped(IReadOnlyCollection<string> ids)
     {
-        var ids = Rows.Where(r => r.IsStopped).Select(r => r.Id).ToList();
-        _activity.Try(() => _session.Transfers.Discard(ids));
+        var stopped = Rows.Where(r => r.IsStopped && ids.Contains(r.Id)).Select(r => r.Id).ToList();
+        _activity.Try(() => _session.Transfers.Discard(stopped));
     }
 
     public void ClearRecent() => _activity.Try(_session.Transfers.ClearRecent);

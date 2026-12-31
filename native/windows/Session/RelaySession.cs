@@ -50,7 +50,7 @@ public sealed class RelaySession : IAsyncDisposable
     private string _announcedName = "";
     /// Changes with each connection, so that the event loop of an old one stops.
     private int _connection;
-    private bool _busy;
+    private bool _busy, _isConnecting;
     private string? _connectProblem;
 
     public RelaySession(
@@ -107,9 +107,10 @@ public sealed class RelaySession : IAsyncDisposable
         var now = _time.GetUtcNow();
         if (now >= _nextExpiry) ExpireHistory();
         if (State == ConnectionState.Disconnected && _wanted is { } server && !IsDamaged && !_busy && now >= _nextConnect) Events.Watch(RetryConnectAsync(server));
+        // Also without a connection, because a code ends by the clock.
+        Codes.Tick();
         if (State == ConnectionState.Online)
         {
-            Codes.Tick();
             Meetings.Tick();
             // The words can also change while a new code is on its way.
             Meetings.CheckGroupCode(Group);
@@ -139,10 +140,13 @@ public sealed class RelaySession : IAsyncDisposable
         await DetachAsync();
         SetState(ConnectionState.Connecting);
         var connection = _connection;
+        Transfers.CoreRelay = address;
         try
         {
             _announcedName = DeviceName;
-            await _core.ConnectAsync(new(address, Path.Combine(_options.DataFolder, "core"), _announcedName, reset), _seed);
+            _isConnecting = true;
+            try { await _core.ConnectAsync(new(address, Path.Combine(_options.DataFolder, "core"), _announcedName, reset), _seed); }
+            finally { _isConnecting = false; }
             // The core finishes an attempt even when the user disconnects meanwhile.
             if (connection != _connection) throw new SessionException("The connection was interrupted.");
         }
@@ -314,6 +318,8 @@ public sealed class RelaySession : IAsyncDisposable
         GoOffline(ConnectionState.Disconnected);
         // On its own thread, because the command thread may wait for the relay.
         await _core.CallAsync(new { op = "disconnect" }, CoreLane.Own);
+        // An attempt that still runs connects the core once more.
+        if (!_isConnecting) Transfers.CoreRelay = null;
     }
 
     /// Waits for relay events. The core reconnects while this waits.
@@ -434,7 +440,7 @@ public sealed class RelaySession : IAsyncDisposable
     private void Met(Meeting meeting, string deviceId, string deviceName)
     {
         // The event about the new member brings its own card.
-        if (meeting is { Purpose: MeetingPurpose.Join, IsHost: true }) Meetings.CloseGroupCode();
+        if (meeting is { Purpose: MeetingPurpose.Join, IsHost: true }) Meetings.HideGroupCode();
         else if (meeting.Purpose == MeetingPurpose.Join) Events.Notify($"This device is now in a group with {deviceName}.");
         else
         {

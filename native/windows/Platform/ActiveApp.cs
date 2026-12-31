@@ -37,13 +37,15 @@ public sealed class ActiveApp
         catch (Exception error) when (error is ArgumentException or InvalidOperationException) { return null; }
     }
 
+    /// Returns to the window. Call this while SendCopy is active, because only the active app may activate another one.
+    public void Activate() => PInvoke.SetForegroundWindow(_window);
+
     /// Returns to the window and presses Ctrl+V there. Never sends keys to any other window.
-    /// Call this while SendCopy is active, because only the active app may activate another one. `isReady` tells at the last
-    /// moment whether the clipboard still has the right content.
+    /// `isReady` tells at the last moment whether the clipboard still has the right content.
     /// False when nothing was pasted, also because the other app runs as administrator.
     public async Task<bool> PasteAsync(Func<bool> isReady)
     {
-        PInvoke.SetForegroundWindow(_window);
+        Activate();
         // Windows drops the keys without an error.
         if (!AcceptsKeys(_process)) return false;
         for (var attempt = 0; attempt < 25; attempt++)

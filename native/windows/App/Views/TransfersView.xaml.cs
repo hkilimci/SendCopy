@@ -38,8 +38,10 @@ public sealed partial class TransfersView : UserControl
 
     private async void OnDiscardAll(object sender, RoutedEventArgs e)
     {
-        if (await Look.ConfirmAsync(this, $"Discard {Model.Transfers.StoppedCount} stopped transfers?", "They also end on the other devices. Parts that already arrived are deleted.", "Discard"))
-            Model.Transfers.DiscardStopped();
+        // Another transfer can stop while the question is open.
+        var stopped = Model.Transfers.Stopped;
+        if (await Look.ConfirmAsync(this, $"Discard {stopped.Count} stopped transfers?", "They also end on the other devices. Parts that already arrived are deleted.", "Discard"))
+            Model.Transfers.DiscardStopped(stopped);
     }
 
     private void OnClearRecent(object sender, RoutedEventArgs e) => Model.Transfers.ClearRecent();

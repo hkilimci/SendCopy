@@ -257,12 +257,32 @@ public class SessionTests : IDisposable
         await Until(() => _core.CallsTo("hide_code").Any(), "hidden code");
 
         await session.ShowGroupCodeAsync();
+        var hidden = _core.CallsTo("hide_code").Count();
         Meet("finishing", role: "host");
         _core.Emit("meeting", new { stage = "done", purpose = "join", role = "host", deviceId = "phone", deviceName = "Phone" });
         await Until(() => session.Meetings.GroupCode is null, "closed window");
+        // After typed words the QR code would still work.
+        await Until(() => _core.CallsTo("hide_code").Count() == hidden + 1, "code that nobody can use");
         await session.ShowGroupCodeAsync();
         _core.Know();
         await Until(() => session.Meetings.GroupCode is null, "lost group");
+    });
+
+    [Fact]
+    public Task Group_code_does_not_come_after_its_window_is_closed() => Run(async () =>
+    {
+        var answer = new TaskCompletionSource<object?>();
+        _core.Answers["show_group_code"] = _ => answer.Task;
+        var session = await Connect();
+        await Join(session);
+        var showing = session.ShowGroupCodeAsync();
+        session.Meetings.HideGroupCode();
+        answer.SetResult(new { qr = "SENDCOPY1:g", code = "one-two-three-four", validitySeconds = 120 });
+        await showing;
+        Assert.Null(session.Meetings.GroupCode);
+        Assert.Equal(["show_group_code", "hide_code"], _core.Calls.Select(c => c.Text("op")).Where(op => op!.EndsWith("_code")));
+        await session.ShowGroupCodeAsync();
+        Assert.NotNull(session.Meetings.GroupCode);
     });
 
     [Fact]
@@ -875,6 +895,73 @@ public class SessionTests : IDisposable
     });
 
     [Fact]
+    public Task Nothing_is_discarded_when_the_list_cannot_be_saved() => Run(async () =>
+    {
+        ReceiveFiles();
+        var session = await Connect();
+        _core.Fail("receive_file", "transport");
+        ListOffers(Offer("1"));
+        await Until(() => session.Transfers.Offers.Count == 1, "offer");
+        session.Transfers.Accept(session.Transfers.Offers[0], all: true);
+        await Until(() => session.Transfers.Running.IsEmpty, "failure");
+        var blocked = Directory.CreateDirectory(_folder[Path.Combine("data", "open-transfers.enc.tmp")]);
+        Assert.ThrowsAny<Exception>(() => session.Transfers.Discard(["1"]));
+        Assert.Single(session.Transfers.Jobs);
+        blocked.Delete();
+        session.Transfers.Discard(["1"]);
+        // "Receive all" ends two minutes after the last transfer under it.
+        _clock.Now += TimeSpan.FromMinutes(3);
+        ListOffers(Offer("2"));
+        await Until(() => session.Transfers.Offers.Count == 1, "question for the next file");
+        Assert.Empty(session.Transfers.Jobs);
+    });
+
+    [Fact]
+    public Task Download_never_continues_on_another_relay() => Run(async () =>
+    {
+        _core.Fail("receive_file", "io");
+        var session = await Connect();
+        ListOffers(Offer("1"));
+        await Until(() => session.Transfers.Offers.Count == 1, "offer");
+        session.Transfers.Accept(session.Transfers.Offers[0]);
+        await Until(() => session.Transfers.Jobs.SingleOrDefault()?.Problem is not null, "failure");
+        // The PC changes the relay while the drive of the file has not answered.
+        session.Transfers.Retry();
+        session.Transfers.CoreRelay = "https://other.example";
+        await Until(() => session.Transfers.Running.IsEmpty, "end");
+        Assert.Single(_core.CallsTo("receive_file"));
+        Assert.Null(session.Transfers.Jobs.Single().Problem);
+    });
+
+    [Fact]
+    public Task Discarded_download_keeps_its_file_and_relay_until_both_are_done() => Run(async () =>
+    {
+        _core.Fail("receive_file", "io");
+        _core.Fail("discard_transfer", "io");
+        var session = await Connect();
+        foreach (var id in new[] { "1", "2" })
+        {
+            ListOffers(Offer(id, id + ".txt"));
+            await Until(() => session.Transfers.Offers.Count == 1, "offer");
+            session.Transfers.Accept(session.Transfers.Offers[0]);
+            await Until(() => session.Transfers.Jobs.Exists(j => j.Id == id && j.Problem is not null), "failure");
+        }
+        // Another program has the file open.
+        session.Transfers.Discard(["1"]);
+        await session.ConnectAsync("https://other.example");
+        session.Transfers.Discard(["2"]);
+        await Until(() => _core.CallsTo("relay_usage").Count() == 2, "other relay");
+        Assert.Equal(["1"], _core.CallsTo("discard_transfer").Select(c => c.Text("transferId")));
+        await session.DisposeAsync();
+
+        _core = new();
+        session = await Connect();
+        await Until(() => _core.CallsTo("discard_transfer").Count() == 2, "second attempts");
+        Assert.Equal([("1", _folder[Path.Combine("received", "1.txt")]), ("2", _folder[Path.Combine("received", "2.txt")])],
+            _core.CallsTo("discard_transfer").Select(c => (c.Text("transferId")!, c.Text("destination")!)));
+    });
+
+    [Fact]
     public Task Discarding_ends_the_transfer_for_both_devices() => Run(async () =>
     {
         _core.Fail("receive_file", "io");
@@ -1237,6 +1324,61 @@ public class SessionTests : IDisposable
         session.Codes.Cancel();
         Assert.Null(session.Codes.Share);
         await Until(() => _core.CallsTo("cancel_meeting").Count() == before + 1, "cancelled meeting");
+    });
+
+    [Fact]
+    public Task Code_also_ends_while_the_connection_is_away() => Run(async () =>
+    {
+        _core.Answer("create_one_time_code", Code);
+        var session = await Connect();
+        await session.Codes.ShareAsync(ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now));
+        _core.Emit("core-offline");
+        await Until(() => session.State == ConnectionState.Reconnecting, "offline");
+        _clock.Now += TimeSpan.FromSeconds(64);
+        session.Tick();
+        Assert.Equal((null, "The one-time code expired."), (session.Codes.Share, _notices.Single()));
+    });
+
+    [Fact]
+    public Task Cancelling_content_whose_meeting_is_over_leaves_other_meetings_alone() => Run(async () =>
+    {
+        _core.Answer("create_one_time_code", Code);
+        var session = await Connect();
+        await session.Codes.ShareAsync(ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now));
+        BlockSaving("open-transfers");
+        MeetReceiver();
+        await Until(() => _notices.Count > 0, "content that waits");
+        Meet("waiting", role: "host");
+        await Until(() => session.Meetings.Current is { Purpose: MeetingPurpose.Join }, "other meeting");
+        session.Codes.Cancel();
+        Assert.Null(session.Codes.Share);
+        await Until(() => _core.CallsTo("hide_code").Any(), "hidden code");
+        Assert.Empty(_core.CallsTo("cancel_meeting"));
+    });
+
+    [Fact]
+    public Task Next_code_waits_until_the_last_content_is_on_its_way() => Run(async () =>
+    {
+        _core.Answer("create_one_time_code", Code);
+        var answer = new TaskCompletionSource<object?>();
+        _core.Answers["send_file"] = _ => answer.Task;
+        var session = await Connect();
+        var file = ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now);
+        await session.Codes.ShareAsync(file);
+        MeetReceiver();
+        await Until(() => session.Transfers.IsStartingByCode, "sending");
+        await Assert.ThrowsAsync<SessionException>(() => session.Codes.ShareAsync(file));
+        await Assert.ThrowsAsync<SessionException>(() => session.Codes.EnterAsync("654321"));
+        Assert.Empty(_core.CallsTo("enter_code"));
+        _core.Running = new() { [session.Transfers.Jobs[0].Id] = new(0.1) };
+        session.Tick();
+        Assert.False(session.Transfers.IsStartingByCode);
+        await session.Codes.ShareAsync(file);
+        session.Codes.Cancel();
+        // A problem frees it too.
+        answer.SetException(FakeCore.Failure("io"));
+        await Until(() => session.Transfers.Jobs[0].Problem is not null, "problem");
+        await session.Codes.EnterAsync("654321");
     });
 
     [Fact]

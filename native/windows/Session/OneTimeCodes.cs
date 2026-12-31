@@ -49,6 +49,7 @@ public sealed class OneTimeCodes
     public async Task ShareAsync(ClipEntry entry)
     {
         if (IsSharing) throw new SessionException("Cancel the current one-time code first.");
+        RequireFree();
         // The core shows only one code at a time.
         if (_meetings.GroupCode is not null) throw new SessionException("First close the window that adds a device.");
         if (entry.Files.Count > 1) throw new SessionException("A one-time code can carry one file.");
@@ -88,7 +89,8 @@ public sealed class OneTimeCodes
     public void Cancel()
     {
         if (Share is null) return;
-        if (IsUsed) _events.Watch(_meetings.CancelAsync());
+        // After the meeting only the content is left, and another meeting can run.
+        if (_meetings.Current is { IsHost: true } meeting && meeting.Code == Share.Code) _events.Watch(_meetings.CancelAsync());
         Drop();
         _events.Watch(_meetings.HideCodeAsync());
     }
@@ -106,7 +108,14 @@ public sealed class OneTimeCodes
         var code = SixDigits.Normalize(input);
         if (code.Length != SixDigits.Length) throw new SessionException($"A one-time code has {SixDigits.Length} digits.");
         _transfers.RequireServer();
+        RequireFree();
         await _meetings.EnterCodeAsync(code);
+    }
+
+    /// The core knows the device of only one code at a time. The next code would replace it before the file is on its way.
+    private void RequireFree()
+    {
+        if (_transfers.IsStartingByCode) throw new SessionException("Wait until the content of the last one-time code is on its way.");
     }
 
     internal void Tick()

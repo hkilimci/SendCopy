@@ -360,7 +360,10 @@ public class PresentationTests : IDisposable
         await Until(() => model.Transfers.IncomingCount == 1, "offer");
         model.Transfers.Accept(model.Transfers.Offers[0]);
         await Until(() => model.Transfers.StoppedCount == 1, "stop");
-        model.Transfers.DiscardStopped();
+        // Only what the user has seen. Another one can stop meanwhile.
+        model.Transfers.DiscardStopped([]);
+        Assert.Equal(1, model.Transfers.StoppedCount);
+        model.Transfers.DiscardStopped(model.Transfers.Stopped);
         var failed = model.Transfers.Recent[0];
         Assert.Equal(("b.txt", false, $"From Mac · {_clock.Now:t}", "Failed", true, "why"), (failed.Title, failed.IsSending, failed.Detail, failed.Result, failed.HasFailed, failed.Note));
         Assert.Same(sent, model.Transfers.Recent[1]);
@@ -602,7 +605,7 @@ public class PresentationTests : IDisposable
         _core.Emit("meeting", new { stage = "done", purpose = "join", role = "host", deviceId = "phone", deviceName = "Phone" });
         await Until(() => !devices.HasCode, "closed window");
         devices.HideCode();
-        Assert.Empty(_core.CallsTo("hide_code"));
+        Assert.Single(_core.CallsTo("hide_code"));
         await devices.ShowCodeAsync();
         Assert.False(_models[0].Transfers.CanShare);
         _models[0].HideCodes();
@@ -758,6 +761,20 @@ public class PresentationTests : IDisposable
         _core.Emit("text", new { messageId = "2", text = "two", deviceName = "Mac" });
         await Until(() => model.Latest?.Title == "two", "received");
         Assert.Equal("one", _clipboard.Content?.Title);
+    });
+
+    [Fact]
+    public Task Choice_that_cannot_be_saved_does_not_count() => Run(() =>
+    {
+        var model = Open();
+        (model.SharesCopies, model.KeepDays) = (true, 7);
+        var blocked = Directory.CreateDirectory(_folder[Path.Combine("data", "settings.enc.tmp")]);
+        (model.SharesCopies, model.CopiesReceived, model.KeepDays) = (false, false, 30);
+        // The page shows these again, so it never says that nothing is sent when that is wrong.
+        Assert.Equal((true, true, 7), (model.SharesCopies, model.CopiesReceived, model.KeepDays));
+        Assert.True(model.Activity.HasNotice);
+        blocked.Delete();
+        return Task.CompletedTask;
     });
 
     [Fact]

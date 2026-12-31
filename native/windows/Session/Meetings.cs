@@ -17,7 +17,8 @@ public sealed class Meetings
     private int _version;
     /// Changes when the connection ends, so that a late answer is not used.
     private int _connection;
-    private bool _isRenewing;
+    /// `_isWanted` is false when the window of the group code was closed while the code was on its way.
+    private bool _isRenewing, _isWanted;
     private DateTimeOffset _nextCheck;
 
     internal Meetings(ICore core, TimeProvider time, SessionEvents events)
@@ -61,14 +62,23 @@ public sealed class Meetings
     public Task CancelAsync() => _core.CallAsync(new { op = "cancel_meeting" }, CoreLane.Local);
 
     /// Makes a new code for the group. It stays valid for one device until `HideGroupCode`, and `Tick` renews it.
+    /// `GroupCode` stays null when `HideGroupCode` came first.
     public async Task ShowGroupCodeAsync()
     {
-        GroupCode = await MakeGroupCodeAsync();
+        _isWanted = true;
+        var code = await MakeGroupCodeAsync();
+        if (!_isWanted)
+        {
+            await HideCodeAsync();
+            return;
+        }
+        GroupCode = code;
         _events.Change();
     }
 
     public void HideGroupCode()
     {
+        _isWanted = false;
         if (GroupCode is null) return;
         CloseGroupCode();
         _events.Watch(HideCodeAsync());
@@ -147,7 +157,7 @@ public sealed class Meetings
     {
         Offline();
         _version++;
-        (Current, GroupCode) = (null, null);
+        (Current, GroupCode, _isWanted) = (null, null, false);
     }
 
     private async Task AnswerAsync(string op, JoinRequest request)

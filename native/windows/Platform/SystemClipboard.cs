@@ -77,15 +77,32 @@ public sealed class SystemClipboard : IClipboard, IDisposable
                     break;
             }
         }
-        // Zero means no.
-        if (isPrivate) content.AddRange([(Private[0], [0]), (AllowHistory, new byte[4]), (AllowCloud, new byte[4])]);
-        await WithClipboardAsync(() =>
+        // Zero means no. The marks come first, so that the content is never there without them.
+        if (isPrivate) content.InsertRange(0, [(Private[0], [0]), (AllowHistory, new byte[4]), (AllowCloud, new byte[4])]);
+        return _known = NumberAfter(await WithClipboardAsync(() => Replace(content)));
+    }
+
+    /// Returns the number of the new content.
+    internal uint Replace(List<(uint Format, byte[] Data)> content)
+    {
+        if (!PInvoke.EmptyClipboard()) throw new SessionException("Windows did not accept the content.");
+        try { foreach (var (format, data) in content) Put(format, data); }
+        catch
         {
+            // A part of the content must not stay, above all not without its marks.
             PInvoke.EmptyClipboard();
-            foreach (var (format, data) in content) Put(format, data);
-            return true;
-        });
-        return _known = PInvoke.GetClipboardSequenceNumber();
+            _known = PInvoke.GetClipboardSequenceNumber();
+            throw;
+        }
+        return PInvoke.GetClipboardSequenceNumber();
+    }
+
+    /// The number of what SendCopy has just put there. Windows can count on when the clipboard closes, but another app can also
+    /// have replaced the content since then. `written` is the number from before, which then fits to nothing.
+    private uint NumberAfter(uint written)
+    {
+        var number = PInvoke.GetClipboardSequenceNumber();
+        return PInvoke.GetClipboardOwner() == _window.Handle ? number : written;
     }
 
     public bool Has(uint number) => PInvoke.GetClipboardSequenceNumber() == number;
@@ -93,7 +110,8 @@ public sealed class SystemClipboard : IClipboard, IDisposable
     public async Task ClearAsync(uint number)
     {
         // While the clipboard is open, no other app can change it.
-        if (await WithClipboardAsync(() => Has(number) && PInvoke.EmptyClipboard())) _known = PInvoke.GetClipboardSequenceNumber();
+        var cleared = await WithClipboardAsync(() => Has(number) && PInvoke.EmptyClipboard() ? PInvoke.GetClipboardSequenceNumber() : 0);
+        if (cleared != 0) _known = NumberAfter(cleared);
     }
 
     public void Dispose()
@@ -139,7 +157,7 @@ public sealed class SystemClipboard : IClipboard, IDisposable
     }
 
     /// Opens the clipboard for a moment. Another app may use it just now, so this tries some times.
-    private async Task<T> WithClipboardAsync<T>(Func<T> action)
+    internal async Task<T> WithClipboardAsync<T>(Func<T> action)
     {
         for (var attempt = 1; !PInvoke.OpenClipboard(_window.Handle); attempt++)
         {

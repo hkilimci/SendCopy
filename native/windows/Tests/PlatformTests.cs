@@ -266,6 +266,19 @@ public class PlatformTests : IDisposable
     });
 
     [Fact]
+    public Task Failed_write_leaves_nothing_behind() => OnWindows(async window =>
+    {
+        using var clipboard = new SystemClipboard(window, () => true);
+        var copied = new List<string>();
+        clipboard.Copied += (entry, _) => copied.Add(entry.Title);
+        // Windows has no format with the number 0, so the second part fails.
+        await Assert.ThrowsAnyAsync<Exception>(() => clipboard.WithClipboardAsync(() => clipboard.Replace([(13, Encoding.Unicode.GetBytes("482913\0")), (0, [1])])));
+        Assert.False(Windows.Win32.PInvoke.IsClipboardFormatAvailable(13));
+        await Task.Delay(300);
+        Assert.Empty(copied);
+    });
+
+    [Fact]
     public Task Only_unchanged_content_is_cleared() => OnWindows(async window =>
     {
         using var clipboard = new SystemClipboard(window, () => true);

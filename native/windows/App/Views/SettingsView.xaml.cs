@@ -63,8 +63,19 @@ public sealed partial class SettingsView : UserControl
         StartSwitch.IsOn = await App.SignInStart.IsOnAsync();
     }
 
-    private void OnShareCopies(object sender, RoutedEventArgs e) => Model.SharesCopies = ShareSwitch.IsOn;
-    private void OnCopyReceived(object sender, RoutedEventArgs e) => Model.CopiesReceived = CopySwitch.IsOn;
+    private void OnShareCopies(object sender, RoutedEventArgs e)
+    {
+        Model.SharesCopies = ShareSwitch.IsOn;
+        // The choice may not have been saved. The switch must never say that nothing is sent when that is wrong.
+        ShareSwitch.IsOn = Model.SharesCopies;
+    }
+
+    private void OnCopyReceived(object sender, RoutedEventArgs e)
+    {
+        Model.CopiesReceived = CopySwitch.IsOn;
+        CopySwitch.IsOn = Model.CopiesReceived;
+    }
+
     private void OnOpenLanguages(object sender, RoutedEventArgs e) => _ = Launcher.LaunchUriAsync(new Uri("ms-settings:regionlanguage"));
 
     private void OnRecord(object sender, RoutedEventArgs e) => Shortcut.Record(!Shortcut.IsRecording);
@@ -86,6 +97,8 @@ public sealed partial class SettingsView : UserControl
 
     private void OnKeepChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (KeepBox.SelectedIndex >= 0) Model.KeepDays = AppModel.KeepChoices[KeepBox.SelectedIndex];
+        if (KeepBox.SelectedIndex < 0) return;
+        Model.KeepDays = AppModel.KeepChoices[KeepBox.SelectedIndex];
+        KeepBox.SelectedIndex = AppModel.KeepChoices.ToList().IndexOf(Model.KeepDays);
     }
 }

@@ -14,7 +14,8 @@ public sealed class TransferManager
     private const int MaxClosing = 200;
     private static readonly TimeSpan RetryPause = TimeSpan.FromSeconds(5);
 
-    private sealed record ClosingTransfer(string Id, string Server);
+    /// `Destination` is that of a file whose parts are still on the disk.
+    private sealed record ClosingTransfer(string Id, string Server, string? Destination = null);
 
     private readonly ICore _core;
     private readonly Vault _vault;
@@ -54,6 +55,12 @@ public sealed class TransferManager
     public event Action<IncomingOffer>? OfferArrived;
 
     internal ReceiveConsent Consent { get; } = new();
+
+    /// The relay that the core talks to or connects to, also while the connection is lost. Null when there is none.
+    internal string? CoreRelay { get; set; }
+
+    /// The content of a one-time code waits here, but the core has not begun to send it.
+    public bool IsStartingByCode => Jobs.Any(j => j is { Direction: TransferDirection.Send, Route: TransferRoute.OneTime, Problem: null } && j.Server == CoreRelay && !Progress.ContainsKey(j.Id));
 
     /// Sends the files of an entry, or its content as one clipboard bundle.
     public async Task SendAsync(ClipEntry entry, Peer peer)
@@ -116,8 +123,7 @@ public sealed class TransferManager
     /// Continues stopped transfers. Without IDs it continues all of them.
     public void Retry(IReadOnlyCollection<string>? ids = null)
     {
-        Jobs = [.. Jobs.Select(j => ids?.Contains(j.Id) ?? true ? j with { Problem = null } : j)];
-        SaveJobs();
+        SaveJobs([.. Jobs.Select(j => ids?.Contains(j.Id) ?? true ? j with { Problem = null } : j)]);
         _resumeAt = DateTimeOffset.MinValue;
         _events.Change();
         Pump();
@@ -144,8 +150,7 @@ public sealed class TransferManager
 
     private void End(IReadOnlyList<TransferJob> gone)
     {
-        Jobs = Jobs.RemoveRange(gone);
-        SaveJobs();
+        SaveJobs(Jobs.RemoveRange(gone));
         Remember(gone.Select(j => j.Ended(j.Discarded(), _time.GetUtcNow())));
         foreach (var job in gone)
         {
@@ -200,14 +205,7 @@ public sealed class TransferManager
     /// Saves the jobs before anything reaches the relay, then starts what can start.
     internal void Enqueue(IEnumerable<TransferJob> jobs)
     {
-        var before = Jobs;
-        Jobs = Jobs.AddRange(jobs);
-        try { SaveJobs(); }
-        catch
-        {
-            Jobs = before;
-            throw;
-        }
+        SaveJobs(Jobs.AddRange(jobs));
         _events.Change();
         Pump();
     }
@@ -336,6 +334,8 @@ public sealed class TransferManager
             Close(job);
             throw new CoreFailure(new("rejected", "Transfer cancelled.", "cancelled"));
         }
+        // A slow drive answers late. Another relay does not know the transfer, and the core would delete what has arrived.
+        if (CoreRelay != job.Server) throw new CoreFailure(new("disconnected", "SendCopy is not connected."));
         JsonElement receipt = default;
         CoreFailure? problem = null;
         try { receipt = await _core.CallAsync(new { op = "receive_file", transferId = job.Id, destination = job.Path }, CoreLane.Own); }
@@ -390,22 +390,21 @@ public sealed class TransferManager
     /// Ends a transfer for both devices.
     private void Close(TransferJob job)
     {
-        var closing = new ClosingTransfer(job.Id, job.Server);
+        var closing = new ClosingTransfer(job.Id, job.Server, job is { Direction: TransferDirection.Receive, IsBundle: false } ? job.Path : null);
         SaveClosing([.. _closing.Where(c => c.Id != job.Id).TakeLast(MaxClosing - 1), closing]);
-        // With a destination the core also deletes the partial file, even when it is offline. Another relay has nothing to do with it.
-        var destination = job is { Direction: TransferDirection.Receive, IsBundle: false } ? job.Path : null;
-        if (destination is not null || _server == job.Server) _events.Watch(TellRelayAsync(closing, destination));
+        _events.Watch(TellRelayAsync(closing));
     }
 
-    private async Task TellRelayAsync(ClosingTransfer closing, string? destination = null)
+    private async Task TellRelayAsync(ClosingTransfer closing)
     {
-        var isItsRelay = _server == closing.Server;
-        try { await _core.CallAsync(new { op = "discard_transfer", transferId = closing.Id, destination }); }
+        // Another relay has nothing to do with it, so it waits for its own one. Without any the core still deletes the parts of a file.
+        if (CoreRelay is not null && CoreRelay != closing.Server) return;
+        try { await _core.CallAsync(new { op = "discard_transfer", transferId = closing.Id, destination = closing.Destination }); }
         // The next connection tries again, also when only the partial file could not be deleted.
         catch (CoreFailure failure) when (failure.Error is { IsTemporary: true } or { Code: "io" }) { return; }
         // Every other answer means that there is nothing left to end.
         catch (CoreFailure) { }
-        if (isItsRelay) SaveClosing(_closing.Remove(closing));
+        SaveClosing(_closing.Remove(closing));
     }
 
     private void SaveClosing(ImmutableList<ClosingTransfer> closing)
@@ -427,6 +426,13 @@ public sealed class TransferManager
     private bool IsTaken(string path) => Path.Exists(path) || TransferQueue.Reserves(Jobs, path);
 
     private void SaveJobs() => _vault.SaveJson(StoreName, Jobs);
+
+    /// Nothing changes when the list cannot be saved.
+    private void SaveJobs(ImmutableList<TransferJob> next)
+    {
+        _vault.SaveJson(StoreName, next);
+        Jobs = next;
+    }
 
     private ImmutableList<T> LoadOrEmpty<T>(string name)
     {

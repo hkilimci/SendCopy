@@ -18,6 +18,7 @@ public sealed partial class PanelWindow : Window
 
     private ActiveApp? _target;
     private DateTime _closed;
+    private bool _isActive;
 
     public PanelWindow()
     {
@@ -33,7 +34,8 @@ public sealed partial class PanelWindow : Window
         AppWindow.IsShownInSwitchers = false;
         Activated += (_, e) =>
         {
-            if (e.WindowActivationState == WindowActivationState.Deactivated) Dismiss();
+            _isActive = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (!_isActive) Dismiss();
         };
     }
 
@@ -76,12 +78,14 @@ public sealed partial class PanelWindow : Window
         Pane.Focus();
     }
 
-    /// `first` can activate another window. Otherwise Windows chooses one.
+    /// `first` can activate another window. Otherwise the user returns to the app from before. Windows itself would often choose
+    /// the main window of SendCopy. A user who has gone to another window already stays there.
     private void Dismiss(Action? first = null)
     {
         if (!IsOpen) return;
         _closed = DateTime.UtcNow;
-        first?.Invoke();
+        if (first is not null) first();
+        else if (_isActive) _target?.Activate();
         AppWindow.Hide();
     }
 

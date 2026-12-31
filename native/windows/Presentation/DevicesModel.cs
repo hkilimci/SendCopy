@@ -188,8 +188,8 @@ public sealed class DevicesModel : Observable
     public Task StartAgainAsync() => _activity.RunAsync("Connecting…", _session.StartAgainAsync);
     public Task StayOfflineAsync() => _activity.RunAsync("Disconnecting…", _session.DisconnectAsync);
 
-    /// Asks for the code of the group. Its window stays open as long as `HasCode` is true.
-    public Task<bool> ShowCodeAsync() => _activity.RunAsync("Preparing the code…", _session.ShowGroupCodeAsync);
+    /// Asks for the code of the group. Its window stays open as long as `HasCode` is true. False when there is no code to show.
+    public async Task<bool> ShowCodeAsync() => await _activity.RunAsync("Preparing the code…", _session.ShowGroupCodeAsync) && HasCode;
     public void HideCode() => _session.Meetings.HideGroupCode();
 
     /// Lets the verification codes of a phone reach this PC, or not.

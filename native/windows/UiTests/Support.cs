@@ -79,9 +79,15 @@ public static class Ui
 
     private static void PowerShell(string command)
     {
-        using var process = Process.Start(new ProcessStartInfo("powershell.exe") { ArgumentList = { "-NoProfile", "-STA", "-Command", command }, CreateNoWindow = true })!;
-        process.WaitForExit();
-        Xunit.Assert.Equal(0, process.ExitCode);
+        // Another program can have the clipboard open in this moment.
+        for (var attempt = 1; ; attempt++)
+        {
+            using var process = Process.Start(new ProcessStartInfo("powershell.exe") { ArgumentList = { "-NoProfile", "-STA", "-Command", "$ErrorActionPreference = 'Stop'; " + command }, CreateNoWindow = true })!;
+            process.WaitForExit();
+            if (process.ExitCode == 0) return;
+            Xunit.Assert.True(attempt < 4, $"'{command}' ends with {process.ExitCode}");
+            Thread.Sleep(500);
+        }
     }
 
     public static AutomationElement Find(this AutomationElement root, string name, ControlType? type = null) =>
