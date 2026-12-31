@@ -16,7 +16,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Style="{StaticResource Hint}" Text="Then you can send to each other without a code." />
+                            <TextBlock Style="{StaticResource Hint}" Text="Then it can send to this PC without a code. To send to it, save this PC there too." />
                         </StackPanel>
                         <Button Grid.Column="1" Click="OnSave" Content="Save" Style="{ThemeResource AccentButtonStyle}" Tag="{x:Bind}" />
                         <Button Grid.Column="2" Click="OnDismiss" Content="Not now" Tag="{x:Bind}" />

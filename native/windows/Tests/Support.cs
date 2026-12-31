@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using SendCopy.Domain;
+using SendCopy.Presentation;
 using SendCopy.Session;
 using Xunit;
 
@@ -74,12 +75,16 @@ sealed class FakeCore : ICore
     private readonly ConcurrentQueue<TaskCompletionSource<JsonElement>> _listeners = [];
     private readonly Queue<JsonElement> _events = [];
     public readonly List<JsonElement> Calls = [];
+    /// The thread of each command.
+    public readonly Dictionary<string, CoreLane> Lanes = [];
     public readonly Dictionary<string, Func<JsonElement, Task<object?>>> Answers = [];
     public readonly List<string> Cancelled = [];
     public int Connections;
-    public List<string> Servers { get; } = [];
+    public List<CoreConnection> Connected { get; } = [];
     /// Lets the test decide when an attempt to connect ends.
     public Task Connecting = Task.CompletedTask;
+    /// What `devices` answers.
+    private object _devices = new { group = null as object, saved = Array.Empty<object>(), contacts = Array.Empty<object>() };
 
     public static CoreFailure Failure(string code, string? reason = null) => new(new(code, "why", reason));
     public void Answer(string op, object? value) => Answers[op] = _ => Task.FromResult(value);
@@ -93,10 +98,24 @@ sealed class FakeCore : ICore
         else _events.Enqueue(item);
     }
 
-    public Task ConnectAsync(string server, DeviceIdentity identity, string deviceName)
+    /// Without members this device is in no group.
+    public void Know(object[]? members = null, object[]? saved = null, object[]? contacts = null, bool isStopped = false, object? warning = null, string words = "one-two-three-four")
+    {
+        var group = members is null ? null as object : new { pairingCode = words, isStopped, warning, members };
+        _devices = new { group, saved = saved ?? [], contacts = contacts ?? [] };
+        Emit("devices-changed");
+    }
+
+    public static object Member(string id, bool online = true, string platform = "macos", bool sendsCodes = false) =>
+        new { deviceId = id, deviceName = id.ToUpperInvariant(), platform, isConnected = online, sendsCodes };
+    public static object Saved(string id, string rule = "ask", string tag = "", bool online = true) =>
+        new { deviceId = id, deviceName = id.ToUpperInvariant(), platform = "macos", isConnected = online, rule, tag };
+    public static object Met(string id) => new { deviceId = id, deviceName = id.ToUpperInvariant(), platform = "ios" };
+
+    public Task ConnectAsync(CoreConnection connection, byte[] seed)
     {
         Connections++;
-        Servers.Add(server);
+        Connected.Add(connection);
         return Connecting;
     }
 
@@ -105,6 +124,7 @@ sealed class FakeCore : ICore
         var json = JsonSerializer.SerializeToElement(request);
         Calls.Add(json);
         var op = json.GetProperty("op").GetString()!;
+        Lanes[op] = lane;
         await Task.Yield();
         if (op == "next_event")
         {
@@ -114,14 +134,43 @@ sealed class FakeCore : ICore
             return await listener.Task;
         }
         if (op == "disconnect") while (_listeners.TryDequeue(out var listener)) listener.SetException(Failure("disconnected"));
-        var fallback = op is "pending_offers" or "join_requests" or "known_devices" or "contacts" ? Array.Empty<object>() : null as object;
+        var fallback = op == "devices" ? _devices : op is "pending_offers" or "join_requests" or "send_text_to_group" ? Array.Empty<object>() : null;
         return JsonSerializer.SerializeToElement(Answers.TryGetValue(op, out var answer) ? await answer(json) : fallback);
     }
 
-    public void Cancel(string transferId) => Cancelled.Add(transferId);
+    /// Whether the core runs the transfer already.
+    public bool CanCancel = true;
+    public bool Cancel(string transferId)
+    {
+        if (CanCancel) Cancelled.Add(transferId);
+        return CanCancel;
+    }
     public Dictionary<string, RunProgress> Running { get; set; } = [];
     public IReadOnlyDictionary<string, RunProgress> Progress() => Running;
     public void Dispose() { }
+}
+
+sealed class FakeClipboard : IClipboard
+{
+    public ClipEntry? Content;
+    public bool IsBlocked, IsPrivate;
+    private uint _number;
+
+    public Task<uint> WriteAsync(ClipEntry entry, bool isPrivate)
+    {
+        if (IsBlocked) throw new SessionException("Another app uses the clipboard.");
+        (Content, IsPrivate) = (entry, isPrivate);
+        return Task.FromResult(++_number);
+    }
+
+    public bool Has(uint number) => number == _number;
+
+    public Task ClearAsync(uint number)
+    {
+        if (IsBlocked) throw new SessionException("Another app uses the clipboard.");
+        if (Has(number)) Content = null;
+        return Task.CompletedTask;
+    }
 }
 
 static class Make

@@ -172,6 +172,17 @@ public sealed class Copy : IDisposable
         return main;
     }
 
+    /// Uses this relay. The other choice is the relay of SendCopy, which no test may use.
+    public void Connect(Relay relay)
+    {
+        var page = Open("Settings");
+        page.Find("Relay", ControlType.ComboBox).Focus();
+        Ui.Press(VirtualKeyShort.DOWN);
+        page.Enter("Address", relay.Address);
+        page.Push("Connect");
+        page.Find("Disconnect");
+    }
+
     /// A menu is a window of its own.
     public void Choose(string item) =>
         Ui.Wait(() => Windows().Select(w => w.FindFirstDescendant(c => c.ByName(item).And(c.ByControlType(ControlType.MenuItem)))).FirstOrDefault(e => e is not null), $"menu item '{item}'")

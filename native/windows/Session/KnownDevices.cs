@@ -4,84 +4,47 @@ using SendCopy.Domain;
 
 namespace SendCopy.Session;
 
-/// Saved devices outside the group. The relay keeps the list, so it is known only while this PC is connected.
+/// Saved devices outside the group. The core keeps the list, so it is known only while this PC is connected.
 public sealed class KnownDevices
 {
     private readonly ICore _core;
-    private readonly SessionEvents _events;
-    /// Changes when the connection ends, so that a late answer is not used.
-    private int _connection;
+    private readonly Reading _devices;
 
-    internal KnownDevices(ICore core, SessionEvents events) => (_core, _events) = (core, events);
+    internal KnownDevices(ICore core, Reading devices) => (_core, _devices) = (core, devices);
 
     public ImmutableList<KnownDevice> Devices { get; private set; } = [];
     /// Devices of the last one-time codes that are not saved yet.
     public ImmutableList<Contact> Contacts { get; private set; } = [];
 
-    public Task SaveAsync(Contact contact) => ChangeAsync(async () =>
-    {
-        await _core.CallAsync(new
-        {
-            op = "add_known_device", device = new { deviceId = contact.DeviceId, deviceName = contact.Name, platform = contact.Platform },
-            fingerprint = contact.Fingerprint, action = DeviceRule.Ask.WireName(),
-        });
-        Contacts = Contacts.RemoveAll(c => c.DeviceId == contact.DeviceId);
-    });
+    public Task SaveAsync(Contact contact) => ChangeAsync(new { op = "save_device", deviceId = contact.Id, rule = DeviceRule.Ask.WireName() });
 
-    public Task SetRuleAsync(KnownDevice device, DeviceRule rule) =>
-        ChangeAsync(() => _core.CallAsync(new { op = "update_known_device", knownDeviceId = device.Id, action = rule.WireName() }));
+    public Task SetRuleAsync(KnownDevice device, DeviceRule rule) => ChangeAsync(new { op = "update_device", deviceId = device.Id, rule = rule.WireName() });
 
     /// An empty tag removes it.
-    public Task SetTagAsync(KnownDevice device, string tag) =>
-        ChangeAsync(() => _core.CallAsync(new { op = "update_known_device", knownDeviceId = device.Id, tag = tag.Trim() }));
+    public Task SetTagAsync(KnownDevice device, string tag) => ChangeAsync(new { op = "update_device", deviceId = device.Id, tag = tag.Trim() });
 
-    public Task ForgetAsync(KnownDevice device) => ChangeAsync(async () =>
-    {
-        await _core.CallAsync(new { op = "delete_known_device", knownDeviceId = device.Id });
-        Devices = Devices.RemoveAll(d => d.Id == device.Id);
-    });
+    public Task ForgetAsync(KnownDevice device) => ChangeAsync(new { op = "forget_device", deviceId = device.Id });
 
-    internal async Task RefreshAsync()
-    {
-        var connection = _connection;
-        try
-        {
-            var devices = await _core.CallAsync(new { op = "known_devices" });
-            if (connection != _connection) return;
-            Devices = [.. devices.EnumerateArray().Select(ParseDevice)];
-            _events.Change();
-            var contacts = await _core.CallAsync(new { op = "contacts" });
-            if (connection != _connection) return;
-            Contacts = [.. contacts.EnumerateArray().Select(ParseContact)];
-            _events.Change();
-        }
-        // The next connection or event reads the lists again.
-        catch (CoreFailure) { }
-    }
+    /// Takes the answer of `devices`.
+    internal void Show(JsonElement devices) =>
+        (Devices, Contacts) = ([.. devices.List("saved").Select(ParseDevice)], [.. devices.List("contacts").Select(ParseContact)]);
 
-    internal void Offline()
-    {
-        _connection++;
-        (Devices, Contacts) = ([], []);
-    }
+    /// Without a connection nothing can be sent.
+    internal void Offline() => Devices = [.. Devices.Select(d => d with { IsOnline = false })];
 
-    /// Reads the lists again also after a failure, because the relay may have changed them.
-    private async Task ChangeAsync(Func<Task> action)
+    internal void Clear() => (Devices, Contacts) = ([], []);
+
+    /// Reads the lists again also after a failure, because the core changes them before it tells the relay.
+    private async Task ChangeAsync(object command)
     {
-        try { await action(); }
-        finally
-        {
-            _events.Change();
-            _events.Watch(RefreshAsync());
-        }
+        try { await _core.CallAsync(command); }
+        finally { await _devices.RunAsync(); }
     }
 
     private static KnownDevice ParseDevice(JsonElement device) => new(
-        device.GetProperty("knownDeviceId").GetString()!, device.Text("knownDeviceName") ?? "Device", device.Text("knownDevicePlatform") ?? "",
-        device.TryGetProperty("isConnected", out var online) && online.ValueKind == JsonValueKind.True,
-        DeviceRules.Parse(device.Text("action") ?? ""), device.Text("remoteAction") is { } remote ? DeviceRules.Parse(remote) : null, device.Text("tag") ?? "");
+        device.GetProperty("deviceId").GetString()!, device.Text("deviceName") ?? "Device", device.Text("platform") ?? "",
+        device.Flag("isConnected"), DeviceRules.Parse(device.Text("rule") ?? ""), device.Text("tag") ?? "");
 
     private static Contact ParseContact(JsonElement contact) => new(
-        contact.GetProperty("deviceId").GetString()!, contact.Text("deviceName") ?? "Device", contact.Text("platform") ?? "",
-        contact.Text("fingerprint") ?? "", contact.Text("metAt") ?? "");
+        contact.GetProperty("deviceId").GetString()!, contact.Text("deviceName") ?? "Device", contact.Text("platform") ?? "");
 }

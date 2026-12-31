@@ -376,7 +376,9 @@ impl Client {
         let trust = self.trust();
         let online = lock(&self.0.online);
         let describe = |key: &DeviceKey| json!({
-            "deviceId": key.device_id(), "deviceName": trust.name(key), "platform": trust.card_of(key).map(|card| &card.platform), "isConnected": online.contains(key),
+            "deviceId": key.device_id(), "deviceName": trust.name(key), "platform": trust.card_of(key).map(|card| &card.platform),
+            // A new member can get content only after its addition is on the disk, which takes a moment.
+            "isConnected": online.contains(key) && trust.can_have_content(key),
         });
         let with = |mut device: Value, fields: Value| {
             device.as_object_mut().expect("an object").extend(fields.as_object().expect("an object").clone());

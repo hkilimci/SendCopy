@@ -14,7 +14,7 @@
                             <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Detail}" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Click="OnAccept" Content="Accept" Style="{ThemeResource AccentButtonStyle}" Tag="{x:Bind}" />
+                            <Button Click="OnOpen" Content="Open" Style="{ThemeResource AccentButtonStyle}" Tag="{x:Bind}" />
                             <Button Click="OnDecline" Content="Decline" Tag="{x:Bind}" />
                         </StackPanel>
                     </StackPanel>

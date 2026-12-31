@@ -46,6 +46,7 @@ public class TransferTests
     [InlineData("not_accepted")]
     [InlineData("expired")]
     [InlineData("unavailable")]
+    [InlineData("removed")]
     public void Closed_transfer_needs_a_new_ID_to_send_again(string reason)
     {
         var next = Held(After(Send, "rejected", reason));
@@ -57,9 +58,11 @@ public class TransferTests
     [Fact]
     public void Used_code_cannot_send_again()
     {
-        var shared = Send with { Route = TransferRoute.OneTime, OneTimeCode = "123456" };
-        Assert.Equal("a.txt: why Create a new code to send it again.", Dropped(After(shared, "rejected", "declined")));
-        Assert.Equal("a.txt: The code has ended. Create a new code to send it again.", Dropped(After(shared, "rejected", "claim_unavailable")));
+        var shared = Send with { Route = TransferRoute.OneTime };
+        foreach (var reason in new[] { "declined", "removed" }) Assert.Equal("a.txt: why Create a new code to send it again.", Dropped(After(shared, "rejected", reason)));
+        // The devices know each other only for this one transfer.
+        foreach (var reason in new[] { "claim_unavailable", "unknown_device" })
+            Assert.Equal("a.txt: The code has ended. Create a new code to send it again.", Dropped(After(shared, "rejected", reason)));
         Assert.IsType<TransferOutcome.Wait>(After(shared, "disconnected"));
     }
 
@@ -71,7 +74,7 @@ public class TransferTests
         var next = Held(After(Send, code, reason));
         Assert.NotEqual(Send.Id, next.Id);
         Assert.Equal(("a.txt has changed since the transfer started. Retry sends the new version.", Send.Path), (next.Problem, next.Path));
-        var shared = Send with { Route = TransferRoute.OneTime, OneTimeCode = "123456" };
+        var shared = Send with { Route = TransferRoute.OneTime };
         Assert.Equal("a.txt has changed since the transfer started. Create a new code to send it again.", Dropped(After(shared, code, reason)));
         Assert.Equal(Receive.Id, Held(After(Receive, code, reason)).Id);
     }
@@ -105,7 +108,7 @@ public class TransferTests
         Assert.Equal((TransferResult.Done, "Peer may not know that it arrived."), Ended(After(saved, "rejected", "cancelled")));
         Assert.Equal((TransferResult.Cancelled, null), Ended(After(Send, "rejected", "cancelled")));
         Assert.Equal((TransferResult.Failed, "why"), Ended(After(Receive, "rejected", "peer_cancelled")));
-        var shared = Send with { Route = TransferRoute.OneTime, OneTimeCode = "123456" };
+        var shared = Send with { Route = TransferRoute.OneTime };
         Assert.Equal((TransferResult.Failed, "why Create a new code to send it again."), Ended(After(shared, "rejected", "declined")));
         Assert.Equal((TransferResult.Failed, "The code has ended. Create a new code to send it again."), Ended(After(shared, "rejected", "claim_unavailable")));
         Assert.Equal((TransferResult.Failed, "It has changed since the transfer started. Create a new code to send it again."), Ended(After(shared, "integrity")));
@@ -130,7 +133,7 @@ public class TransferTests
     {
         var renamed = Receive with { Path = Path.Combine("folder", "a (2).txt") };
         Assert.Equal(new RecentTransfer("2", TransferDirection.Receive, "a.txt", "Peer", Now, TransferResult.Done), renamed.Ended(new(TransferResult.Done), Now));
-        Assert.Equal("Clipboard", (Send with { Name = TransferJob.BundleName }).Ended(new(TransferResult.Done), Now).Title);
+        Assert.Equal("Clipboard", (Send with { Name = "anything", IsBundle = true }).Ended(new(TransferResult.Done), Now).Title);
     }
 
     [Fact]
@@ -153,8 +156,12 @@ public class TransferTests
 
     [Theory]
     [InlineData("io")]
+    [InlineData("rejected", "group_stopped")]
     [InlineData("anything new")]
-    public void Other_errors_wait_for_the_user(string code) => Assert.Equal((Send.Id, "why"), (Held(After(Send, code)).Id, Held(After(Send, code)).Problem));
+    public void Other_errors_wait_for_the_user(string code, string? reason = null)
+    {
+        foreach (var job in new[] { Send, Receive }) Assert.Equal((job.Id, "why"), (Held(After(job, code, reason)).Id, Held(After(job, code, reason)).Problem));
+    }
 
     [Fact]
     public void Running_download_reserves_its_name()
@@ -164,13 +171,18 @@ public class TransferTests
     }
 
     [Fact]
-    public void Claimed_code_becomes_a_transfer()
+    public void Shared_content_becomes_a_transfer()
     {
-        Assert.Equal("123456", OneTimeShare.NormalizeCode(" 123-456 7"));
-        Assert.Equal("12", OneTimeShare.NormalizeCode("12a٣"));
-        var job = new OneTimeShare("123456", Now, "Clipboard", "s", "p", TransferJob.BundleName).ClaimedBy("x", "Phone");
-        Assert.Equal((TransferRoute.OneTime, "123456", "x", true), (job.Route, job.OneTimeCode, job.PeerId, job.IsBundle));
+        var job = new OneTimeShare("123456", "SENDCOPY1:x", Now, "Clipboard", "s", "p", "n", IsBundle: true).SentTo("x", "Phone");
+        Assert.Equal((TransferRoute.OneTime, "x", "Phone", "n", true), (job.Route, job.PeerId, job.PeerName, job.Name, job.IsBundle));
         Assert.True(Guid.TryParse(job.Id, out _));
+    }
+
+    [Fact]
+    public void Accepted_offer_becomes_a_transfer()
+    {
+        var job = TransferJob.Receive(new("1", "a.txt", 5, "x", "Phone", IsBundle: true), "s", "p");
+        Assert.Equal(("1", "a.txt", 5, true, "Clipboard"), (job.Id, job.Name, job.Size, job.IsBundle, job.Title));
     }
 }
 
@@ -179,26 +191,10 @@ public class ReceiveConsentTests
     private static readonly DateTimeOffset Now = new(2026, 12, 23, 9, 0, 0, TimeSpan.Zero);
     private readonly ReceiveConsent _consent = new();
 
-    private static IncomingOffer Offer(string id, string sender = "x", TransferRoute route = TransferRoute.Paired, string name = "a.txt") => new(id, name, 1, sender, "Peer", route, "{}");
+    private static IncomingOffer Offer(string id, string sender = "x", bool isBundle = false) => new(id, "a.txt", 1, sender, "Peer", isBundle);
 
     [Fact]
-    public void Nothing_is_covered_without_an_answer()
-    {
-        Assert.False(_consent.Covers(Offer("1"), Now));
-        Assert.False(_consent.Covers(Offer("1", route: TransferRoute.OneTime), Now));
-    }
-
-    [Fact]
-    public void Code_covers_one_transfer_of_its_sender()
-    {
-        _consent.CodeEntered("x", Now);
-        Assert.False(_consent.Covers(Offer("1", "y", TransferRoute.OneTime), Now));
-        Assert.False(_consent.Covers(Offer("1"), Now));
-        Assert.True(_consent.Covers(Offer("1", route: TransferRoute.OneTime), Now.AddMinutes(9)));
-        Assert.False(_consent.Covers(Offer("2", route: TransferRoute.OneTime), Now.AddMinutes(9)));
-        _consent.CodeEntered("x", Now);
-        Assert.False(_consent.Covers(Offer("3", route: TransferRoute.OneTime), Now.AddMinutes(10)));
-    }
+    public void Nothing_is_covered_without_an_answer() => Assert.False(_consent.Covers(Offer("1"), Now));
 
     [Fact]
     public void Receive_all_lasts_until_a_pause()
@@ -209,7 +205,7 @@ public class ReceiveConsentTests
         _consent.Ended("1", Now.AddHours(1));
         _consent.Ended("2", Now.AddHours(2));
         Assert.False(_consent.Covers(Offer("3", "y"), Now.AddHours(2)));
-        Assert.False(_consent.Covers(Offer("3", name: TransferJob.BundleName), Now.AddHours(2)));
+        Assert.False(_consent.Covers(Offer("3", isBundle: true), Now.AddHours(2)));
         Assert.True(_consent.Covers(Offer("3"), Now.AddHours(2).AddSeconds(119)));
         _consent.Ended("3", Now.AddHours(3));
         Assert.False(_consent.Covers(Offer("4"), Now.AddHours(3).AddMinutes(2)));
@@ -228,13 +224,11 @@ public class ReceiveConsentTests
     }
 
     [Fact]
-    public void Withdraw_ends_every_permission()
+    public void Withdraw_ends_the_permission()
     {
-        _consent.CodeEntered("x", Now);
         _consent.ReceiveAll(Offer("1"));
         _consent.Withdraw();
         Assert.False(_consent.Covers(Offer("2"), Now));
-        Assert.False(_consent.Covers(Offer("2", route: TransferRoute.OneTime), Now));
     }
 
     [Fact]
@@ -242,10 +236,9 @@ public class ReceiveConsentTests
     {
         var file = Offer("1") with { NeedsApproval = false };
         Assert.True(_consent.Covers(file, Now));
-        Assert.True(_consent.Covers(file with { FileName = TransferJob.BundleName, Route = TransferRoute.Known }, Now));
+        Assert.True(_consent.Covers(file with { IsBundle = true }, Now));
         // It is no permission for anything else.
         Assert.False(_consent.Covers(Offer("2"), Now));
-        Assert.False(_consent.Covers(file with { Route = TransferRoute.OneTime }, Now));
     }
 }
 

@@ -62,7 +62,8 @@
         </Grid>
 
         <StackPanel x:Name="Incoming" Grid.Row="1" Margin="12,8,12,0">
-            <views:JoinCards />
+            <views:JoinCards Visibility="{x:Bind Model.Devices.HasRequests}" />
+            <views:NewcomerCards />
             <views:IncomingCards />
         </StackPanel>
 

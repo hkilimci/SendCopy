@@ -8,14 +8,21 @@ namespace SendCopy.Presentation;
 public interface IClipboard
 {
     /// What SendCopy writes is not recorded or sent to the group. `isPrivate` also asks other apps not to keep it.
-    Task WriteAsync(ClipEntry entry, bool isPrivate = false);
+    /// Returns the number of this content. Everything that is copied later has another one.
+    Task<uint> WriteAsync(ClipEntry entry, bool isPrivate = false);
+
+    /// Whether the content with this number is still there.
+    bool Has(uint number);
+
+    /// Empties the clipboard, if the content with this number is still there.
+    Task ClearAsync(uint number);
 }
 
 /// Everything that the windows show, and every action of the user. It belongs to the UI thread, like the session.
 public sealed class AppModel : Observable, IAsyncDisposable
 {
     public static readonly IReadOnlyList<int> KeepChoices = [1, 7, 30, 90, 0];
-    private static readonly TimeSpan AgePause = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan AgePause = TimeSpan.FromSeconds(30), CodeTime = TimeSpan.FromSeconds(60), ClearPause = TimeSpan.FromSeconds(1);
 
     private readonly RelaySession _session;
     private readonly IClipboard _clipboard;
@@ -23,6 +30,8 @@ public sealed class AppModel : Observable, IAsyncDisposable
     private readonly TimeProvider _time;
     private readonly List<string> _selectedFiles = [];
     private DateTimeOffset _nextAges;
+    /// The number of the last verification code on the clipboard, and when it has to go.
+    private (uint Number, DateTimeOffset End)? _code;
 
     public AppModel(RelaySession session, IClipboard clipboard, SettingsFile file, TimeProvider? time = null)
     {
@@ -39,10 +48,15 @@ public sealed class AppModel : Observable, IAsyncDisposable
         {
             if (CopiesReceived) _ = CopyAsync(entry);
         };
+        session.Events.CodeReceived += code => _ = TakeCodeAsync(code);
         if (session.History.UnreadableCount is > 0 and var count)
             Activity.Note($"{count} history items could not be read. They stay on disk until you clear the history.", stays: true);
         Refresh();
     }
+
+    /// A verification code is on the clipboard: a title and a text for a notification. They do not have the code, because
+    /// Windows keeps notifications.
+    public event Action<string, string>? CodeArrived;
 
     public Activity Activity { get; }
     public DevicesModel Devices { get; }
@@ -101,6 +115,7 @@ public sealed class AppModel : Observable, IAsyncDisposable
         Activity.Tick();
         _session.Tick();
         Transfers.UpdateCountdown();
+        if (_code is { } code && _time.GetUtcNow() >= code.End) _ = ClearCodeAsync();
         if (_time.GetUtcNow() is var now && now < _nextAges) return;
         _nextAges = now + AgePause;
         Panel.UpdateAges();
@@ -117,20 +132,58 @@ public sealed class AppModel : Observable, IAsyncDisposable
     }
 
     /// Puts an item on the clipboard. Returns whether it worked.
-    public async Task<bool> CopyAsync(ClipEntry entry, bool plain = false)
+    public async Task<bool> CopyAsync(ClipEntry entry, bool plain = false) => await CopyToPasteAsync(entry, plain) is not null;
+
+    /// Puts an item on the clipboard, for another app that gets Ctrl+V next. The result tells whether the item is still there:
+    /// text of another device or a verification code can take its place at any moment. Null when it did not work.
+    public async Task<Func<bool>?> CopyToPasteAsync(ClipEntry entry, bool plain = false)
     {
-        try { await _clipboard.WriteAsync(plain ? entry.PlainText(_time.GetUtcNow()) ?? entry : entry); }
+        try
+        {
+            var number = await _clipboard.WriteAsync(plain ? entry.PlainText(_time.GetUtcNow()) ?? entry : entry);
+            return () => _clipboard.Has(number);
+        }
         catch (Exception error)
         {
             Activity.Note(error.Message);
-            return false;
+            return null;
         }
-        return true;
     }
 
-    /// The code lets a device ask to join the group, so it stays out of the history and is not sent.
-    public Task<bool> CopyPairingCodeAsync() => Activity.RunAsync("Copying the pairing code…", () =>
-        _clipboard.WriteAsync(ClipEntry.Content([new(ClipFormat.Text, Encoding.UTF8.GetBytes(Devices.PairingCode))], "This PC", _time.GetUtcNow()), isPrivate: true));
+    /// The words let a device ask to join the group, so they stay out of the history and are not sent.
+    public Task<bool> CopyWordsAsync() => Activity.RunAsync("Copying the words…", () => _clipboard.WriteAsync(PlainEntry(Devices.CodeWords, "This PC"), isPrivate: true));
+
+    /// Puts a verification code on the clipboard for a minute. It stays out of the history and is not sent.
+    private async Task TakeCodeAsync(VerificationCode code)
+    {
+        try { _code = (await _clipboard.WriteAsync(PlainEntry(code.Code, code.DeviceName), isPrivate: true), _time.GetUtcNow() + CodeTime); }
+        catch (Exception error)
+        {
+            Activity.Note(error.Message);
+            return;
+        }
+        Activity.Note($"{code.Code} from {code.Source} is on the clipboard. ({code.DeviceName})");
+        CodeArrived?.Invoke($"Code from {code.Source}", $"It is on the clipboard for {CodeTime.TotalSeconds} seconds. ({code.DeviceName})");
+    }
+
+    /// Does nothing when the user has copied something else meanwhile.
+    private async Task ClearCodeAsync()
+    {
+        if (_code is not { } code) return;
+        _code = null;
+        try { await _clipboard.ClearAsync(code.Number); }
+        // Another app uses the clipboard. A new code can be there meanwhile, and it has its own time.
+        catch (Exception) { _code ??= (code.Number, _time.GetUtcNow() + ClearPause); }
+    }
+
+    private ClipEntry PlainEntry(string text, string origin) => ClipEntry.Content([new(ClipFormat.Text, Encoding.UTF8.GetBytes(text))], origin, _time.GetUtcNow());
+
+    /// The window that shows the codes is closed, so nobody may use them any more. A device that is entering one already goes on.
+    public void HideCodes()
+    {
+        Devices.HideCode();
+        _session.Codes.Close();
+    }
 
     public void Delete(ClipEntry entry) => _session.History.Remove(entry.Id);
 
@@ -144,7 +197,7 @@ public sealed class AppModel : Observable, IAsyncDisposable
     }
 
     /// The devices that can receive something now without a code.
-    public IEnumerable<Peer> Receivers => Devices.Peers.Select(r => r.Peer).Where(p => p.IsOnline).Concat(Known.Rows.Where(r => r.CanReceive).Select(r => r.Device.Peer));
+    public IEnumerable<Peer> Receivers => Devices.Peers.Select(r => r.Peer).Where(p => p.IsOnline).Concat(Known.Rows.Where(r => r.IsOnline).Select(r => r.Device.Peer));
 
     public Task SendAsync(ClipEntry entry, Peer peer) => Activity.RunAsync("Preparing the transfer…", () => _session.Transfers.SendAsync(entry, peer));
 
@@ -202,7 +255,12 @@ public sealed class AppModel : Observable, IAsyncDisposable
         foreach (var name in new[] { nameof(Settings), nameof(IsPaused), nameof(PauseLabel) }) Raise(name);
     }
 
-    public ValueTask DisposeAsync() => _session.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        // Nobody would clear it later.
+        await ClearCodeAsync();
+        await _session.DisposeAsync();
+    }
 
     private void Refresh()
     {

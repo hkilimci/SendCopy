@@ -13,6 +13,12 @@ public sealed partial class JoinCards : UserControl
 
     private static JoinRow RowOf(object button) => (JoinRow)((Button)button).Tag;
 
-    private void OnAccept(object sender, RoutedEventArgs e) => _ = Model.Devices.AnswerAsync(RowOf(sender), accept: true);
-    private void OnDecline(object sender, RoutedEventArgs e) => _ = Model.Devices.AnswerAsync(RowOf(sender), accept: false);
+    private void OnOpen(object sender, RoutedEventArgs e)
+    {
+        _ = Model.Devices.OpenAsync(RowOf(sender));
+        // The panel closes as soon as the user looks at the other device, so the number is typed in the main window.
+        App.ShowMain(Section.Devices);
+    }
+
+    private void OnDecline(object sender, RoutedEventArgs e) => _ = Model.Devices.DeclineAsync(RowOf(sender));
 }

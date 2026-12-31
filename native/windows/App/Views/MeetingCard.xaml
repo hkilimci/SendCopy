@@ -1,0 +1,57 @@
+<UserControl
+    x:Class="SendCopy.App.Views.MeetingCard"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    x:DefaultBindMode="OneWay">
+    <Border Style="{StaticResource Card}">
+        <StackPanel Spacing="8">
+            <TextBlock
+                HorizontalAlignment="Center"
+                AutomationProperties.AutomationId="SecurityNumber"
+                FontFamily="Consolas"
+                Style="{ThemeResource TitleLargeTextBlockStyle}"
+                Text="{x:Bind Meeting.Number}"
+                Visibility="{x:Bind Meeting.ShowsNumber}" />
+            <Grid Visibility="{x:Bind Meeting.HasTitle}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <ProgressRing
+                    Width="20"
+                    Height="20"
+                    Margin="0,0,12,0"
+                    VerticalAlignment="Center"
+                    IsActive="{x:Bind Meeting.IsWaiting}"
+                    Visibility="{x:Bind Meeting.IsWaiting}" />
+                <TextBlock
+                    Grid.Column="1"
+                    VerticalAlignment="Center"
+                    AutomationProperties.LiveSetting="Polite"
+                    Style="{ThemeResource BodyStrongTextBlockStyle}"
+                    Text="{x:Bind Meeting.Title}"
+                    TextWrapping="Wrap" />
+            </Grid>
+            <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Meeting.Detail}" Visibility="{x:Bind Meeting.HasDetail}" />
+            <TextBox
+                x:Name="DigitsBox"
+                AutomationProperties.Name="Number of the other device"
+                FontFamily="Consolas"
+                KeyDown="OnKey"
+                PlaceholderText="123 456"
+                Text="{x:Bind Meeting.NumberInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                Visibility="{x:Bind Meeting.AsksNumber}" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button
+                    Click="OnContinue"
+                    Content="Continue"
+                    IsEnabled="{x:Bind Meeting.CanContinue}"
+                    Style="{ThemeResource AccentButtonStyle}"
+                    Visibility="{x:Bind Meeting.AsksNumber}" />
+                <Button Click="OnYes" Content="Yes" Style="{ThemeResource AccentButtonStyle}" Visibility="{x:Bind Meeting.AsksConfirmation}" />
+                <Button Click="OnCancel" Content="No" Visibility="{x:Bind Meeting.AsksConfirmation}" />
+                <Button Click="OnCancel" Content="Cancel" Visibility="{x:Bind Meeting.CanCancel}" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

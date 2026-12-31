@@ -154,25 +154,17 @@ public sealed class AppTests : IDisposable
         settings.Find("Another app uses this shortcut. Choose another one.");
         settings.Check("settings");
         b.Open("History").Push("Pause recording");
-        foreach (var app in new[] { a, b })
-        {
-            var page = app.Open("Settings");
-            // The other choice is the relay of SendCopy, which no test may use.
-            page.Find("Relay", ControlType.ComboBox).Focus();
-            Ui.Press(VirtualKeyShort.DOWN);
-            page.Enter("Address", relay.Address);
-            page.Push("Connect");
-            page.Find("Disconnect");
-        }
+        foreach (var app in new[] { a, b }) app.Connect(relay);
 
         var devices = a.Open("Devices");
         devices.Check("devices-new");
         devices.Push("Create group");
         devices.Find("Leave group");
-        devices.Push("Show QR code");
-        var code = devices.Read("PairingCode");
-        devices.Check("pairing-code");
-        devices.Push("Copy");
+        devices.Push("Add a device");
+        var code = devices.Read("GroupWords");
+        devices.Find("QR code of the group");
+        devices.Check("add-device");
+        devices.Push("Copy words");
         devices.Find("Copied");
         devices.Push("Done");
         Assert.False(a.Open("History").Has(code));
@@ -183,15 +175,27 @@ public sealed class AppTests : IDisposable
         Ui.Until(() => join.Find("Word 4 of 4", ControlType.Edit).AsTextBox().Text == code.Split('-')[3], "the last word");
         join.Check("join-group");
         join.Push("Join");
-        join.Find("Waiting for approval…");
+        join.Find("Waiting for the other device…");
         join.Check("join-waiting");
         devices = a.Open("Devices");
-        devices.Find($"{Environment.MachineName} wants to join your group");
+        devices.Find("A new device wants to join your group");
         devices.Check("join-request");
-        devices.Push("Accept");
+        devices.Push("Open");
+        // The user reads the number on one PC and types it on the other one.
+        var number = join.Read("SecurityNumber");
+        b.Open("Devices").Check("security-number");
+        devices.Find($"Type the number that {Environment.MachineName} shows");
+        devices.Enter("Number of the other device", number);
+        a.Open("Devices").Check("enter-number");
+        devices.Push("Continue");
+        join.Find("Did the other device accept the number?");
+        b.Open("Devices").Check("confirm-number");
+        join.Push("Yes");
         join.Find("Send files…");
         devices.Find("Send files…");
-        devices.Check("devices");
+        devices.Find($"{Environment.MachineName} joined your group.");
+        a.Open("Devices").Check("devices");
+        devices.Push("OK");
 
         // From the history of A to the group.
         Use(new Notepad()).Copy("text for the other device");
@@ -205,17 +209,21 @@ public sealed class AppTests : IDisposable
         // With a code, which is only for devices outside the group.
         join = b.Open("Devices");
         join.Push("Leave group");
-        join.Find("To come back, enter the pairing code again. A device of the group has to accept this PC.");
+        join.Find("To come back, this PC has to join it again like a new device.");
         Ui.Picture("leave-group");
         join.Push("Leave");
         join.Find("Create group");
         var transfers = a.Open("Transfers");
         transfers.Push("Latest clipboard item");
-        var number = transfers.Read("OneTimeCode");
+        var digits = transfers.Read("OneTimeCode");
+        transfers.Find("QR code of the one-time code");
         transfers.Check("one-time-code");
         var incoming = b.Open("Transfers");
-        incoming.Enter("Receive", number);
+        incoming.Enter("Receive", digits);
         incoming.Push("Receive");
+        transfers.Enter("Number of the other device", incoming.Read("SecurityNumber"));
+        transfers.Push("Continue");
+        incoming.Push("Yes");
         // The code was used, so the next one can be created.
         a.Main.Find("Latest clipboard item");
         a.Main.Find("No open transfers.");
@@ -223,14 +231,38 @@ public sealed class AppTests : IDisposable
         a.Main.Find("Recent transfers");
         b.Main.Find("Recent transfers");
 
-        // Both devices can save each other now.
+        // Each device decides alone, so sending works only after both have saved the other one.
         incoming.Find($"Save {Environment.MachineName}?");
         incoming.Check("transfers");
         incoming.Push("Save");
         var known = b.Open("Devices");
+        known.Find("Send with code…");
+        a.Open("Transfers").Push("Save");
+        known = b.Open("Devices");
         known.Find("Send files…");
         known.Push("Settings of this device");
         known.Find("When it sends to this PC", ControlType.ComboBox);
         known.Check("known-device");
+    }
+
+    [Fact]
+    public void Damaged_keys_lead_to_a_question()
+    {
+        var relay = Use(new Relay(_folder));
+        var app = Start("a");
+        app.Main.Find("History", ControlType.ListItem);
+        app.Connect(relay);
+        app.Tray(Copy.RightClick);
+        app.Choose("Quit SendCopy");
+        Assert.Equal(0, app.WaitForExit());
+        File.WriteAllText(Path.Combine(_folder, "a", "data", "core", "state.sealed"), "damaged");
+        app.Restart();
+        Ui.Until(() => app.HasTray, "the running app");
+        app.StartAgain();
+        var devices = app.Open("Devices");
+        devices.Find("Start again", ControlType.Button);
+        devices.Check("damaged-keys");
+        devices.Push("Start again");
+        devices.Find("Create group");
     }
 }

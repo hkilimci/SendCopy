@@ -17,8 +17,20 @@
                 <local:ContactCards Margin="0,8,0,0" Visibility="{x:Bind Model.Known.HasContacts}" />
 
                 <TextBlock Style="{StaticResource SectionTitle}" Text="One-time code" />
-                <Border Style="{StaticResource Card}" Visibility="{x:Bind Model.Transfers.HasShare}">
+                <local:MeetingCard Meeting="{x:Bind Model.Transfers.Meeting}" Visibility="{x:Bind Model.Transfers.Meeting.IsOpen}" />
+                <Border Style="{StaticResource Card}" Visibility="{x:Bind Model.Transfers.ShowsShare}">
                     <StackPanel HorizontalAlignment="Center" Spacing="4">
+                        <Border
+                            Margin="0,4,0,4"
+                            HorizontalAlignment="Center"
+                            Background="White"
+                            CornerRadius="8">
+                            <Image
+                                Width="240"
+                                Height="240"
+                                AutomationProperties.Name="QR code of the one-time code"
+                                Source="{x:Bind app:Look.QrPicture(Model.Transfers.ShareQr)}" />
+                        </Border>
                         <TextBlock
                             HorizontalAlignment="Center"
                             AutomationProperties.AutomationId="OneTimeCode"
@@ -33,6 +45,11 @@
                             Text="{x:Bind Model.Transfers.ShareTitle}"
                             TextTrimming="CharacterEllipsis" />
                         <TextBlock HorizontalAlignment="Center" Style="{StaticResource Hint}" Text="{x:Bind Model.Transfers.ShareCountdown}" />
+                        <TextBlock
+                            HorizontalAlignment="Center"
+                            Style="{StaticResource Hint}"
+                            Text="Scan this with SendCopy on the other device, or enter the code there and type its number here."
+                            TextAlignment="Center" />
                         <Button Margin="0,8,0,0" HorizontalAlignment="Center" Click="OnCancelShare" Content="Cancel" />
                     </StackPanel>
                 </Border>
@@ -59,7 +76,7 @@
                             KeyDown="OnCodeKey"
                             PlaceholderText="Six-digit code"
                             Text="{x:Bind Model.Transfers.CodeInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                        <Button Grid.Column="1" VerticalAlignment="Bottom" Click="OnClaim" Content="Receive" IsEnabled="{x:Bind Model.Transfers.CanClaim}" />
+                        <Button Grid.Column="1" VerticalAlignment="Bottom" Click="OnEnterCode" Content="Receive" IsEnabled="{x:Bind Model.Transfers.CanEnterCode}" />
                     </Grid>
                 </Border>
                 <TextBlock Style="{StaticResource Hint}" Text="For a device outside your group, on the same relay. No pairing needed." />

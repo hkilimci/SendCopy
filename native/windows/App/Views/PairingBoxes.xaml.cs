@@ -6,7 +6,7 @@ using Windows.System;
 
 namespace SendCopy.App.Views;
 
-/// Four boxes for the words of a pairing code. Together they behave like one text field.
+/// Four boxes for the words of a group. Together they behave like one text field.
 public sealed partial class PairingBoxes : UserControl
 {
     private readonly TextBox[] _boxes;

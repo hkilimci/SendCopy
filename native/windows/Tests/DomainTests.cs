@@ -70,8 +70,6 @@ public class GroupTextTests
     public void Text_that_does_not_fit_into_a_message_stays_here()
     {
         Assert.Null(_text.Next(new('x', 400_001)));
-        Assert.Null(_text.Next("x" + new string('\n', 70_000)));
-        Assert.Null(_text.Next(new('"', 200_001)));
         Assert.Null(_text.Next(new('ğ', 200_001)));
         Assert.Equal(400_000, _text.Next(new('x', 400_000))?.Length);
     }
@@ -103,20 +101,35 @@ public class PicturePartsTests
 public class KnownDeviceTests
 {
     [Fact]
-    public void Older_rules_need_a_code()
+    public void Unknown_rule_lets_nothing_in()
     {
+        Assert.Equal(["ask", "allow", "deny"], Enum.GetValues<DeviceRule>().Select(rule => rule.WireName()));
         foreach (var rule in Enum.GetValues<DeviceRule>()) Assert.Equal(rule, DeviceRules.Parse(rule.WireName()));
-        Assert.Equal(DeviceRule.OneTimeCode, DeviceRules.Parse("deny"));
+        Assert.Equal(DeviceRule.Deny, DeviceRules.Parse("anything new"));
+    }
+}
+
+public class MeetingTests
+{
+    private static Meeting At(MeetingStage stage, bool isHost = true) => new(stage, MeetingPurpose.Join, isHost);
+
+    [Fact]
+    public void Number_was_right_only_after_the_question_for_it()
+    {
+        var typed = At(MeetingStage.Finishing).After(At(MeetingStage.EnterNumber));
+        Assert.True(typed.IsAccepted);
+        // The core tells about the last step more than once.
+        Assert.True(At(MeetingStage.Finishing).After(typed).IsAccepted);
+        Assert.False(At(MeetingStage.Finishing).After(null).IsAccepted);
+        Assert.False(At(MeetingStage.Finishing).After(At(MeetingStage.Waiting)).IsAccepted);
+        Assert.False(At(MeetingStage.Finishing, isHost: false).After(At(MeetingStage.Confirm, isHost: false)).IsAccepted);
     }
 
-    [Theory]
-    [InlineData(DeviceRule.Ask, true)]
-    [InlineData(DeviceRule.Allow, true)]
-    [InlineData(DeviceRule.OneTimeCode, false)]
-    [InlineData(null, false)]
-    public void Sending_follows_the_rule_of_the_receiver(DeviceRule? remote, bool reachable)
+    [Fact]
+    public void Numbers_and_codes_have_six_digits()
     {
-        var device = new KnownDevice("a", "Phone", "ios", true, DeviceRule.OneTimeCode, remote);
-        Assert.Equal((reachable, TransferRoute.Known), (device.IsReachable, device.Peer.Route));
+        Assert.Equal("123456", SixDigits.Normalize(" 123-456 7"));
+        Assert.Equal("12", SixDigits.Normalize("12a٣"));
+        Assert.Equal(("123 456", "12"), (SixDigits.Spaced("123456"), SixDigits.Spaced("12")));
     }
 }

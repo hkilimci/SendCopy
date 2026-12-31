@@ -27,11 +27,11 @@ public sealed partial class TransfersView : UserControl
     }
 
     private void OnCancelShare(object sender, RoutedEventArgs e) => Model.Transfers.CancelShare();
-    private void OnClaim(object sender, RoutedEventArgs e) => _ = Model.Transfers.ClaimAsync();
+    private void OnEnterCode(object sender, RoutedEventArgs e) => _ = Model.Transfers.EnterCodeAsync();
 
     private void OnCodeKey(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Enter) _ = Model.Transfers.ClaimAsync();
+        if (e.Key == VirtualKey.Enter) _ = Model.Transfers.EnterCodeAsync();
     }
 
     private void OnRetryAll(object sender, RoutedEventArgs e) => Model.Transfers.RetryAll();

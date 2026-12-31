@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text.Json;
+using SendCopy.Core;
 using SendCopy.Domain;
+using SendCopy.Presentation;
 using SendCopy.Session;
 using Xunit;
 
@@ -82,10 +85,13 @@ public class LiveTests : IDisposable
         private Timer? _timer;
         public RelaySession Session { get; private set; } = null!;
         public readonly List<string> Notices = [];
+        public string Name => name;
         public string Received => Directory.CreateDirectory(folder[name + "-received"]).FullName;
+        public string StateFile => folder[Path.Combine(name, "core", "state.sealed")];
         public TransferManager Transfers => Session.Transfers;
         public Peer Peer(string other) => Session.Peers.Single(p => p.Name == other);
         public KnownDevice? Known => Session.Known.Devices.SingleOrDefault();
+        public Meeting? Meeting => Session.Meetings.Current;
         public bool IsIdle => Transfers.Jobs.IsEmpty;
         public IEnumerable<string> History => Session.History.Current.Entries.Select(e => e.Title);
 
@@ -120,30 +126,53 @@ public class LiveTests : IDisposable
     {
         var (a, b) = (await Start("a"), await Start("b"));
         await a.Session.CreateGroupAsync();
-        await Enter(b, a);
-        await Until(() => a.Session.Peers.Any(p => p.IsOnline) && b.Session.Peers.Any(p => p.IsOnline), "devices see each other");
+        await Scan(b, a);
         return (a, b);
     }
 
-    /// The first device asks to join, and the member accepts it.
-    private static async Task Enter(Device device, Device member)
+    /// The new device scans the QR code of a member.
+    private static async Task Scan(Device device, Device member)
     {
-        var group = member.Session.PairingCode!;
-        Assert.False(await device.Session.JoinGroupAsync(group));
-        await Until(() => member.Session.JoinRequests.Count == 1, "join request");
-        await member.Session.AnswerJoinAsync(member.Session.JoinRequests[0], accept: true);
-        await Until(() => device.Session.PairingCode == group && device.Session.Joining is null, "membership");
+        await Until(() => member.Session.Group?.PairingCode is not null, "words of the group");
+        await member.Session.ShowGroupCodeAsync();
+        await device.Session.Meetings.EnterCodeAsync(member.Session.Meetings.GroupCode!.Qr);
+        await SeeEachOther(device, member);
     }
 
-    /// They know each other from a code, so a file needs the answer of the receiver.
+    /// The user types the words on the new device, and then its number on the member.
+    private static async Task Type(Device device, Device member)
+    {
+        await Until(() => member.Session.Group?.PairingCode is not null, "words of the group");
+        await device.Session.JoinGroupAsync(member.Session.Group!.PairingCode!);
+        await Until(() => member.Session.Meetings.Requests.Count == 1, "request");
+        await member.Session.Meetings.OpenAsync(member.Session.Meetings.Requests[0]);
+        await Compare(device, member);
+        await SeeEachOther(device, member);
+    }
+
+    /// The guest shows a number, the host types it, and the guest confirms it.
+    private static async Task Compare(Device guest, Device host)
+    {
+        await Until(() => guest.Meeting?.Stage == MeetingStage.ShowNumber && host.Meeting?.Stage == MeetingStage.EnterNumber, "number");
+        Assert.Equal((guest.Name, ""), (host.Meeting!.DeviceName, host.Meeting.Number));
+        await host.Session.Meetings.EnterNumberAsync(guest.Meeting!.Number);
+        await Until(() => guest.Meeting?.Stage == MeetingStage.Confirm && host.Meeting is { IsAccepted: true }, "right number");
+        await guest.Session.Meetings.ConfirmNumberAsync();
+        await Until(() => guest.Meeting is null && host.Meeting is null, "end of the meeting");
+    }
+
+    private static Task SeeEachOther(Device a, Device b) => Until(
+        () => a.Session.Peers.Any(p => p.Name == b.Name && p.IsOnline) && b.Session.Peers.Any(p => p.Name == a.Name && p.IsOnline), "devices see each other");
+
+    /// Both save the other one after a code, so a file needs the answer of the receiver.
     private async Task<(Device A, Device B)> StartKnownPair()
     {
         var (a, b) = (await Start("a"), await Start("b"));
         await a.Session.Codes.ShareAsync(Make.Clip("hello"));
-        await b.Session.Codes.ClaimAsync(a.Session.Codes.Share!.Code);
-        await Until(() => new[] { a, b }.All(d => d.IsIdle && d.Session.Known.Contacts.Count == 1), "suggestion");
-        await b.Session.Known.SaveAsync(b.Session.Known.Contacts[0]);
-        await Until(() => new[] { a, b }.All(d => d.Known is { IsReachable: true, IsOnline: true }), "both know each other");
+        await b.Session.Meetings.EnterCodeAsync(a.Session.Codes.Share!.Qr);
+        await Until(() => new[] { a, b }.All(d => d.IsIdle && d.Session.Known.Contacts.Count == 1) && b.History.Contains("hello"), "suggestion");
+        foreach (var device in new[] { a, b }) await device.Session.Known.SaveAsync(device.Session.Known.Contacts[0]);
+        await Until(() => new[] { a, b }.All(d => d.Known is { IsOnline: true, Rule: DeviceRule.Ask }), "both know each other");
         return (a, b);
     }
 
@@ -248,7 +277,6 @@ public class LiveTests : IDisposable
         _relay.Start();
         await b.Start();
         Assert.Equal((id, true), (b.Transfers.Jobs.Single().Id, b.Transfers.Jobs.Single().Problem is not null));
-        Assert.Equal(a.Session.PairingCode, b.Session.PairingCode);
         b.Transfers.Retry();
         await Until(() => a.Transfers.Jobs.IsEmpty && b.Transfers.Jobs.IsEmpty, "whole file");
         Assert.Equal(File.ReadAllBytes(file), File.ReadAllBytes(Path.Combine(b.Received, "big.bin")));
@@ -256,18 +284,37 @@ public class LiveTests : IDisposable
     });
 
     [Fact]
-    public Task Code_works_without_a_group() => Run(async () =>
+    public Task Code_works_without_a_group_in_both_ways() => Run(async () =>
     {
         var (a, b) = (await Start("a"), await Start("b"));
+        // Six digits and the number of the other device.
         await a.Session.Codes.ShareAsync(Make.Clip("by code"));
-        await b.Session.Codes.ClaimAsync(a.Session.Codes.Share!.Code);
-        await Until(() => b.History.Contains("by code") && a.Transfers.Jobs.IsEmpty && b.Transfers.Jobs.IsEmpty, "clipboard by code");
+        await b.Session.Codes.EnterAsync(a.Session.Codes.Share!.Code);
+        await Compare(b, a);
+        await Until(() => b.History.Contains("by code") && a.IsIdle && b.IsIdle, "clipboard by code");
         Assert.Null(a.Session.Codes.Share);
+        Assert.Contains("Connected to a. The content arrives now.", b.Notices);
 
+        // The QR code needs nothing else.
         await b.Session.Codes.ShareAsync(ClipEntry.FileList([RandomFile("file.bin", 300_000)], "b", DateTimeOffset.UtcNow));
-        await a.Session.Codes.ClaimAsync(b.Session.Codes.Share!.Code);
-        await Until(() => a.History.Contains("file.bin") && b.Transfers.Jobs.IsEmpty, "file by code");
-        await Assert.ThrowsAsync<CoreFailure>(() => a.Session.Codes.ClaimAsync("000000"));
+        await a.Session.Meetings.EnterCodeAsync(b.Session.Codes.Share!.Qr);
+        await Until(() => a.History.Contains("file.bin") && b.IsIdle, "file by code");
+        await Assert.ThrowsAsync<CoreFailure>(() => a.Session.Codes.EnterAsync("000000"));
+        Assert.Null(a.Session.Group);
+    });
+
+    [Fact]
+    public Task Wrong_number_ends_the_code() => Run(async () =>
+    {
+        var (a, b) = (await Start("a"), await Start("b"));
+        await a.Session.Codes.ShareAsync(Make.Clip("secret"));
+        await b.Session.Codes.EnterAsync(a.Session.Codes.Share!.Code);
+        await Until(() => b.Meeting?.Stage == MeetingStage.ShowNumber && a.Meeting?.Stage == MeetingStage.EnterNumber, "number");
+        await Assert.ThrowsAsync<CoreFailure>(() => a.Session.Meetings.EnterNumberAsync(b.Meeting!.Number == "000000" ? "000001" : "000000"));
+        await Until(() => a.Meeting is null && b.Meeting is null && a.Session.Codes.Share is null, "end");
+        Assert.True(a.IsIdle && b.IsIdle);
+        Assert.Contains(a.Notices, n => n.Contains("not the same"));
+        Assert.DoesNotContain("secret", b.History);
     });
 
     [Fact]
@@ -275,14 +322,22 @@ public class LiveTests : IDisposable
     {
         var (a, b) = await StartKnownPair();
         var peer = a.Known!.Peer;
+        await a.Transfers.SendAsync([RandomFile("asked.bin", 1_000)], peer);
+        var offer = await Offer(b);
+        Assert.Equal((true, "asked.bin", false), (offer.NeedsApproval, offer.FileName, offer.IsBundle));
+        Assert.True(b.IsIdle);
+        b.Transfers.Accept(offer);
+        await Until(() => b.History.Contains("asked.bin") && a.IsIdle && b.IsIdle, "file after the answer");
+
         await b.Session.Known.SetRuleAsync(b.Known!, DeviceRule.Allow);
         await b.Session.Known.SetTagAsync(b.Known!, "Family");
-        await Until(() => a.Known?.RemoteRule == DeviceRule.Allow && b.Known?.Tag == "Family", "rule");
+        await Until(() => b.Known is { Rule: DeviceRule.Allow, Tag: "Family" }, "rule");
         await a.Transfers.SendAsync([RandomFile("allowed.bin", 1_000)], peer);
         await Until(() => b.History.Contains("allowed.bin") && a.IsIdle && b.IsIdle, "file without a question");
 
-        await b.Session.Known.SetRuleAsync(b.Known!, DeviceRule.OneTimeCode);
-        await Until(() => a.Known is { IsReachable: false }, "code only");
+        await b.Session.Known.SetRuleAsync(b.Known!, DeviceRule.Deny);
+        // A does not know the rule. It only cannot send any more.
+        await Until(() => a.Known is { IsOnline: false }, "code only");
         await a.Transfers.SendAsync([RandomFile("refused.bin", 1_000)], peer);
         await Until(() => a.Transfers.Jobs.SingleOrDefault()?.Problem is not null, "refusal");
         Assert.Empty(b.Transfers.Offers);
@@ -307,38 +362,181 @@ public class LiveTests : IDisposable
     });
 
     [Fact]
+    public Task Text_and_files_go_both_ways_after_joining_with_words() => Run(async () =>
+    {
+        var (a, b) = (await Start("a"), await Start("b"));
+        await a.Session.CreateGroupAsync();
+        await Type(b, a);
+        // Only the device that added the other one can take it back.
+        await Until(() => a.Session.Newcomers.Any(), "card");
+        Assert.Equal(("b", null), (a.Session.Newcomers.Single().Name, a.Session.Newcomers.Single().AddedBy));
+        Assert.Empty(b.Session.Newcomers);
+        Assert.Contains("This device is now in a group with a.", b.Notices);
+        foreach (var (from, to) in new[] { (a, b), (b, a) })
+        {
+            from.Session.ChangeSettings(s => s with { SharesCopies = true });
+            from.Session.ShareCopy(Make.Clip("text of " + from.Name));
+            await Until(() => to.History.Contains("text of " + from.Name), "text");
+            await from.Transfers.SendAsync([RandomFile($"file of {from.Name}", 300_000)], from.Peer(to.Name));
+            await Until(() => to.History.Contains($"file of {from.Name}") && from.IsIdle && to.IsIdle, "file");
+        }
+        Assert.Empty(a.Notices);
+    });
+
+    [Fact]
     public Task Request_can_be_declined_and_cancelled() => Run(async () =>
     {
         var (a, b) = (await Start("a"), await Start("b"));
         await a.Session.CreateGroupAsync();
-        await b.Session.JoinGroupAsync(a.Session.PairingCode!);
-        await Until(() => a.Session.JoinRequests.Count == 1, "request");
-        Assert.Equal(("b", "windows"), (a.Session.JoinRequests[0].Name, a.Session.JoinRequests[0].Platform));
-        await b.Session.CancelJoinAsync();
-        await Until(() => a.Session.JoinRequests.IsEmpty, "cancelled request");
-        await b.Session.JoinGroupAsync(a.Session.PairingCode!);
-        await Until(() => a.Session.JoinRequests.Count == 1, "second request");
-        await a.Session.AnswerJoinAsync(a.Session.JoinRequests[0], accept: false);
-        await Until(() => b.Session.Joining is null, "refusal");
-        Assert.Null(b.Session.PairingCode);
-        Assert.Contains(b.Notices, n => n.Contains("did not accept"));
+        await Until(() => a.Session.Group?.PairingCode is not null, "words of the group");
+        await b.Session.JoinGroupAsync(a.Session.Group!.PairingCode!);
+        await Until(() => a.Session.Meetings.Requests.Count == 1 && b.Meeting is { Stage: MeetingStage.Waiting }, "request");
+        await b.Session.Meetings.CancelAsync();
+        await Until(() => a.Session.Meetings.Requests.IsEmpty && b.Meeting is null, "cancelled request");
+        Assert.Empty(b.Notices);
+        await b.Session.JoinGroupAsync(a.Session.Group.PairingCode!);
+        await Until(() => a.Session.Meetings.Requests.Count == 1, "second request");
+        await a.Session.Meetings.DeclineAsync(a.Session.Meetings.Requests[0]);
+        await Until(() => b.Meeting is null, "refusal");
+        Assert.Null(b.Session.Group);
+        Assert.Contains(b.Notices, n => n.Contains("declined"));
     });
 
     [Fact]
     public Task Removed_device_loses_its_group() => Run(async () =>
     {
         var (a, b) = await StartPair();
-        var old = a.Session.PairingCode;
+        var old = a.Session.Group!.PairingCode;
         await a.Session.RemoveDeviceAsync(a.Peer("b"));
-        Assert.Empty(a.Session.Peers);
-        await Until(() => b.Session.PairingCode is null, "removal");
-        Assert.Contains(b.Notices, n => n.Contains("no longer in the group"));
-        // It can come back with the same code, and a member decides again.
-        await Enter(b, a);
-        Assert.Equal(old, b.Session.PairingCode);
+        await Until(() => a.Session.Peers.IsEmpty && b.Session.Group is null, "removal");
+        Assert.Contains("a removed this device from the group.", b.Notices);
+        // It can come back, but not with the old words.
+        await Until(() => a.Session.Group?.PairingCode is { } words && words != old, "new words");
+        await Scan(b, a);
+
+        // Taking back an addition also removes the device.
+        await Until(() => a.Session.Newcomers.Any(), "card");
+        await a.Session.UndoJoinAsync(a.Session.Newcomers.Single());
+        await Until(() => a.Session.Peers.IsEmpty && !a.Session.Newcomers.Any() && b.Session.Group is null, "undo");
         await a.Session.LeaveGroupAsync();
-        Assert.Null(a.Session.PairingCode);
+        await Until(() => a.Session.Group is null, "left group");
         await a.Session.CreateGroupAsync();
-        Assert.NotEqual(old, a.Session.PairingCode);
+        await Until(() => a.Session.Group is not null, "new group");
+        await a.Session.ForgetGroupAsync();
+        await Until(() => a.Session.Group is null, "forgotten group");
+    });
+
+    [Fact]
+    public Task Damaged_keys_lead_to_a_question() => Run(async () =>
+    {
+        var (a, b) = await StartPair();
+        b.Session.History.Add(Make.Clip("stays"));
+        await b.Session.DisconnectAsync();
+        File.WriteAllText(b.StateFile, "damaged");
+        await b.Session.ConnectAsync(_relay.Address);
+        Assert.Equal((true, ConnectionState.Disconnected), (b.Session.IsDamaged, b.Session.State));
+        await b.Session.StartAgainAsync();
+        await Until(() => b.Session is { IsDamaged: false, State: ConnectionState.Online }, "new device");
+        Assert.Null(b.Session.Group);
+        Assert.Contains("stays", b.History);
+        await Scan(b, a);
+        // The old one is still in the list of A until the user removes it.
+        Assert.Equal([false, true], a.Session.Peers.Select(p => p.IsOnline).Order());
+    });
+
+    /// The core of a phone, which can send verification codes. The Windows app cannot.
+    private sealed class Phone : IDisposable
+    {
+        private readonly SendCopyCore _core = new();
+
+        public Task Connect(string folder, string server) =>
+            Run(() => _core.Connect(JsonSerializer.Serialize(new { server, stateDirectory = folder, deviceName = "Phone", platform = "android" }), SendCopyCore.GenerateSeed()));
+
+        public Task<JsonElement> Call(object request) => Run(() => _core.Call(JsonSerializer.Serialize(request)));
+
+        /// The ID of the PC, as soon as this phone can send to it in their group. The list has the PC before the meeting is over.
+        public async Task<string> FindPc()
+        {
+            for (var end = DateTime.UtcNow.AddSeconds(30); DateTime.UtcNow < end; await Task.Delay(50))
+                if ((await Call(new { op = "meeting" })).ValueKind == JsonValueKind.Null
+                    && (await Call(new { op = "devices" })).GetProperty("group") is { ValueKind: JsonValueKind.Object } group && !group.Flag("isStopped")
+                    && group.List("members").FirstOrDefault() is var pc && pc.Flag("isConnected")) return pc.Text("deviceId")!;
+            throw new TimeoutException("The phone cannot send to the PC.");
+        }
+
+        private static Task<JsonElement> Run(Func<string> call)
+        {
+            var done = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            new Thread(() =>
+            {
+                try
+                {
+                    var answer = JsonSerializer.Deserialize<JsonElement>(call());
+                    if (!answer.GetProperty("ok").GetBoolean()) throw new InvalidOperationException(answer.GetRawText());
+                    done.SetResult(answer.GetProperty("value"));
+                }
+                catch (Exception error) { done.SetException(error); }
+            }, 8 * 1024 * 1024) { IsBackground = true }.Start();
+            return done.Task;
+        }
+
+        public void Dispose() => _core.Dispose();
+    }
+
+    [Fact]
+    public Task Verification_code_reaches_the_clipboard_only_when_the_switch_is_on() => Run(async () =>
+    {
+        var pc = await Start("a");
+        var clipboard = new FakeClipboard();
+        var model = new AppModel(pc.Session, clipboard, new(_folder["app.json"]));
+        using var phone = new Phone();
+        await phone.Connect(_folder["phone"], _relay.Address);
+        await model.Devices.CreateGroupAsync();
+        await Until(() => model.Devices.CanAddDevice, "words of the group");
+        Assert.True(await model.Devices.ShowCodeAsync());
+        await phone.Call(new { op = "enter_code", code = model.Devices.CodeQr });
+        await Until(() => model.Devices.Peers.SingleOrDefault() is { IsOnline: true, HasCodes: true } && !model.Devices.HasCode, "phone");
+        var row = model.Devices.Peers[0];
+        Assert.False(row.SendsCodes);
+
+        var id = await phone.FindPc();
+        Task<JsonElement> Send(string code) => phone.Call(new { op = "send_code", deviceId = id, code, source = "Bank", app = "Messages" });
+        var refused = Send("111111");
+        await Task.Delay(1_000);
+        Assert.Null(clipboard.Content);
+        await model.Devices.AllowCodesAsync(row, true);
+        await Until(() => row.SendsCodes, "switch");
+        Assert.Equal("received", (await Send("482913")).Text("state"));
+        await Until(() => clipboard.Content is not null, "code");
+        Assert.Equal(("482913", true, "482913 from Bank is on the clipboard. (Phone)"), (clipboard.Content!.Title, clipboard.IsPrivate, model.Activity.Status));
+        Assert.Empty(pc.History);
+        Assert.Equal("unconfirmed", (await refused).Text("state"));
+
+        await model.Devices.AllowCodesAsync(row, false);
+        await Until(() => !row.SendsCodes, "switch off");
+        clipboard.Content = null;
+        _ = Send("222222");
+        await Task.Delay(1_000);
+        Assert.Null(clipboard.Content);
+    });
+
+    [Fact]
+    public Task Text_of_a_saved_device_waits_for_the_answer() => Run(async () =>
+    {
+        var pc = await Start("a");
+        using var phone = new Phone();
+        await phone.Connect(_folder["phone"], _relay.Address);
+        await pc.Session.Codes.ShareAsync(Make.Clip("hello"));
+        await phone.Call(new { op = "enter_code", code = pc.Session.Codes.Share!.Qr });
+        await Until(() => pc.Session.Known.Contacts.Count == 1, "suggestion");
+        await pc.Session.Known.SaveAsync(pc.Session.Known.Contacts[0]);
+        var id = (await phone.Call(new { op = "devices" })).GetProperty("contacts")[0].GetProperty("deviceId").GetString();
+        await phone.Call(new { op = "save_device", deviceId = id, rule = "allow" });
+        await Until(() => pc.Known is { IsOnline: true }, "saved phone");
+        Assert.Equal("waiting", (await phone.Call(new { op = "send_text", deviceId = id, text = "ask me" })).Text("state"));
+        await Until(() => pc.Session.TextOffers.Count == 1, "text");
+        Assert.DoesNotContain("ask me", pc.History);
+        await pc.Session.AnswerTextAsync(pc.Session.TextOffers[0], accept: true);
+        Assert.Contains("ask me", pc.History);
     });
 }

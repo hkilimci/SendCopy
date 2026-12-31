@@ -1,0 +1,35 @@
+<UserControl
+    x:Class="SendCopy.App.Views.GroupCodeView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:app="using:SendCopy.App"
+    xmlns:views="using:SendCopy.App.Views"
+    x:DefaultBindMode="OneWay">
+    <ScrollViewer>
+        <StackPanel Width="320" Spacing="12">
+            <StackPanel Spacing="12" Visibility="{x:Bind Model.Devices.ShowsCode}">
+                <Border HorizontalAlignment="Center" Background="White" CornerRadius="8">
+                    <Image
+                        Width="260"
+                        Height="260"
+                        AutomationProperties.Name="QR code of the group"
+                        Source="{x:Bind app:Look.QrPicture(Model.Devices.CodeQr)}" />
+                </Border>
+                <TextBlock
+                    AutomationProperties.AutomationId="GroupWords"
+                    FontFamily="Consolas"
+                    Text="{x:Bind Model.Devices.CodeWords}"
+                    TextAlignment="Center"
+                    TextWrapping="Wrap" />
+                <TextBlock
+                    Style="{StaticResource Hint}"
+                    Text="Scan this with SendCopy on the new device, and it joins at once. Without a camera, enter the four words there. The new device then shows a number that you type here."
+                    TextAlignment="Center" />
+                <Button x:Name="CopyButton" HorizontalAlignment="Center" Click="OnCopy" Content="Copy words" />
+            </StackPanel>
+            <!-- A device that typed the words is answered in the same window. -->
+            <views:JoinCards Visibility="{x:Bind Model.Devices.HasRequests}" />
+            <views:MeetingCard Meeting="{x:Bind Model.Devices.Meeting}" Visibility="{x:Bind Model.Devices.Meeting.IsOpen}" />
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

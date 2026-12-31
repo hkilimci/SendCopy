@@ -10,9 +10,17 @@ public sealed class OfferRow(IncomingOffer offer)
     public IncomingOffer Offer => offer;
     public string Title => offer.IsBundle ? "Incoming clipboard" : offer.FileName;
     public string Detail => $"{offer.SenderName} · {Texts.Size(offer.FileSize)}";
-    /// Clipboard content and one-time codes always need their own answer.
-    public bool CanReceiveAll => !offer.IsBundle && offer.Route != TransferRoute.OneTime;
+    /// Clipboard content always needs its own answer.
+    public bool CanReceiveAll => !offer.IsBundle;
     public string ReceiveAllHint => $"Also accept the next files from {offer.SenderName} until none arrive for two minutes";
+}
+
+/// Text of a saved device that waits for the user's answer.
+public sealed class TextRow(TextOffer offer)
+{
+    public TextOffer Offer => offer;
+    public string Title => $"Text from {offer.SenderName}";
+    public string Text => offer.Text;
 }
 
 /// One transfer in the list.
@@ -57,7 +65,7 @@ public sealed class TransferRow(TransferJob job) : Observable
             : _waitingFor is not null ? _waitingFor
             : _percent > 0 ? $"{_percent:0}%"
             : !IsSending ? "Starting"
-            : _job.Route == TransferRoute.Paired ? "Waiting for the device" : "Waiting for approval";
+            : _job.Route == TransferRoute.Known ? "Waiting for approval" : "Waiting for the device";
         return $"{(IsSending ? "To" : "From")} {_job.PeerName} · {state}";
     }
 }
@@ -87,7 +95,6 @@ public sealed class TransfersModel : Observable
     private readonly RelaySession _session;
     private readonly Activity _activity;
     private readonly TimeProvider _time;
-    private TextOffer? _textOffer;
     private OneTimeShare? _share;
     private string _codeInput = "", _countdown = "";
     private bool _online;
@@ -95,6 +102,8 @@ public sealed class TransfersModel : Observable
     internal TransfersModel(RelaySession session, Activity activity, TimeProvider time)
     {
         (_session, _activity, _time) = (session, activity, time);
+        Meeting = new(session, activity, MeetingPurpose.Transfer);
+        Meeting.Attention += (title, text) => Attention?.Invoke(title, text);
         session.Transfers.OfferArrived += offer => Attention?.Invoke(offer.IsBundle ? "Incoming clipboard" : "Incoming file",
             offer.IsBundle ? $"{offer.SenderName} wants to send clipboard content." : $"{offer.SenderName} wants to send {offer.FileName}.");
     }
@@ -102,15 +111,17 @@ public sealed class TransfersModel : Observable
     /// Something waits for an answer: a title and a text for a notification.
     public event Action<string, string>? Attention;
 
+    /// How this PC meets a device that exchanges a one-time code with it.
+    public MeetingModel Meeting { get; }
     public ObservableCollection<OfferRow> Offers { get; } = [];
+    public ObservableCollection<TextRow> TextOffers { get; } = [];
     public ObservableCollection<TransferRow> Rows { get; } = [];
     public ObservableCollection<RecentRow> Recent { get; } = [];
 
-    public bool HasTextOffer => _textOffer is not null;
-    public string TextOfferTitle => _textOffer is { } offer ? $"Text from {offer.SenderName}" : "";
-    public string TextOfferText => _textOffer?.Text ?? "";
-    public int IncomingCount => Offers.Count + (HasTextOffer ? 1 : 0);
+    public int IncomingCount => Offers.Count + TextOffers.Count;
     public bool HasIncoming => IncomingCount > 0;
+    /// How many things on the page of the transfers wait for the user.
+    public int WaitingCount => IncomingCount + (Meeting.NeedsUser ? 1 : 0);
 
     public bool IsEmpty => Rows.Count == 0;
     public bool HasRecent => Recent.Count > 0;
@@ -122,18 +133,21 @@ public sealed class TransfersModel : Observable
     public int StoppedCount => Rows.Count(r => r.IsStopped);
     public bool HasManyStopped => StoppedCount > 1;
 
-    public bool HasShare => _share is not null;
+    /// While another device uses the code, the card of the meeting is there instead.
+    public bool ShowsShare => _share is not null && !Meeting.IsOpen;
     public bool HasNoShare => _share is null;
-    public string ShareCode => _share is { } share ? $"{share.Code[..3]} {share.Code[3..]}" : "";
+    public string ShareCode => SixDigits.Spaced(_share?.Code ?? "");
+    public string ShareQr => _share?.Qr ?? "";
     public string ShareTitle => _share?.Title ?? "";
     public string ShareCountdown { get => _countdown; private set => Set(ref _countdown, value); }
-    public bool CanShare => _online && _share is null;
+    /// The core shows one code at a time, so the window that adds a device must be closed.
+    public bool CanShare => _online && !_session.Codes.IsSharing && _session.Meetings is { Current: null, GroupCode: null };
     public string CodeInput
     {
         get => _codeInput;
-        set { if (Set(ref _codeInput, value)) Raise(nameof(CanClaim)); }
+        set { if (Set(ref _codeInput, value)) Raise(nameof(CanEnterCode)); }
     }
-    public bool CanClaim => _online && OneTimeShare.NormalizeCode(CodeInput).Length == OneTimeShare.CodeLength;
+    public bool CanEnterCode => _online && _session.Meetings.Current is null && SixDigits.Normalize(CodeInput).Length == SixDigits.Length;
 
     public void Accept(OfferRow row, bool all = false) => _activity.Try(() => _session.Transfers.Accept(row.Offer, all));
     public async Task RejectAsync(OfferRow row)
@@ -141,7 +155,7 @@ public sealed class TransfersModel : Observable
         try { await _session.Transfers.RejectAsync(row.Offer); }
         catch (Exception error) { _activity.Note(error.Message); }
     }
-    public Task AnswerTextAsync(bool accept) => _activity.RunAsync("Answering…", () => _session.AnswerTextAsync(accept));
+    public Task AnswerTextAsync(TextRow row, bool accept) => _activity.RunAsync("Answering…", () => _session.AnswerTextAsync(row.Offer, accept));
 
     public void Cancel(TransferRow row) => _activity.Try(() => _session.Transfers.Cancel(row.Id));
     public void Retry(TransferRow row) => Continue([row.Id]);
@@ -157,9 +171,9 @@ public sealed class TransfersModel : Observable
 
     public Task<bool> ShareAsync(ClipEntry entry) => _activity.RunAsync("Creating a code…", () => _session.Codes.ShareAsync(entry));
     public void CancelShare() => _activity.Try(_session.Codes.Cancel);
-    public async Task ClaimAsync()
+    public async Task EnterCodeAsync()
     {
-        if (CanClaim && await _activity.RunAsync("Checking the code…", () => _session.Codes.ClaimAsync(CodeInput))) CodeInput = "";
+        if (CanEnterCode && await _activity.RunAsync("Checking the code…", () => _session.Codes.EnterAsync(CodeInput))) CodeInput = "";
     }
 
     internal void Refresh()
@@ -174,22 +188,20 @@ public sealed class TransfersModel : Observable
             nameof(IsEmpty), nameof(Current), nameof(HasCurrent), nameof(MoreText), nameof(StoppedCount), nameof(HasManyStopped), nameof(HasRecent), nameof(EmptyText),
         }) Raise(name);
 
-        var arrived = _textOffer is null && _session.TextOffer is not null;
-        if (Set(ref _textOffer, _session.TextOffer, nameof(HasTextOffer)))
-        {
-            Raise(nameof(TextOfferTitle));
-            Raise(nameof(TextOfferText));
-        }
-        Raise(nameof(IncomingCount));
-        Raise(nameof(HasIncoming));
-        if (arrived) Attention?.Invoke("Incoming text", $"{_textOffer!.SenderName} wants to send text.");
+        Meeting.Refresh();
+        var arrived = _session.TextOffers.Where(offer => TextOffers.All(row => row.Offer != offer)).ToList();
+        TextOffers.Sync(_session.TextOffers, r => r.Offer, o => o, o => new(o), (_, _) => { });
+        foreach (var name in new[] { nameof(IncomingCount), nameof(HasIncoming), nameof(WaitingCount) }) Raise(name);
+        foreach (var offer in arrived) Attention?.Invoke("Incoming text", $"{offer.SenderName} wants to send text.");
 
-        if (Set(ref _share, _session.Codes.Share, nameof(HasShare)))
+        if (Set(ref _share, _session.Codes.Share, nameof(HasNoShare)))
         {
-            foreach (var name in new[] { nameof(HasNoShare), nameof(ShareCode), nameof(ShareTitle), nameof(CanShare) }) Raise(name);
+            foreach (var name in new[] { nameof(ShareCode), nameof(ShareQr), nameof(ShareTitle) }) Raise(name);
             UpdateCountdown();
         }
-        if (Set(ref _online, _session.State == ConnectionState.Online, nameof(CanShare))) Raise(nameof(CanClaim));
+        _online = _session.State == ConnectionState.Online;
+        // These also follow the meeting.
+        foreach (var name in new[] { nameof(ShowsShare), nameof(CanShare), nameof(CanEnterCode) }) Raise(name);
     }
 
     internal void UpdateTimes()
@@ -198,7 +210,7 @@ public sealed class TransfersModel : Observable
     }
 
     internal void UpdateCountdown() =>
-        ShareCountdown = _share is { } share ? $"Expires in {Math.Max(0, (int)Math.Ceiling((share.Expires - _time.GetUtcNow()).TotalSeconds))} s" : "";
+        ShareCountdown = _session.Codes.IsUsed ? "Another device has used this code." : _share is { } share ? $"Expires in {Math.Max(0, (int)Math.Ceiling((share.Expires - _time.GetUtcNow()).TotalSeconds))} s" : "";
 
     private void Continue(IReadOnlyCollection<string>? ids)
     {

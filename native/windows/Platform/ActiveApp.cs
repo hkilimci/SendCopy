@@ -38,9 +38,10 @@ public sealed class ActiveApp
     }
 
     /// Returns to the window and presses Ctrl+V there. Never sends keys to any other window.
-    /// Call this while SendCopy is active, because only the active app may activate another one.
+    /// Call this while SendCopy is active, because only the active app may activate another one. `isReady` tells at the last
+    /// moment whether the clipboard still has the right content.
     /// False when nothing was pasted, also because the other app runs as administrator.
-    public async Task<bool> PasteAsync()
+    public async Task<bool> PasteAsync(Func<bool> isReady)
     {
         PInvoke.SetForegroundWindow(_window);
         // Windows drops the keys without an error.
@@ -50,7 +51,7 @@ public sealed class ActiveApp
             // Also gives the window time to return the focus to its text field.
             await Task.Delay(40);
             if (!PInvoke.IsWindow(_window)) return false;
-            if (PInvoke.GetForegroundWindow() == _window) return PressPaste();
+            if (PInvoke.GetForegroundWindow() == _window) return isReady() && PressPaste();
         }
         return false;
     }

@@ -105,6 +105,7 @@ public partial class App : Application
         _messages.FileRequested += ShowSelectedFile;
         Model.Transfers.Attention += (title, text) => Notify(Section.Transfers, title, text);
         Model.Devices.Attention += (title, text) => Notify(Section.Devices, title, text);
+        Model.CodeArrived += (title, text) => Notify(Section.Devices, title, text);
         Model.Transfers.PropertyChanged += (_, _) => UpdateTray();
         Model.Devices.PropertyChanged += (_, _) => UpdateTray();
         Shortcut.PropertyChanged += (_, _) => UpdateTray();
@@ -151,7 +152,7 @@ public partial class App : Application
     }
 
     private void UpdateTray() => _tray.Show(
-        $"SendCopy — {(Shortcut.IsActive ? Shortcut.Text : "shortcut unavailable")}", Model.Transfers.HasIncoming || Model.Devices.HasRequests);
+        $"SendCopy — {(Shortcut.IsActive ? Shortcut.Text : "shortcut unavailable")}", Model.Transfers.WaitingCount + Model.Devices.WaitingCount > 0);
 
     /// A window itself has no theme, so its content and its title buttons get the choice of the user.
     private static void ApplyAppearance(Window window)

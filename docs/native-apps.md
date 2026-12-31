@@ -180,7 +180,7 @@ The client is in `native/windows/` (C#, .NET 10, WinUI 3). A layer uses only the
 
 | Layer | Content |
 |---|---|
-| `Domain` | Clips, history, pins, transfers, one-time codes, pairing words, known devices, receive consent, file names and the QR code. No I/O, no clock and no Windows API |
+| `Domain` | Clips, history, pins, transfers, meetings, one-time and verification codes, the words of a group, saved devices, receive consent, file names and the QR code. No I/O, no clock and no Windows API |
 | `Session` | Runs the core, saves history and transfers, applies the domain rules to events and results. No Windows API except the Mark of the Web |
 | `Presentation` | What the windows show and what their buttons do: lists, texts, settings and the keys of the panel. No Windows API |
 | `Platform` | The calls to Windows: clipboard, text recognition, hotkey, tray icon, DPAPI, paste into the active app, one running app for each user |
@@ -196,7 +196,7 @@ There are two test projects:
 How the app uses `RelaySession`:
 
 - Create it on the UI thread and make every call there. It has no locks: core commands run on their own threads, and all state changes and events come back to the UI thread.
-- Pass a `CoreClient` and an `ISecretStore`. The secret store holds the identity, the vault key and the pairing codes, so it must use DPAPI. With an `IPictureReader` the search also finds the text in pictures.
+- Pass a `CoreClient` and an `ISecretStore`. The secret store holds the seed of the device and the vault key, so it must use DPAPI. The core keeps its state in the folder `core` next to the history. With an `IPictureReader` the search also finds the text in pictures.
 - `Events.ClipReceived` reports clipboard content of another device, which the app puts on the clipboard unless the user turned that off.
 - Call `Tick` twice a second, and `DisposeAsync` before the app quits.
 - State objects are immutable. After `Events.Changed`, compare references to see what is new.
@@ -214,7 +214,8 @@ The rules are those of the macOS client, with these differences:
 - Text has LF line ends on its way between devices and CR LF in the history of the receiving PC. Text that was copied on the PC itself is never changed there.
 - The preview shows the picture that Explorer has for a file, with size and date. It fits a picture into the window, and a double click zooms.
 - The history ignores content with `ExcludeClipboardContentFromMonitorProcessing`, or with `CanIncludeInClipboardHistory` set to 0. Text with `CanUploadToCloudClipboard` set to 0 stays out of the group.
-- Windows has no part that draws QR codes, so `QrCode` in `Domain` does it, only as large as a pairing code needs. The app does not scan codes.
+- Windows has no part that draws QR codes, so `QrCode` in `Domain` does it, up to version 20 with correction level M (666 bytes). The app does not scan codes.
+- A verification code of a phone goes to the clipboard for 60 seconds, without a trace in the history of SendCopy or of Windows and without the cloud clipboard. The notification of Windows names only the sender, because Windows keeps notifications; the code itself is in the status line of the app.
 - `PictureReader` uses `Windows.Media.Ocr`. An engine knows only the letters of its own language, so Turkish, the language of the user and English each read the picture, as far as they are installed. Without Turkish the settings show how to add it (`ms-settings:regionlanguage`). After a new language all pictures are read again at the next start.
 
 ## Android client

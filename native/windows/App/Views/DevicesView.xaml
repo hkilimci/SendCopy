@@ -25,35 +25,21 @@
                 <StackPanel Margin="0,48,0,0" HorizontalAlignment="Center" Spacing="12" Visibility="{x:Bind Model.Devices.IsOffline}">
                     <TextBlock Text="Connect to a relay to pair and send to other devices." />
                     <Button HorizontalAlignment="Center" Click="OnOpenSettings" Content="Open connection settings" />
+                    <Button
+                        HorizontalAlignment="Center"
+                        Click="OnForgetGroup"
+                        Content="Forget the group on this PC…"
+                        Visibility="{x:Bind Model.Devices.CanForgetGroup}" />
                 </StackPanel>
 
-                <StackPanel Spacing="8" Visibility="{x:Bind Model.Devices.HasRequests}">
-                    <TextBlock Style="{StaticResource SectionTitle}" Text="Waiting for your answer" />
-                    <views:JoinCards />
-                </StackPanel>
+                <views:DamagedCard Visibility="{x:Bind Model.Devices.IsDamaged}" />
 
-                <StackPanel Spacing="8" Visibility="{x:Bind Model.Devices.IsWaiting}">
-                    <TextBlock Style="{StaticResource SectionTitle}" Text="Join group" />
-                    <Border Style="{StaticResource Card}">
-                        <Grid ColumnSpacing="12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ProgressRing
-                                Width="20"
-                                Height="20"
-                                VerticalAlignment="Center"
-                                IsActive="{x:Bind Model.Devices.IsWaiting}" />
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <TextBlock Text="Waiting for approval…" />
-                                <TextBlock Style="{StaticResource Hint}" Text="Accept this PC on any device of the group." />
-                            </StackPanel>
-                            <Button Grid.Column="2" Click="OnCancelJoin" Content="Cancel" IsEnabled="{x:Bind Model.Activity.IsIdle}" />
-                        </Grid>
-                    </Border>
+                <!-- The window with the code of the group shows both itself. -->
+                <StackPanel Visibility="{x:Bind Model.Devices.ShowsMeeting}">
+                    <views:JoinCards Visibility="{x:Bind Model.Devices.HasRequests}" />
+                    <views:MeetingCard Meeting="{x:Bind Model.Devices.Meeting}" Visibility="{x:Bind Model.Devices.Meeting.IsOpen}" />
                 </StackPanel>
+                <views:NewcomerCards Visibility="{x:Bind Model.Devices.HasNewcomers}" />
 
                 <StackPanel Spacing="8" Visibility="{x:Bind Model.Devices.NeedsGroup}">
                     <TextBlock Style="{StaticResource SectionTitle}" Text="Your group" />
@@ -71,7 +57,7 @@
                         <StackPanel Spacing="8">
                             <StackPanel>
                                 <TextBlock Text="Join group" />
-                                <TextBlock Style="{StaticResource Hint}" Text="The four words of its pairing code" />
+                                <TextBlock Style="{StaticResource Hint}" Text="The four words that a device of the group shows under Add a device" />
                             </StackPanel>
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
@@ -83,14 +69,17 @@
                             </Grid>
                         </StackPanel>
                     </Border>
-                    <TextBlock Style="{StaticResource Hint}" Text="Devices in one group send to each other without asking. A device of the group has to accept each new one." />
+                    <TextBlock Style="{StaticResource Hint}" Text="Devices in one group send to each other without asking. Only a device of the group can let a new one in." />
                 </StackPanel>
 
                 <StackPanel Spacing="8" Visibility="{x:Bind Model.Devices.HasGroup}">
+                    <Border Style="{StaticResource Card}" Visibility="{x:Bind Model.Devices.HasGroupProblem}">
+                        <TextBlock AutomationProperties.LiveSetting="Polite" Text="{x:Bind Model.Devices.GroupProblem}" TextWrapping="Wrap" />
+                    </Border>
                     <TextBlock Style="{StaticResource SectionTitle}" Text="Devices" />
                     <TextBlock
                         Style="{StaticResource Hint}"
-                        Text="No other devices yet. Scan the QR code of this group with your other device or enter its four words there, then accept it here."
+                        Text="No other devices yet. Choose Add a device to let the first one in."
                         Visibility="{x:Bind Model.Devices.HasNoPeers}" />
                     <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Model.Devices.Peers}">
                         <ItemsControl.ItemTemplate>
@@ -102,33 +91,65 @@
                                     Drop="OnDrop"
                                     Style="{StaticResource Card}"
                                     Tag="{x:Bind}">
-                                    <Grid ColumnSpacing="12">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <views:OnlineDot VerticalAlignment="Center" IsOnline="{x:Bind IsOnline}" />
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Detail}" />
+                                    <StackPanel Spacing="12">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <views:OnlineDot VerticalAlignment="Center" IsOnline="{x:Bind IsOnline}" />
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Style="{StaticResource Hint}" Text="{x:Bind Detail}" />
+                                            </StackPanel>
+                                            <Button
+                                                Grid.Column="2"
+                                                Click="OnSendFiles"
+                                                Content="Send files…"
+                                                IsEnabled="{x:Bind IsOnline}"
+                                                Tag="{x:Bind}" />
+                                            <Button
+                                                Grid.Column="3"
+                                                AutomationProperties.Name="Remove device"
+                                                Click="OnRemove"
+                                                Tag="{x:Bind}"
+                                                ToolTipService.ToolTip="Remove device">
+                                                <FontIcon FontSize="16" Glyph="&#xE74D;" />
+                                            </Button>
+                                        </Grid>
+                                        <StackPanel Spacing="8" Visibility="{x:Bind HasCodes}">
+                                            <Grid ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="Verification codes" />
+                                                    <TextBlock Style="{StaticResource Hint}" Text="{x:Bind CodesText}" />
+                                                </StackPanel>
+                                                <ToggleSwitch
+                                                    Grid.Column="1"
+                                                    MinWidth="0"
+                                                    AutomationProperties.Name="Verification codes"
+                                                    IsOn="{x:Bind SendsCodes}"
+                                                    Tag="{x:Bind}"
+                                                    Toggled="OnCodes" />
+                                            </Grid>
+                                            <Grid ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock
+                                                    VerticalAlignment="Center"
+                                                    Style="{StaticResource Hint}"
+                                                    Text="On the phone, open Settings, Send verification codes. If it does not find this PC, open its Bluetooth settings." />
+                                                <Button Grid.Column="1" VerticalAlignment="Center" Click="OnOpenBluetooth" Content="Bluetooth settings" />
+                                            </Grid>
                                         </StackPanel>
-                                        <Button
-                                            Grid.Column="2"
-                                            Click="OnSendFiles"
-                                            Content="Send files…"
-                                            IsEnabled="{x:Bind IsOnline}"
-                                            Tag="{x:Bind}" />
-                                        <Button
-                                            Grid.Column="3"
-                                            AutomationProperties.Name="Remove device"
-                                            Click="OnRemove"
-                                            Tag="{x:Bind}"
-                                            ToolTipService.ToolTip="Remove device">
-                                            <FontIcon FontSize="16" Glyph="&#xE74D;" />
-                                        </Button>
-                                    </Grid>
+                                    </StackPanel>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -143,10 +164,15 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="Pairing code" />
-                                <TextBlock Style="{StaticResource Hint}" Text="A device that enters it asks to join. Any device of the group can accept it." />
+                                <TextBlock Text="New device" />
+                                <TextBlock Style="{StaticResource Hint}" Text="It scans a QR code or enters four words." />
                             </StackPanel>
-                            <views:PairingCodeButton Grid.Column="1" VerticalAlignment="Center" />
+                            <Button
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Click="OnAddDevice"
+                                Content="Add a device"
+                                IsEnabled="{x:Bind Model.Devices.CanAddDevice}" />
                         </Grid>
                     </Border>
                     <Border Style="{StaticResource Card}">
@@ -205,9 +231,8 @@
                                                 Grid.Column="2"
                                                 Click="OnSendFiles"
                                                 Content="Send files…"
-                                                IsEnabled="{x:Bind CanReceive}"
                                                 Tag="{x:Bind}"
-                                                Visibility="{x:Bind IsReachable}" />
+                                                Visibility="{x:Bind IsOnline}" />
                                             <Button
                                                 Grid.Column="2"
                                                 Click="OnSendWithCode"

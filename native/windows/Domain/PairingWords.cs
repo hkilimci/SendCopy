@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 
 namespace SendCopy.Domain;
 
-/// The four words of a pairing code, one for each box.
+/// The four words of a group, one for each box.
 public sealed class PairingWords
 {
     public const int Count = 4;

@@ -2,30 +2,28 @@ namespace SendCopy.Domain;
 
 public enum TransferDirection { Send, Receive }
 
-/// How the two devices are allowed to exchange a file.
+/// How this PC knows the device that it sends to.
 public enum TransferRoute { Paired, Known, OneTime }
 
-/// Another device that this PC can send to.
-public sealed record Peer(string Id, string Name, string Platform, bool IsOnline, TransferRoute Route = TransferRoute.Paired);
+/// Another device that this PC can send to. `SendsCodes` lets the verification codes of a phone in the group reach this PC.
+public sealed record Peer(string Id, string Name, string Platform, bool IsOnline, TransferRoute Route = TransferRoute.Paired, bool SendsCodes = false);
 
 /// A failed core command. Decisions use `Code` and `Reason`; `Message` is for people.
-public sealed record CoreError(string Code, string Message, string? Reason = null);
-
-/// A file from another device. `Raw` is the offer as the core returned it. `NeedsApproval` is false
-/// for devices of the group, and for known devices that may always send.
-public sealed record IncomingOffer(
-    string TransferId, string FileName, long FileSize, string SenderId, string SenderName, TransferRoute Route, string Raw,
-    bool NeedsApproval = true)
+public sealed record CoreError(string Code, string Message, string? Reason = null)
 {
-    public bool IsBundle => FileName == TransferJob.BundleName;
+    /// The same command works later.
+    public bool IsTemporary => Code is "transport" or "disconnected" or "timeout" or "retry_later" or "busy";
 }
+
+/// A file from another device, or its clipboard content as a bundle. `NeedsApproval` is false for devices of the group, for
+/// saved devices that may always send, and for a device whose one-time code the user entered.
+public sealed record IncomingOffer(
+    string TransferId, string FileName, long FileSize, string SenderId, string SenderName, bool IsBundle = false, bool NeedsApproval = true);
 
 /// One transfer that is running, waiting, or stopped with a problem. The host saves it before it
 /// starts, because its ID is what lets both devices continue after an interruption.
 public sealed record TransferJob
 {
-    /// Clipboard content travels as a file with this name.
-    public const string BundleName = "sendcopy-clipboard.scclip";
     private const string NewCode = "Create a new code to send it again.";
 
     public required string Id { get; init; }
@@ -36,15 +34,15 @@ public sealed record TransferJob
     public required string PeerId { get; init; }
     public required string PeerName { get; init; }
     public TransferRoute Route { get; init; }
-    public string? OneTimeCode { get; init; }
-    /// Raw offer of a received transfer.
-    public string? Offer { get; init; }
+    /// Clipboard content. It travels as one file.
+    public bool IsBundle { get; init; }
+    /// Bytes of a received transfer.
+    public long Size { get; init; }
     /// The content is safe here. Only the confirmation to the sender is missing.
     public bool IsSaved { get; init; }
     /// Why the transfer stopped. It then waits for Retry or Discard.
     public string? Problem { get; init; }
 
-    public bool IsBundle => Name == BundleName;
     public string Title => IsBundle ? "Clipboard" : Name;
 
     public static string NewId() => Guid.NewGuid().ToString();
@@ -52,7 +50,7 @@ public sealed record TransferJob
     public static TransferJob Receive(IncomingOffer offer, string server, string path) => new()
     {
         Id = offer.TransferId, Server = server, Direction = TransferDirection.Receive, Path = path, Name = offer.FileName,
-        PeerId = offer.SenderId, PeerName = offer.SenderName, Route = offer.Route, Offer = offer.Raw,
+        IsBundle = offer.IsBundle, Size = offer.FileSize, PeerId = offer.SenderId, PeerName = offer.SenderName,
     };
 
     public TransferJob Stopped(string problem) => this with { Problem = problem };
@@ -87,21 +85,21 @@ public sealed record TransferJob
     /// Decides what happens to this transfer after an error, so that one failure never blocks the others.
     public TransferOutcome After(CoreError error, Predicate<string> isTaken) => (error.Code, error.Reason) switch
     {
-        ("transport" or "disconnected" or "timeout" or "retry_later" or "busy", _) => new TransferOutcome.Wait(),
+        _ when error.IsTemporary => new TransferOutcome.Wait(),
         ("delivery_unknown", _) => Hold(Stopped($"No answer from {PeerName}. Retry continues where it stopped.")),
         // Nothing is left to do here. For example, the user moved the file before the sender could be told.
         _ when IsSaved => Unconfirmed(Title),
         (_, "cancelled") => new TransferOutcome.Drop(TransferResult.Cancelled, Message: $"{Title}: transfer cancelled."),
-        // The relay accepts only the first version of the file under this ID.
-        ("integrity", _) or (_, "conflict") when Direction == TransferDirection.Send => OneTimeCode is not null
+        // The ID belongs to the first version of the file.
+        ("integrity", _) or (_, "conflict") when Direction == TransferDirection.Send => IsByCode
             ? Failed($"{Title} has changed since the transfer started. {NewCode}")
             : Hold(Stopped($"{Title} has changed since the transfer started. Retry sends the new version.") with { Id = NewId() }),
-        // The relay accepts a code for one transfer only, so a one-time transfer cannot start again.
-        (_, "claim_unavailable") when OneTimeCode is not null => FailedWith($"The code has ended. {NewCode}"),
-        (_, "declined" or "peer_cancelled" or "not_accepted" or "expired" or "unavailable") when OneTimeCode is not null =>
+        // A code is for one transfer only, so this one cannot start again. The devices know each other only for a moment.
+        (_, "claim_unavailable" or "unknown_device") when IsByCode => FailedWith($"The code has ended. {NewCode}"),
+        (_, "declined" or "peer_cancelled" or "not_accepted" or "expired" or "unavailable" or "removed") when IsByCode =>
             FailedWith($"{error.Message} {NewCode}"),
-        // The relay has closed this ID for good. Sending again needs a new one.
-        (_, "declined" or "peer_cancelled" or "not_accepted" or "expired" or "unavailable") => Direction == TransferDirection.Send
+        // This ID is closed for good. Sending again needs a new one.
+        (_, "declined" or "peer_cancelled" or "not_accepted" or "expired" or "unavailable" or "removed") => Direction == TransferDirection.Send
             ? Hold(Stopped(error.Message) with { Id = NewId() })
             : FailedWith(error.Message),
         (_, "destination_exists") => Hold(Stopped($"{System.IO.Path.GetFileName(Path)} already exists. Retry saves a second copy.") with
@@ -110,6 +108,8 @@ public sealed record TransferJob
         }),
         _ => Hold(Stopped(error.Message)),
     };
+
+    private bool IsByCode => Route == TransferRoute.OneTime;
 
     private static TransferOutcome Hold(TransferJob job) => new TransferOutcome.Hold(job);
 }

@@ -7,18 +7,6 @@ using Xunit;
 /// What the windows show, and what the user's actions do. The core is a fake one.
 public class PresentationTests : IDisposable
 {
-    private sealed class FakeClipboard : IClipboard
-    {
-        public ClipEntry? Content;
-        public bool IsBlocked, IsPrivate;
-        public Task WriteAsync(ClipEntry entry, bool isPrivate)
-        {
-            if (IsBlocked) throw new SessionException("Another app uses the clipboard.");
-            (Content, IsPrivate) = (entry, isPrivate);
-            return Task.CompletedTask;
-        }
-    }
-
     private readonly TempFolder _folder = new();
     private readonly Clock _clock = new();
     private readonly FakeCore _core = new();
@@ -45,12 +33,15 @@ public class PresentationTests : IDisposable
         return model;
     }
 
-    /// Types the words into the four boxes and joins.
-    private static Task JoinGroup(AppModel model, string words)
+    /// Gives this device a group with these members.
+    private async Task JoinGroup(AppModel model, params object[] others)
     {
-        model.Devices.TypeWord(0, words);
-        return model.Devices.JoinGroupAsync();
+        _core.Know(others);
+        await Until(() => model.Devices.HasGroup && model.Devices.Peers.Count == others.Length, "group");
     }
+
+    private void Meet(string stage, string purpose = "join", string role = "guest", string? number = null, string? deviceName = null, string? code = null) =>
+        _core.Emit("meeting", new { stage, purpose, role, number, deviceName, code });
 
     private Task Run(Func<Task> test) => UiThread.Run(async () =>
     {
@@ -59,13 +50,6 @@ public class PresentationTests : IDisposable
     });
 
     private static Task Until(Func<bool> condition, string what) => UiThread.Until(condition, what, 5);
-
-    private void Join(params object[] others)
-    {
-        _core.Emit("devices-updated", new { devices = others });
-    }
-
-    private static object Device(string id, bool online = true) => new { deviceId = id, deviceName = id.ToUpperInvariant(), platform = "macos", isConnected = online };
 
     private static string[] Titles(HistoryList list) => [.. list.Rows.Select(r => r.Title)];
 
@@ -201,8 +185,14 @@ public class PresentationTests : IDisposable
         Assert.Same(rich, _clipboard.Content);
         Assert.True(await model.CopyAsync(rich, plain: true));
         Assert.Equal([Make.Text("plain")], _clipboard.Content!.Parts);
+        // Something else can come before the other app gets Ctrl+V.
+        var isReady = await model.CopyToPasteAsync(rich);
+        Assert.True(isReady!());
+        await model.CopyAsync(Make.Clip("text of another device"));
+        Assert.False(isReady());
         _clipboard.IsBlocked = true;
         Assert.False(model.Activity.HasStatus);
+        Assert.Null(await model.CopyToPasteAsync(rich));
         Assert.False(await model.CopyAsync(rich));
         Assert.Equal("Another app uses the clipboard.", model.Activity.Status);
     });
@@ -221,10 +211,9 @@ public class PresentationTests : IDisposable
         await model.Devices.ToggleConnectionAsync();
         Assert.Equal(("Connected", "Disconnect", false), (model.Devices.ConnectionText, model.Devices.ConnectLabel, model.Devices.CanEditServer));
         Assert.Equal("https://relay.example", model.Devices.ServerInput);
-        await JoinGroup(model, "one two three four");
         await model.Devices.ToggleConnectionAsync();
 
-        _core.Fail("reattach", "timeout");
+        _core.Connecting = Task.FromException(FakeCore.Failure("timeout"));
         await model.Devices.ToggleConnectionAsync();
         Assert.Equal(("Offline. SendCopy tries again.", "Disconnect", "why"), (model.Devices.ConnectionText, model.Devices.ConnectLabel, model.Activity.Status));
         await model.Devices.ToggleConnectionAsync();
@@ -235,49 +224,89 @@ public class PresentationTests : IDisposable
     public Task Action_during_another_one_is_refused_with_a_message() => Run(async () =>
     {
         var answer = new TaskCompletionSource<object?>();
-        _core.Answers["claim_one_time_transfer"] = _ => answer.Task;
+        _core.Answers["enter_code"] = _ => answer.Task;
         var model = await Connect();
         model.Transfers.CodeInput = "123456";
-        var claim = model.Transfers.ClaimAsync();
+        var entering = model.Transfers.EnterCodeAsync();
         await model.Transfers.ShareAsync(Make.Clip("a"));
         Assert.Equal((true, true), (model.Activity.Status.Contains("Wait"), model.Activity.IsBusy));
         model.Activity.CloseNotice();
         Assert.Equal("Checking the code…", model.Activity.Status);
-        answer.SetResult(new { });
-        await claim;
+        answer.SetResult(null);
+        await entering;
         Assert.False(model.Activity.HasStatus);
     });
 
     [Fact]
     public Task Group_and_devices_follow_the_session() => Run(async () =>
     {
-        _core.Answer("generate_pairing_code", new { pairingCode = "one two" });
         var model = await Connect();
         Assert.True(model.Devices.NeedsGroup);
+        _core.Answers["create_group"] = _ =>
+        {
+            _core.Know([]);
+            return Task.FromResult<object?>(null);
+        };
         await model.Devices.CreateGroupAsync();
-        Assert.Equal((true, true, "one two"), (model.Devices.HasGroup, model.Devices.HasNoPeers, model.Devices.PairingCode));
-        Join(Device("mac"), Device("phone", online: false));
-        await Until(() => model.Devices.Peers.Count == 2, "devices");
+        Assert.Equal((true, true, false, true), (model.Devices.HasGroup, model.Devices.HasNoPeers, model.Devices.NeedsGroup, model.Devices.CanAddDevice));
+        await JoinGroup(model, FakeCore.Member("mac"), FakeCore.Member("phone", online: false));
         Assert.Equal(["macOS", "macOS · offline"], model.Devices.Peers.Select(p => p.Detail));
         Assert.Equal((false, "1 device online"), (model.Devices.HasNoPeers, model.Devices.Summary));
         var row = model.Devices.Peers[1];
-        Join(Device("mac"), Device("phone"));
+        _core.Know([FakeCore.Member("mac"), FakeCore.Member("phone")]);
         await Until(() => row.IsOnline, "phone online");
         Assert.Same(row, model.Devices.Peers[1]);
+        _core.Answers["leave_group"] = _ =>
+        {
+            _core.Know();
+            return Task.FromResult<object?>(null);
+        };
         await model.Devices.LeaveGroupAsync();
         Assert.Equal((true, 0), (model.Devices.NeedsGroup, model.Devices.Peers.Count));
+
+        // Without the relay the group can only be forgotten.
+        await JoinGroup(model);
+        Assert.False(model.Devices.CanForgetGroup);
+        _core.Emit("core-offline");
+        await Until(() => model.Devices.CanForgetGroup, "offline");
+        _core.Answers["forget_group"] = _core.Answers["leave_group"];
+        await model.Devices.ForgetGroupAsync();
+        await Until(() => !model.Devices.CanForgetGroup, "forgotten");
+    });
+
+    [Fact]
+    public Task Group_that_stands_still_says_why() => Run(async () =>
+    {
+        var model = await Connect();
+        var attention = new List<string>();
+        model.Devices.Attention += (title, text) => attention.Add($"{title}: {text}");
+        _core.Know([FakeCore.Member("mac")], isStopped: true);
+        await Until(() => model.Devices.HasGroupProblem, "stopped group");
+        Assert.Equal(("Checking the group…", false), (model.Devices.GroupProblem, model.Devices.CanAddDevice));
+        Assert.Empty(attention);
+        _core.Know([FakeCore.Member("mac")], isStopped: true, warning: new { deviceId = "mac", deviceName = "Mac" });
+        await Until(() => attention.Count == 1, "warning");
+        const string Text = "Mac knows a different version of this group, so nothing is sent. Leave the group on one of the two devices and join again.";
+        Assert.Equal((Text, "Nothing is sent to your group: " + Text), (model.Devices.GroupProblem, attention[0]));
+        _core.Know([FakeCore.Member("mac")], isStopped: true, warning: new { });
+        await Until(() => model.Devices.GroupProblem == "The devices of this group do not agree on its members, so nothing is sent. Leave the group and join again.", "unclear warning");
+        _core.Know([FakeCore.Member("mac")]);
+        await Until(() => !model.Devices.HasGroupProblem, "solved");
+        Assert.Single(attention);
     });
 
     [Fact]
     public Task Failed_action_shows_its_message_and_keeps_the_input() => Run(async () =>
     {
         var model = await Connect();
-        _core.Fail("pair", "rejected");
-        await JoinGroup(model, "this code is wrong");
-        Assert.Equal(("why", "this-code-is-wrong", false), (model.Activity.Status, model.Devices.Words.Code, model.Activity.IsBusy));
-        _core.Answer("pair", null);
+        _core.Fail("enter_code", "rejected");
+        model.Devices.TypeWord(0, "this code is wrong");
         await model.Devices.JoinGroupAsync();
-        Assert.Equal((false, true), (model.Devices.CanJoin, model.Devices.HasGroup));
+        Assert.Equal(("why", "this-code-is-wrong", false), (model.Activity.Status, model.Devices.Words.Code, model.Activity.IsBusy));
+        _core.Answer("enter_code", null);
+        _core.Answer("meeting", new { stage = "waiting", purpose = "join", role = "guest" });
+        await model.Devices.JoinGroupAsync();
+        Assert.Equal((false, true, false), (model.Devices.CanJoin, model.Devices.Meeting.IsOpen, model.Devices.NeedsGroup));
         // The new attempt made the message old.
         Assert.False(model.Activity.HasStatus);
     });
@@ -289,13 +318,13 @@ public class PresentationTests : IDisposable
         var attention = new List<string>();
         model.Transfers.Attention += (title, text) => attention.Add($"{title}: {text}");
         var receiving = new TaskCompletionSource<object?>();
-        _core.Answers["receive_resumable_file"] = _ => receiving.Task;
+        _core.Answers["receive_file"] = _ => receiving.Task;
         _core.Answer("pending_offers", new[]
         {
-            new { transferId = "1", fileName = "a.txt", fileSize = 1536, senderDeviceId = "mac", senderDeviceName = "Mac", route = "paired" },
-            new { transferId = "2", fileName = TransferJob.BundleName, fileSize = 3, senderDeviceId = "mac", senderDeviceName = "Mac", route = "paired" },
+            new { transferId = "1", fileName = "a.txt", fileSize = 1536, senderDeviceId = "mac", senderDeviceName = "Mac", content = "file" },
+            new { transferId = "2", fileName = "b.txt", fileSize = 3, senderDeviceId = "mac", senderDeviceName = "Mac", content = "clipboard" },
         });
-        _core.Emit("transfer-v2-offers");
+        _core.Emit("offers-changed");
         await Until(() => model.Transfers.IncomingCount == 2, "offers");
         Assert.Equal(["Incoming file: Mac wants to send a.txt.", "Incoming clipboard: Mac wants to send clipboard content."], attention);
         Assert.Equal(("Mac · 1.5 KB".Replace(".", System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator), true), (model.Transfers.Offers[0].Detail, model.Transfers.Offers[0].CanReceiveAll));
@@ -325,9 +354,9 @@ public class PresentationTests : IDisposable
         var sent = Assert.Single(model.Transfers.Recent);
         Assert.Equal(("a.txt", true, $"To Mac · {_clock.Now:t}", "Sent", false, false), (sent.Title, sent.IsSending, sent.Detail, sent.Result, sent.HasFailed, sent.HasNote));
 
-        _core.Fail("receive_resumable_file", "io");
-        _core.Answer("pending_offers", new[] { new { transferId = "1", fileName = "b.txt", fileSize = 3, senderDeviceId = "mac", senderDeviceName = "Mac", route = "paired" } });
-        _core.Emit("transfer-v2-offers");
+        _core.Fail("receive_file", "io");
+        _core.Answer("pending_offers", new[] { new { transferId = "1", fileName = "b.txt", fileSize = 3, senderDeviceId = "mac", senderDeviceName = "Mac", content = "file" } });
+        _core.Emit("offers-changed");
         await Until(() => model.Transfers.IncomingCount == 1, "offer");
         model.Transfers.Accept(model.Transfers.Offers[0]);
         await Until(() => model.Transfers.StoppedCount == 1, "stop");
@@ -347,32 +376,50 @@ public class PresentationTests : IDisposable
     });
 
     [Fact]
-    public Task Text_offer_asks_for_attention_once() => Run(async () =>
+    public Task Waiting_texts_ask_for_attention_once() => Run(async () =>
     {
         var model = await Connect();
         var attention = 0;
         model.Transfers.Attention += (_, _) => attention++;
-        _core.Emit("clipboard-incoming", new { clipboardTransferId = "7", text = "hello", from = new { deviceName = "Mac" } });
-        await Until(() => model.Transfers.HasTextOffer, "text offer");
+        _core.Emit("text-waiting", new { messageId = "7", text = "hello", deviceName = "Mac" });
+        _core.Emit("text-waiting", new { messageId = "8", text = "again", deviceName = "Mac" });
+        await Until(() => model.Transfers.TextOffers.Count == 2, "texts");
         model.Record(Make.Clip("other change"));
-        Assert.Equal((1, "Text from Mac", "hello"), (attention, model.Transfers.TextOfferTitle, model.Transfers.TextOfferText));
-        await model.Transfers.AnswerTextAsync(true);
+        Assert.Equal((2, 2, "Text from Mac", "hello"), (attention, model.Transfers.IncomingCount, model.Transfers.TextOffers[0].Title, model.Transfers.TextOffers[0].Text));
+        await model.Transfers.AnswerTextAsync(model.Transfers.TextOffers[0], true);
+        await model.Transfers.AnswerTextAsync(model.Transfers.TextOffers[0], false);
+        Assert.Equal([("7", true), ("8", false)], _core.CallsTo("answer_text").Select(c => (c.GetProperty("messageId").GetString(), c.GetProperty("accept").GetBoolean())));
         Assert.False(model.Transfers.HasIncoming);
     });
 
     [Fact]
     public Task One_time_code_shows_the_time_that_is_left() => Run(async () =>
     {
-        _core.Answer("create_one_time_file", new { code = "123456", validitySeconds = 60 });
+        _core.Answer("create_one_time_code", new { qr = "SENDCOPY1:x", code = "123456", validitySeconds = 60 });
         var model = await Connect();
         Assert.True(model.Transfers.CanShare);
         await model.ShareFileAsync(_folder.Write("a.txt", "abc"));
-        Assert.Equal(("123 456", "a.txt", "Expires in 60 s", false), (model.Transfers.ShareCode, model.Transfers.ShareTitle, model.Transfers.ShareCountdown, model.Transfers.CanShare));
+        Assert.Equal(("123 456", "SENDCOPY1:x", "a.txt", "Expires in 60 s", false),
+            (model.Transfers.ShareCode, model.Transfers.ShareQr, model.Transfers.ShareTitle, model.Transfers.ShareCountdown, model.Transfers.CanShare));
         _clock.Now += TimeSpan.FromSeconds(18.5);
         model.Tick();
-        Assert.Equal("Expires in 42 s", model.Transfers.ShareCountdown);
+        Assert.Equal(("Expires in 42 s", true), (model.Transfers.ShareCountdown, model.Transfers.ShowsShare));
+        // The card of the meeting takes its place.
+        Meet("enter-number", "transfer", "host", deviceName: "Phone", code: "123456");
+        await Until(() => model.Transfers.Meeting.IsOpen, "meeting");
+        // The device goes on, although the window with the code is closed.
+        model.HideCodes();
+        Assert.Equal((false, false, false, 1), (model.Transfers.ShowsShare, model.Transfers.HasNoShare, model.Devices.Meeting.IsOpen, model.Transfers.WaitingCount));
+        Assert.Empty(_core.CallsTo("hide_code"));
+        _core.Emit("meeting", new { stage = "failed", purpose = "transfer", role = "host", code = "123456", reason = "cancelled", message = "Cancelled." });
+        await Until(() => model.Transfers.HasNoShare, "end");
+
+        await model.ShareFileAsync(_folder["a.txt"]);
         model.Transfers.CancelShare();
         Assert.Equal((true, true), (model.Transfers.HasNoShare, model.Transfers.CanShare));
+        await model.ShareFileAsync(_folder["a.txt"]);
+        model.HideCodes();
+        Assert.True(model.Transfers.HasNoShare);
     });
 
     [Fact]
@@ -380,14 +427,90 @@ public class PresentationTests : IDisposable
     {
         var model = await Connect();
         model.Transfers.CodeInput = "123 45";
-        Assert.False(model.Transfers.CanClaim);
-        await model.Transfers.ClaimAsync();
-        Assert.Empty(_core.CallsTo("claim_one_time_transfer"));
-        _core.Answer("claim_one_time_transfer", new { senderDeviceName = "Mac", creatorDeviceId = "mac" });
+        Assert.False(model.Transfers.CanEnterCode);
+        await model.Transfers.EnterCodeAsync();
+        Assert.Empty(_core.CallsTo("enter_code"));
+        _core.Answer("meeting", new { stage = "waiting", purpose = "transfer", role = "guest" });
         model.Transfers.CodeInput = "123 456";
-        await model.Transfers.ClaimAsync();
+        await model.Transfers.EnterCodeAsync();
         Assert.Equal(("", false), (model.Transfers.CodeInput, model.Activity.HasStatus));
-        Assert.Single(_core.CallsTo("claim_one_time_transfer"));
+        Assert.Single(_core.CallsTo("enter_code"));
+        // One device after the other.
+        model.Transfers.CodeInput = "123456";
+        Assert.Equal((true, false, false), (model.Transfers.Meeting.IsOpen, model.Transfers.CanEnterCode, model.Transfers.CanShare));
+    });
+
+    /// Title, detail, number and the buttons of a card.
+    private static (string, string, string, bool Cancel, bool Asks, bool Confirms) Card(MeetingModel card) =>
+        (card.Title, card.Detail, card.Number, card.CanCancel, card.AsksNumber, card.AsksConfirmation);
+
+    [Fact]
+    public Task Card_tells_the_guest_what_to_do() => Run(async () =>
+    {
+        var model = await Connect();
+        var (card, attention) = (model.Devices.Meeting, new List<string>());
+        model.Devices.Attention += (title, _) => attention.Add(title);
+        Assert.False(card.IsOpen);
+        Meet("waiting");
+        await Until(() => card.IsOpen, "waiting");
+        Assert.Equal(("Waiting for the other device…", "Open the request in SendCopy on a device of the group.", "", true, false, false), Card(card));
+        Meet("show-number", number: "123456");
+        await Until(() => card.ShowsNumber, "number");
+        Assert.Equal(("", "Type this number on the other device. It shows that nobody is in between.", "123 456", true, false, false), Card(card));
+        Meet("confirm");
+        await Until(() => card.AsksConfirmation, "question");
+        Assert.Equal(("Did the other device accept the number?", "Say yes only if you see it there.", "", false, false, true), Card(card));
+        await card.ConfirmAsync();
+        Assert.Single(_core.CallsTo("confirm_number"));
+        Meet("finishing");
+        await Until(() => card.IsWaiting, "last step");
+        Assert.Equal(("Connecting the devices…", "", "", false, false, false), Card(card));
+        Assert.Equal(["SendCopy shows a number", "Did the other device accept the number?"], attention);
+
+        Meet("waiting", "transfer");
+        await Until(() => model.Transfers.Meeting.IsOpen, "one-time code");
+        Assert.False(card.IsOpen);
+        Assert.Equal(("Connecting to the other device…", "", "", true, false, false), Card(model.Transfers.Meeting));
+    });
+
+    [Fact]
+    public Task Card_lets_the_host_type_the_number() => Run(async () =>
+    {
+        var model = await Connect();
+        var card = model.Transfers.Meeting;
+        Meet("waiting", "transfer", "host");
+        await Until(() => card.IsOpen, "waiting");
+        Assert.Equal("Connecting to the other device…", card.Title);
+        Meet("enter-number", "transfer", "host", deviceName: "Phone");
+        await Until(() => card.AsksNumber, "question");
+        Assert.Equal(("Type the number that Phone shows", "It is on the screen of the other device.", "", true, true, false), Card(card));
+        card.NumberInput = "123 45";
+        await card.ContinueAsync();
+        Assert.Equal((false, 0), (card.CanContinue, _core.CallsTo("enter_number").Count()));
+        card.NumberInput = "123 456";
+        await card.ContinueAsync();
+        Assert.Equal("123456", _core.CallsTo("enter_number").Single().GetProperty("number").GetString());
+        Meet("finishing", "transfer", "host");
+        await Until(() => !card.AsksNumber, "last step");
+        Assert.Equal(("The number is right. Confirm it on the other device now.", "", "", true, false, false), Card(card));
+        Assert.Equal("", card.NumberInput);
+
+        // Cancelling works while another action runs, and it can be too late.
+        var answer = new TaskCompletionSource<object?>();
+        _core.Answers["enter_code"] = _ => answer.Task;
+        _core.Fail("cancel_meeting", "rejected", "too_late");
+        model.Devices.TypeWord(0, "one two three four");
+        var joining = model.Devices.JoinGroupAsync();
+        await card.CancelAsync();
+        Assert.Equal("why", model.Activity.Status);
+        answer.SetResult(null);
+        await joining;
+
+        // A scanned code has no number.
+        _core.Emit("meeting", new { stage = "failed", purpose = "transfer", reason = "cancelled", message = "Cancelled." });
+        Meet("finishing", role: "host");
+        await Until(() => model.Devices.Meeting.IsOpen, "scanned code");
+        Assert.Equal("Connecting the devices…", model.Devices.Meeting.Title);
     });
 
     [Fact]
@@ -411,18 +534,6 @@ public class PresentationTests : IDisposable
     });
 
     [Fact]
-    public Task Waiting_for_a_member_can_be_cancelled() => Run(async () =>
-    {
-        _core.Fail("pair", "rejected", "approval_required");
-        var model = await Connect();
-        await JoinGroup(model, "one two three four");
-        Assert.Equal((true, false, false, ""), (model.Devices.IsWaiting, model.Devices.NeedsGroup, model.Devices.HasGroup, model.Devices.PairingCode));
-        Assert.Equal((false, false), (model.Devices.CanJoin, model.Activity.HasStatus));
-        await model.Devices.CancelJoinAsync();
-        Assert.Equal((false, true), (model.Devices.IsWaiting, model.Devices.NeedsGroup));
-    });
-
-    [Fact]
     public Task Words_go_into_their_boxes() => Run(() =>
     {
         var devices = Open().Devices;
@@ -437,96 +548,202 @@ public class PresentationTests : IDisposable
     public Task Request_to_join_asks_for_attention_once() => Run(async () =>
     {
         var model = await Connect();
-        await JoinGroup(model, "one two three four");
+        await JoinGroup(model);
         var attention = new List<string>();
-        model.Devices.Attention += (title, _) => attention.Add(title);
-        _core.Answer("join_requests", new[] { new { deviceId = "phone", deviceName = "Phone", platform = "ios" } });
-        _core.Emit("join-requests-changed");
+        model.Devices.Attention += (title, text) => attention.Add($"{title}: {text}");
+        _core.Answer("join_requests", new[] { new { meetingId = "m1" } });
+        _core.Emit("requests-changed");
         await Until(() => model.Devices.HasRequests, "request");
-        _core.Emit("join-requests-changed");
-        await Until(() => _core.CallsTo("join_requests").Count() == 2, "second list");
-        Assert.Equal(["Phone wants to join your group"], attention);
-        Assert.Equal("iOS", model.Devices.Requests[0].Detail);
+        _core.Emit("requests-changed");
+        await Until(() => _core.CallsTo("join_requests").Count() == 3, "second list");
+        Assert.Equal(["A new device wants to join your group: Open this only if you are adding a device now."], attention);
+        Assert.Equal(("A new device wants to join your group", 1), (model.Devices.Requests[0].Title, model.Devices.WaitingCount));
+        // One device after the other.
+        Meet("waiting", role: "host");
+        await Until(() => !model.Devices.HasRequests, "meeting with another device");
+        _core.Emit("meeting", new { stage = "failed", purpose = "join", reason = "cancelled", message = "Cancelled." });
+        await Until(() => model.Devices.HasRequests, "end of the meeting");
         _core.Answer("join_requests", Array.Empty<object>());
-        await model.Devices.AnswerAsync(model.Devices.Requests[0], accept: false);
+        await model.Devices.OpenAsync(model.Devices.Requests[0]);
         Assert.False(model.Devices.HasRequests);
-        Assert.False(_core.CallsTo("answer_join").Single().GetProperty("accept").GetBoolean());
+        Assert.Equal("m1", _core.CallsTo("open_request").Single().GetProperty("meetingId").GetString());
     });
 
-    private static object Known(string id, string action = "ask", string? remote = "allow", string tag = "", bool online = true) => new
+    [Fact]
+    public Task New_member_can_be_taken_back() => Run(async () =>
     {
-        knownDeviceId = id, knownDeviceName = id.ToUpperInvariant(), knownDevicePlatform = "macos", action, remoteAction = remote, tag, isConnected = online,
-    };
+        var model = await Connect();
+        await JoinGroup(model, FakeCore.Member("phone"), FakeCore.Member("tv"));
+        _core.Emit("member-added", new { deviceId = "phone", deviceName = "Phone", addedBy = null as string });
+        _core.Emit("member-added", new { deviceId = "tv", deviceName = "TV", addedBy = "Mac" });
+        await Until(() => model.Devices.Newcomers.Count == 2, "cards");
+        var (own, other) = (model.Devices.Newcomers[0], model.Devices.Newcomers[1]);
+        Assert.Equal(("Phone joined your group.", "", true), (own.Title, own.Detail, own.CanUndo));
+        Assert.Equal(("TV joined your group.", "Mac added it.", false), (other.Title, other.Detail, other.CanUndo));
+        model.Devices.Dismiss(other);
+        await model.Devices.UndoAsync(own);
+        Assert.Equal("phone", _core.CallsTo("undo_join").Single().GetProperty("deviceId").GetString());
+        Assert.Equal((false, 0), (model.Devices.HasNewcomers, model.Devices.WaitingCount));
+    });
 
     [Fact]
-    public Task Known_devices_show_what_they_accept() => Run(async () =>
+    public Task Window_with_the_code_follows_the_meeting() => Run(async () =>
     {
-        _core.Answer("known_devices", new[]
-        {
-            Known("a"), Known("b", remote: "ask"), Known("c", remote: "oneTimeCode"), Known("d", remote: null), Known("e", online: false), Known("member"),
-        });
+        _core.Answer("show_group_code", new { qr = "SENDCOPY1:x", code = "one-two-three-four", validitySeconds = 120 });
+        var devices = (await Connect()).Devices;
+        Assert.False(await devices.ShowCodeAsync());
+        await JoinGroup(_models[0]);
+        Assert.True(await devices.ShowCodeAsync());
+        Assert.Equal((true, true, "SENDCOPY1:x", "one-two-three-four"), (devices.HasCode, devices.ShowsCode, devices.CodeQr, devices.CodeWords));
+        // The number is typed in this window.
+        Meet("enter-number", role: "host", deviceName: "Phone");
+        await Until(() => !devices.ShowsCode, "meeting");
+        Assert.True(devices.HasCode);
+        _core.Emit("meeting", new { stage = "done", purpose = "join", role = "host", deviceId = "phone", deviceName = "Phone" });
+        await Until(() => !devices.HasCode, "closed window");
+        devices.HideCode();
+        Assert.Empty(_core.CallsTo("hide_code"));
+        await devices.ShowCodeAsync();
+        Assert.False(_models[0].Transfers.CanShare);
+        _models[0].HideCodes();
+        Assert.Equal((false, "", true), (devices.HasCode, devices.CodeWords, _models[0].Transfers.CanShare));
+    });
+
+    [Fact]
+    public Task User_decides_about_damaged_keys() => Run(async () =>
+    {
+        _core.Connecting = Task.FromException(FakeCore.Failure("rejected", "state_damaged"));
+        var model = Open();
+        var attention = 0;
+        model.Devices.Attention += (_, _) => attention++;
+        await model.Devices.ToggleConnectionAsync();
+        Assert.Equal((true, "Waiting for your answer", 1, 1), (model.Devices.IsDamaged, model.Devices.ConnectionText, model.Devices.WaitingCount, attention));
+        await model.Devices.StayOfflineAsync();
+        Assert.Equal((false, "Offline", "Connect"), (model.Devices.IsDamaged, model.Devices.ConnectionText, model.Devices.ConnectLabel));
+        await model.Devices.ToggleConnectionAsync();
+        _core.Connecting = Task.CompletedTask;
+        await model.Devices.StartAgainAsync();
+        Assert.Equal((false, "Connected", 2), (model.Devices.IsDamaged, model.Devices.ConnectionText, attention));
+        Assert.True(_core.Connected.Last().Reset);
+    });
+
+    [Fact]
+    public Task Verification_code_stays_for_a_minute() => Run(async () =>
+    {
         var model = await Connect();
-        Join(Device("member"));
-        await Until(() => model.Devices.Peers.Count == 1 && model.Known.Rows.Count == 5, "devices");
-        Assert.Equal(
-            ["macOS", "macOS · asks before it receives", "macOS · receives only with a one-time code", "macOS · has not saved this PC, needs a one-time code", "macOS · offline"],
-            model.Known.Rows.Select(r => r.Detail));
+        model.CopiesReceived = false;
+        await JoinGroup(model, FakeCore.Member("pixel", platform: "android"), FakeCore.Member("mac"));
+        var row = model.Devices.Peers[0];
+        Assert.Equal((true, false, "Codes from messages on PIXEL go to the clipboard for 60 seconds."), (row.HasCodes, row.SendsCodes, row.CodesText));
+        Assert.False(model.Devices.Peers[1].HasCodes);
+        // A choice that the core refused goes back.
+        var shown = 0;
+        row.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(PeerRow.SendsCodes)) shown++; };
+        _core.Fail("allow_codes", "io");
+        await model.Devices.AllowCodesAsync(row, true);
+        Assert.Equal((1, "why"), (shown, model.Activity.Status));
+        _core.Answer("allow_codes", null);
+        _core.Know([FakeCore.Member("pixel", platform: "android", sendsCodes: true), FakeCore.Member("mac")]);
+        await model.Devices.AllowCodesAsync(row, true);
+        await Until(() => row.SendsCodes, "switch");
+
+        var notifications = new List<string>();
+        model.CodeArrived += (title, text) => notifications.Add($"{title}: {text}");
+        void Emit(string code) => _core.Emit("code", new { messageId = code, deviceId = "pixel", deviceName = "Pixel 5", code, source = "Bank", app = "Messages" });
+        Emit("482913");
+        await Until(() => notifications.Count == 1, "code");
+        Assert.Equal(("482913", true, "482913 from Bank is on the clipboard. (Pixel 5)"), (_clipboard.Content!.Title, _clipboard.IsPrivate, model.Activity.Status));
+        // Windows keeps notifications, so the code is not in it.
+        Assert.Equal("Code from Bank: It is on the clipboard for 60 seconds. (Pixel 5)", notifications[0]);
+        Assert.False(model.HasHistory);
+        _clock.Now += TimeSpan.FromSeconds(59);
+        model.Tick();
+        Assert.NotNull(_clipboard.Content);
+        // Another app uses the clipboard at that moment.
+        _clipboard.IsBlocked = true;
+        _clock.Now += TimeSpan.FromSeconds(1);
+        model.Tick();
+        _clipboard.IsBlocked = false;
+        _clock.Now += TimeSpan.FromSeconds(1);
+        model.Tick();
+        Assert.Null(_clipboard.Content);
+
+        // What the user copies meanwhile stays.
+        Emit("7359");
+        await Until(() => notifications.Count == 2, "second code");
+        await model.CopyAsync(Make.Clip("mine"));
+        _clock.Now += TimeSpan.FromMinutes(2);
+        model.Tick();
+        Assert.Equal("mine", _clipboard.Content?.Title);
+
+        // The app ends before the minute is over.
+        Emit("1234");
+        await Until(() => notifications.Count == 3, "third code");
+        await model.DisposeAsync();
+        Assert.Null(_clipboard.Content);
+    });
+
+    [Fact]
+    public Task Known_devices_show_whether_they_can_receive() => Run(async () =>
+    {
+        _core.Know([FakeCore.Member("member")], [FakeCore.Saved("a"), FakeCore.Saved("b", online: false), FakeCore.Saved("member")]);
+        var model = await Connect();
+        await Until(() => model.Devices.Peers.Count == 1 && model.Known.Rows.Count == 2, "devices");
+        Assert.Equal([("macOS", false), ("macOS · offline, or it has not saved this device", true)], model.Known.Rows.Select(r => (r.Detail, r.NeedsCode)));
         // Only these can receive something now without a code. The group comes first.
-        Assert.Equal([("member", TransferRoute.Paired), ("a", TransferRoute.Known), ("b", TransferRoute.Known)], model.Receivers.Select(p => (p.Id, p.Route)));
+        Assert.Equal([("member", TransferRoute.Paired), ("a", TransferRoute.Known)], model.Receivers.Select(p => (p.Id, p.Route)));
         Assert.False(model.Known.IsEmpty);
     });
 
     [Fact]
     public Task Known_device_is_changed() => Run(async () =>
     {
-        _core.Answer("known_devices", new[] { Known("a", tag: "work"), Known("b", tag: "Attic") });
+        _core.Know(saved: [FakeCore.Saved("a", tag: "work"), FakeCore.Saved("b", tag: "Attic")]);
         var model = await Connect();
         await Until(() => model.Known.Rows.Count == 2, "devices");
         Assert.Equal(["Attic", "work", "Family", "Friends"], model.Known.Tags);
         var row = model.Known.Rows[0];
         Assert.Equal(("work", false, 0), (row.TagInput, row.CanSaveTag, row.RuleIndex));
 
-        _core.Answer("known_devices", new[] { Known("a", "allow", tag: "Family"), Known("b", tag: "Attic") });
+        _core.Know(saved: [FakeCore.Saved("a", "allow", tag: "Family"), FakeCore.Saved("b", tag: "Attic")]);
         await model.Known.SetRuleAsync(row, DeviceRule.Allow);
         await Until(() => row.RuleIndex == 1, "rule");
         Assert.Equal("Family", row.TagInput);
         // Text that the user types stays when the list changes.
         row.TagInput = "Fam";
-        _core.Answer("known_devices", new[] { Known("a", "allow", tag: "Home"), Known("b", tag: "Attic") });
-        _core.Emit("known-devices-changed");
+        _core.Know(saved: [FakeCore.Saved("a", "allow", tag: "Home"), FakeCore.Saved("b", tag: "Attic")]);
         await Until(() => row.Tag == "Home", "tag");
         Assert.Equal(("Fam", true), (row.TagInput, row.CanSaveTag));
         await model.Known.SaveTagAsync(row);
-        Assert.Equal("Fam", _core.CallsTo("update_known_device").Last().GetProperty("tag").GetString());
+        Assert.Equal("Fam", _core.CallsTo("update_device").Last().GetProperty("tag").GetString());
 
-        // A choice that the relay refused goes back.
+        // A choice that the core refused goes back.
         var shown = new List<int>();
         row.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(KnownRow.RuleIndex)) shown.Add(row.RuleIndex); };
-        _core.Fail("update_known_device", "timeout");
-        await model.Known.SetRuleAsync(row, DeviceRule.OneTimeCode);
+        _core.Fail("update_device", "timeout");
+        await model.Known.SetRuleAsync(row, DeviceRule.Deny);
         Assert.Equal((1, "why"), (shown.Last(), model.Activity.Status));
 
-        _core.Answer("known_devices", new[] { Known("b") });
+        _core.Know(saved: [FakeCore.Saved("b")]);
         await model.Known.ForgetAsync(row);
-        Assert.Equal("B", Assert.Single(model.Known.Rows).Name);
+        await Until(() => model.Known.Rows.Count == 1, "deleted");
+        Assert.Equal("B", model.Known.Rows[0].Name);
     });
 
     [Fact]
     public Task Device_of_a_code_can_be_saved_or_dismissed() => Run(async () =>
     {
-        object Contact(string id, string met) => new { deviceId = id, deviceName = id.ToUpperInvariant(), platform = "ios", fingerprint = "x", metAt = met };
-        _core.Answer("contacts", new[] { Contact("a", "1"), Contact("b", "1") });
+        _core.Know(contacts: [FakeCore.Met("a"), FakeCore.Met("b")]);
         var model = await Connect();
         await Until(() => model.Known.Contacts.Count == 2, "suggestions");
         Assert.Equal("Save A?", model.Known.Contacts[0].Title);
         model.Known.Dismiss(model.Known.Contacts[0]);
         Assert.Equal("Save B?", Assert.Single(model.Known.Contacts).Title);
-        _core.Answer("contacts", new[] { Contact("a", "1") });
+        _core.Know(contacts: [FakeCore.Met("a")]);
         await model.Known.SaveAsync(model.Known.Contacts[0]);
         await Until(() => !model.Known.HasContacts, "saved");
         // A new code brings the suggestion back.
-        _core.Answer("contacts", new[] { Contact("a", "2") });
-        _core.Emit("known-devices-changed");
+        _core.Emit("meeting", new { stage = "done", purpose = "transfer", role = "guest", deviceId = "a", deviceName = "A" });
         await Until(() => model.Known.HasContacts, "suggestion again");
     });
 
@@ -534,11 +751,11 @@ public class PresentationTests : IDisposable
     public Task Received_text_is_copied_unless_the_user_turned_that_off() => Run(async () =>
     {
         var model = await Connect();
-        _core.Emit("clipboard-update", new { text = "one", from = new { deviceName = "Mac" } });
+        _core.Emit("text", new { messageId = "1", text = "one", deviceName = "Mac" });
         await Until(() => _clipboard.Content?.Title == "one", "copied");
         Assert.False(model.Activity.HasStatus);
         model.CopiesReceived = false;
-        _core.Emit("clipboard-update", new { text = "two", from = new { deviceName = "Mac" } });
+        _core.Emit("text", new { messageId = "2", text = "two", deviceName = "Mac" });
         await Until(() => model.Latest?.Title == "two", "received");
         Assert.Equal("one", _clipboard.Content?.Title);
     });
@@ -547,9 +764,7 @@ public class PresentationTests : IDisposable
     public Task Copied_text_goes_to_the_group_with_limits() => Run(async () =>
     {
         var model = await Connect();
-        await JoinGroup(model, "one two three four");
-        Join(Device("mac"));
-        await Until(() => model.Devices.Peers.Count == 1, "device");
+        await JoinGroup(model, FakeCore.Member("mac"));
         Assert.Equal((false, true), (model.SharesCopies, model.CopiesReceived));
         model.Record(Make.Clip("before"));
         model.SharesCopies = true;
@@ -563,11 +778,13 @@ public class PresentationTests : IDisposable
     });
 
     [Fact]
-    public Task Pairing_code_is_copied_in_private() => Run(async () =>
+    public Task Words_are_copied_in_private() => Run(async () =>
     {
+        _core.Answer("show_group_code", new { qr = "SENDCOPY1:x", code = "one-two-three-four", validitySeconds = 120 });
         var model = await Connect();
-        await JoinGroup(model, "one two three four");
-        Assert.True(await model.CopyPairingCodeAsync());
+        await JoinGroup(model);
+        await model.Devices.ShowCodeAsync();
+        Assert.True(await model.CopyWordsAsync());
         Assert.Equal(("one-two-three-four", true, false), (_clipboard.Content!.Title, _clipboard.IsPrivate, model.HasHistory));
         await model.CopyAsync(Make.Clip("a"));
         Assert.False(_clipboard.IsPrivate);
@@ -738,9 +955,9 @@ public class PresentationTests : IDisposable
         await Until(() => model.HasTraffic, "warning");
 
         var receiving = new TaskCompletionSource<object?>();
-        _core.Answers["receive_resumable_file"] = _ => receiving.Task;
-        _core.Answer("pending_offers", new[] { new { transferId = "1", fileName = "a.txt", fileSize = 1536, senderDeviceId = "mac", senderDeviceName = "Mac", route = "paired" } });
-        _core.Emit("transfer-v2-offers");
+        _core.Answers["receive_file"] = _ => receiving.Task;
+        _core.Answer("pending_offers", new[] { new { transferId = "1", fileName = "a.txt", fileSize = 1536, senderDeviceId = "mac", senderDeviceName = "Mac", content = "file" } });
+        _core.Emit("offers-changed");
         await Until(() => model.Transfers.IncomingCount == 1, "offer");
         model.Transfers.Accept(model.Transfers.Offers[0]);
         var row = Assert.Single(model.Transfers.Rows);

@@ -41,13 +41,13 @@ public class SessionTests : IDisposable
         return session;
     }
 
-    private static object Offer(string id, string name = "a.txt", string sender = "phone", string route = "paired") => new
+    private static object Offer(string id, string name = "a.txt", string sender = "phone", string content = "file", bool needsApproval = true) => new
     {
-        transferId = id, fileName = name, fileSize = 3, senderDeviceId = sender, senderDeviceName = "Phone", route,
+        transferId = id, fileName = name, fileSize = 3, senderDeviceId = sender, senderDeviceName = "Phone", content, needsApproval,
     };
 
     /// Lets a receive command save the file, as the core does.
-    private void ReceiveFiles(string confirmation = "confirmed") => _core.Answers["receive_resumable_file"] = call =>
+    private void ReceiveFiles(string confirmation = "confirmed") => _core.Answers["receive_file"] = call =>
     {
         File.WriteAllText(call.GetProperty("destination").GetString()!, "abc");
         return Task.FromResult<object?>(new { confirmation });
@@ -64,10 +64,23 @@ public class SessionTests : IDisposable
     private void ListOffers(params object[] offers)
     {
         _core.Answer("pending_offers", offers);
-        _core.Emit("transfer-v2-offers");
+        _core.Emit("offers-changed");
     }
 
     private Task Until(Func<bool> condition, string what) => UiThread.Until(condition, what, 5);
+
+    /// Gives this device a group with these members.
+    private async Task Join(RelaySession session, params object[] members)
+    {
+        _core.Know(members);
+        await Until(() => session.Peers.Count == members.Length && session.Group is not null, "group");
+    }
+
+    private void Meet(string stage, string purpose = "join", string role = "guest", string? number = null, string? deviceName = null, string? code = null) =>
+        _core.Emit("meeting", new { stage, purpose, role, number, deviceName, code });
+
+    private void Fail(string reason, string message, string purpose = "join", string role = "guest", string? code = null) =>
+        _core.Emit("meeting", new { stage = "failed", purpose, role, reason, message, code });
 
     [Fact]
     public Task Session_belongs_to_the_UI_thread() => Task.Run(() => Assert.Throws<InvalidOperationException>(() => Open()));
@@ -75,147 +88,268 @@ public class SessionTests : IDisposable
     [Fact]
     public Task Group_returns_after_a_restart() => Run(async () =>
     {
-        _core.Answer("generate_pairing_code", new { pairingCode = "one two" });
         var session = await Connect();
+        Assert.Null(session.Group);
+        _core.Answers["create_group"] = _ =>
+        {
+            _core.Know([]);
+            return Task.FromResult<object?>(null);
+        };
         await session.CreateGroupAsync();
-        Assert.Equal("one two", session.PairingCode);
-        Assert.True(_core.CallsTo("generate_pairing_code").Single().GetProperty("approval").GetBoolean());
+        Assert.Equal("one-two-three-four", session.Group?.PairingCode);
         await session.DisposeAsync();
 
         _core = new();
+        _core.Know([]);
         session = Open();
-        Assert.Equal(ConnectionState.Disconnected, session.State);
+        Assert.Equal((ConnectionState.Disconnected, null), (session.State, session.Group));
         session.Tick();
-        await Until(() => session.State == ConnectionState.Online, "automatic connection");
-        Assert.Equal("one two", session.PairingCode);
-        Assert.Equal("one two", _core.CallsTo("reattach").Single().GetProperty("pairingCode").GetString());
+        await Until(() => session is { State: ConnectionState.Online, Group: not null }, "automatic connection");
+        Assert.Equal(new(Server, _folder[Path.Combine("data", "core")], "PC"), _core.Connected.Single());
+        // The core keeps the group. The app has only the key for it.
+        Assert.Equal(["device-seed", "vault-key"], _secrets.Values.Keys.Order());
     });
 
     [Fact]
-    public Task Lost_membership_is_forgotten() => Run(async () =>
+    public Task Removed_device_loses_its_group() => Run(async () =>
     {
         var session = await Connect();
-        await session.JoinGroupAsync(" One Two ");
-        _core.Emit("devices-updated", new { devices = new[] { new { deviceId = "phone", deviceName = "Phone", platform = "ios", isConnected = true } } });
-        await Until(() => session.Peers.SequenceEqual([Phone]), "device list");
+        await Join(session, FakeCore.Member("phone"));
+        Assert.Equal([new Peer("phone", "PHONE", "macos", true)], session.Peers);
         _core.Emit("core-offline");
         await Until(() => session.State == ConnectionState.Reconnecting, "offline");
-        Assert.Equal(("one two", 0), (session.PairingCode, session.Peers.Count));
-        _core.Emit("core-resync", new { cause = "reconnected", membership = "lost" });
-        await Until(() => session.State == ConnectionState.Online, "online");
-        Assert.Null(session.PairingCode);
-        Assert.DoesNotContain("pairing:" + Server, _secrets.Values.Keys);
-        Assert.Contains(_notices, n => n.Contains("no longer in the group"));
+        Assert.Equal([false], session.Peers.Select(p => p.IsOnline));
+        _core.Emit("core-resync", new { cause = "reconnected" });
+        await Until(() => session.State == ConnectionState.Online && session.Peers[0].IsOnline, "online");
+        _core.Know();
+        _core.Emit("removed-from-group", new { by = "Mac" });
+        await Until(() => session.Group is null && _notices.Count > 0, "removal");
+        _core.Emit("removed-from-group", new { by = null as string });
+        await Until(() => _notices.Count == 2, "removal without a name");
+        Assert.Equal(["Mac removed this device from the group.", "This device is no longer in the group."], _notices);
     });
 
-    private static object[] OnePeer => [new { deviceId = "phone", deviceName = "Phone", platform = "ios", isConnected = true }];
+    [Fact]
+    public Task Guest_joins_with_the_words_and_the_number() => Run(async () =>
+    {
+        var session = await Connect();
+        _core.Answer("meeting", new { stage = "waiting", purpose = "join", role = "guest" });
+        await session.JoinGroupAsync(" One-Two-Three-Four ");
+        Assert.Equal("one-two-three-four", _core.CallsTo("enter_code").Single().Text("code"));
+        Assert.Equal(new Meeting(MeetingStage.Waiting, MeetingPurpose.Join, false, DeviceName: "the other device"), session.Meetings.Current);
+        Meet("show-number", number: "123456");
+        await Until(() => session.Meetings.Current is { Stage: MeetingStage.ShowNumber, Number: "123456" }, "number");
+        Meet("confirm");
+        await Until(() => session.Meetings.Current?.Stage == MeetingStage.Confirm, "question");
+        await session.Meetings.ConfirmNumberAsync();
+        Assert.Single(_core.CallsTo("confirm_number"));
+        Meet("finishing");
+        await Until(() => session.Meetings.Current is { Stage: MeetingStage.Finishing, IsAccepted: false }, "last step");
+        _core.Know([FakeCore.Member("mac")]);
+        _core.Emit("meeting", new { stage = "done", purpose = "join", role = "guest", deviceId = "mac", deviceName = "Mac" });
+        await Until(() => session is { Meetings.Current: null, Group: not null }, "group");
+        Assert.Equal(["This device is now in a group with Mac."], _notices);
+        await Assert.ThrowsAsync<SessionException>(() => session.JoinGroupAsync("one"));
+    });
 
     [Fact]
-    public Task PC_joins_when_a_member_accepts_it() => Run(async () =>
+    public Task Host_opens_a_request_and_types_the_number() => Run(async () =>
     {
-        _core.Fail("pair", "rejected", "approval_required");
-        _core.Answer("join_state", new { state = "pending" });
         var session = await Connect();
-        Assert.False(await session.JoinGroupAsync(" One Two "));
-        Assert.Equal(("one two", null), (session.Joining, session.PairingCode));
-        _core.Emit("join-answered", new { pairingCode = "one two", accepted = true });
-        await Until(() => _core.CallsTo("join_state").Any(), "check");
-        Assert.Equal("one two", session.Joining);
+        await Join(session);
+        _core.Answer("join_requests", new[] { new { meetingId = "m1" }, new { meetingId = "m2" } });
+        _core.Emit("requests-changed");
+        await Until(() => session.Meetings.Requests.SequenceEqual([new("m1"), new("m2")]), "requests");
+        _core.Answer("join_requests", Array.Empty<object>());
+        await session.Meetings.DeclineAsync(new("m2"));
+        await session.Meetings.OpenAsync(new("m1"));
+        Assert.Equal(("m2", "m1"), (_core.CallsTo("decline_request").Single().Text("meetingId"), _core.CallsTo("open_request").Single().Text("meetingId")));
+        Assert.Empty(session.Meetings.Requests);
 
-        // The event can get lost, so the PC also asks from time to time.
-        _core.Answer("pair", null);
-        _core.Answer("join_state", new { state = "approved" });
-        _clock.Now += TimeSpan.FromSeconds(30);
+        Meet("enter-number", role: "host", deviceName: "Phone");
+        await Until(() => session.Meetings.Current is { Stage: MeetingStage.EnterNumber, DeviceName: "Phone" }, "question");
+        await session.Meetings.EnterNumberAsync("123456");
+        Assert.Equal("123456", _core.CallsTo("enter_number").Single().Text("number"));
+        Meet("finishing", role: "host");
+        await Until(() => session.Meetings.Current?.Stage == MeetingStage.Finishing, "right number");
+        Assert.True(session.Meetings.Current!.IsAccepted);
+        // The event can come before the list has the device.
+        _core.Emit("member-added", new { deviceId = "phone", deviceName = "Phone", addedBy = null as string });
+        _core.Emit("meeting", new { stage = "done", purpose = "join", role = "host", deviceId = "phone", deviceName = "Phone" });
+        await Until(() => session.Meetings.Current is null, "end");
+        Assert.Empty(session.Newcomers);
+        await Join(session, FakeCore.Member("phone"));
+        Assert.Equal([new Newcomer("phone", "Phone", null)], session.Newcomers);
+        Assert.Empty(_notices);
+
+        await session.UndoJoinAsync(session.Newcomers.Single());
+        Assert.Equal("phone", _core.CallsTo("undo_join").Single().Text("deviceId"));
+        Assert.Empty(session.Newcomers);
+        _core.Emit("member-added", new { deviceId = "phone", deviceName = "Phone", addedBy = "Mac" });
+        await Until(() => session.Newcomers.SingleOrDefault()?.AddedBy == "Mac", "device of another member");
+        session.Dismiss(session.Newcomers.Single());
+        Assert.Empty(session.Newcomers);
+    });
+
+    [Fact]
+    public Task Scanned_code_needs_no_number() => Run(async () =>
+    {
+        var session = await Connect();
+        await Join(session);
+        Meet("finishing", role: "host");
+        await Until(() => session.Meetings.Current is { Stage: MeetingStage.Finishing, IsAccepted: false }, "last step");
+    });
+
+    [Fact]
+    public Task Meeting_ends_when_its_event_got_lost() => Run(async () =>
+    {
+        var session = await Connect();
+        _core.Answer("meeting", new { stage = "waiting", purpose = "join", role = "guest" });
+        await session.JoinGroupAsync("one");
+        _core.Answer("meeting", null);
         session.Tick();
-        await Until(() => session is { PairingCode: "one two", Joining: null }, "group");
-        Assert.Contains("pairing:" + Server, _secrets.Values.Keys);
+        await Task.Delay(50);
+        Assert.NotNull(session.Meetings.Current);
+        _clock.Now += TimeSpan.FromSeconds(3);
+        session.Tick();
+        await Until(() => session.Meetings.Current is null, "end");
         Assert.Empty(_notices);
     });
 
     [Fact]
-    public Task Request_to_join_survives_a_restart() => Run(async () =>
+    public Task Failed_meeting_says_why_unless_the_user_ended_it() => Run(async () =>
     {
-        _core.Fail("pair", "rejected", "approval_required");
-        var first = await Connect();
-        await first.JoinGroupAsync("one two");
-        await first.DisposeAsync();
-
-        _core = new();
-        _core.Answer("join_state", new { state = "approved" });
-        var session = Open();
-        session.Tick();
-        await Until(() => session.State == ConnectionState.Online, "connection");
-        Assert.Equal("one two", session.Joining);
-        session.Tick();
-        await Until(() => session is { PairingCode: "one two", Joining: null }, "group");
-        Assert.Equal((false, true), (_secrets.Values.ContainsKey("joining:" + Server), _secrets.Values.ContainsKey("pairing:" + Server)));
+        var session = await Connect();
+        Meet("waiting");
+        await Until(() => session.Meetings.Current is not null, "meeting");
+        await session.Meetings.CancelAsync();
+        Fail("cancelled", "Cancelled.");
+        await Until(() => session.Meetings.Current is null, "cancelled");
+        Meet("waiting");
+        Fail("declined", "The other device declined.");
+        await Until(() => _notices.Count > 0, "declined");
+        Assert.Equal((null, "The other device declined."), (session.Meetings.Current, _notices.Single()));
     });
 
     [Fact]
-    public Task Accepted_PC_gives_up_only_when_the_group_refuses_it() => Run(async () =>
+    public Task Group_code_is_renewed_while_its_window_is_open() => Run(async () =>
     {
-        _core.Fail("pair", "rejected", "approval_required");
+        var shown = 0;
+        _core.Answers["show_group_code"] = _ => Task.FromResult<object?>(new { qr = $"SENDCOPY1:{++shown}", code = "one-two-three-four", validitySeconds = 120 });
         var session = await Connect();
-        await session.JoinGroupAsync("one two");
-        // A failure that can pass does not end the request.
-        _core.Fail("pair", "rejected", "storage");
-        _core.Answer("join_state", new { state = "approved" });
-        _core.Emit("join-answered", new { pairingCode = "one two", accepted = true });
-        await Until(() => _notices.Contains("why"), "first failure");
-        Assert.Equal("one two", session.Joining);
-        _core.Fail("join_state", "timeout");
-        _core.Emit("join-answered", new { pairingCode = "one two", accepted = true });
-        await Until(() => _core.CallsTo("join_state").Count() == 2, "relay does not answer");
-        Assert.Equal("one two", session.Joining);
+        await Assert.ThrowsAsync<SessionException>(session.ShowGroupCodeAsync);
+        await Join(session);
+        await session.ShowGroupCodeAsync();
+        Assert.Equal(new GroupCode("SENDCOPY1:1", "one-two-three-four", _clock.Now.AddSeconds(120)), session.Meetings.GroupCode);
+        _clock.Now += TimeSpan.FromSeconds(119);
+        session.Tick();
+        Assert.Single(_core.CallsTo("show_group_code"));
+        _clock.Now += TimeSpan.FromSeconds(1);
+        session.Tick();
+        await Until(() => session.Meetings.GroupCode?.Qr == "SENDCOPY1:2", "new code");
 
-        _core.Fail("pair", "rejected", "rejected");
-        _core.Answer("join_state", new { state = "approved" });
-        _core.Emit("join-answered", new { pairingCode = "one two", accepted = true });
-        await Until(() => session.Joining is null && _core.CallsTo("cancel_join").Any(), "end");
-        var attempts = _core.CallsTo("pair").Count();
-        _clock.Now += TimeSpan.FromMinutes(1);
+        // A device can have used it up without joining.
+        Meet("finishing", role: "host");
+        Fail("timeout", "It took too long.");
+        await Until(() => session.Meetings.GroupCode?.Qr == "SENDCOPY1:3", "code after a failure");
+        session.Meetings.HideGroupCode();
+        Assert.Null(session.Meetings.GroupCode);
+        await Until(() => _core.CallsTo("hide_code").Any(), "hidden code");
+
+        await session.ShowGroupCodeAsync();
+        Meet("finishing", role: "host");
+        _core.Emit("meeting", new { stage = "done", purpose = "join", role = "host", deviceId = "phone", deviceName = "Phone" });
+        await Until(() => session.Meetings.GroupCode is null, "closed window");
+        await session.ShowGroupCodeAsync();
+        _core.Know();
+        await Until(() => session.Meetings.GroupCode is null, "lost group");
+    });
+
+    [Fact]
+    public Task Group_code_follows_the_group() => Run(async () =>
+    {
+        var words = "one-two-three-four";
+        _core.Answers["show_group_code"] = _ => Task.FromResult<object?>(new { qr = "SENDCOPY1:" + words, code = words, validitySeconds = 120 });
+        var session = await Connect();
+        await Join(session, FakeCore.Member("a"), FakeCore.Member("b"));
+        await session.ShowGroupCodeAsync();
+        // The words change after each removal.
+        words = "five-six-seven-eight";
+        _core.Know([FakeCore.Member("a")], words: words);
+        await Until(() => session.Meetings.GroupCode?.Words == words, "new words");
+        foreach (var warning in new[] { null as object, new { deviceName = "A" } })
+        {
+            _core.Know([FakeCore.Member("a")], isStopped: true, warning: warning, words: words);
+            await Until(() => session.Meetings.GroupCode is null && session.Group is { IsUsable: false }, "group that stands still");
+            _core.Know([FakeCore.Member("a")], words: words);
+            await Until(() => session.Group is { IsUsable: true }, "group");
+            await session.ShowGroupCodeAsync();
+        }
+        Assert.Equal(2, _core.CallsTo("hide_code").Count());
+    });
+
+    [Fact]
+    public Task Damaged_keys_wait_for_the_user() => Run(async () =>
+    {
+        _core.Connecting = Task.FromException(FakeCore.Failure("rejected", "state_damaged"));
+        var session = Open();
+        await session.ConnectAsync(Server);
+        Assert.Equal((ConnectionState.Disconnected, true, true), (session.State, session.IsDamaged, session.WantsConnection));
+        _clock.Now += TimeSpan.FromMinutes(5);
         session.Tick();
         await Task.Delay(50);
-        Assert.Equal(attempts, _core.CallsTo("pair").Count());
-        Assert.DoesNotContain("joining:" + Server, _secrets.Values.Keys);
+        Assert.Equal(1, _core.Connections);
+        // No ends the attempt, and a new one asks again.
+        await session.DisconnectAsync();
+        Assert.Equal((false, false), (session.IsDamaged, session.WantsConnection));
+        await session.ConnectAsync(Server);
+        Assert.True(session.IsDamaged);
+
+        _core.Connecting = Task.CompletedTask;
+        await session.StartAgainAsync();
+        Assert.Equal((ConnectionState.Online, false), (session.State, session.IsDamaged));
+        Assert.Equal([false, false, true], _core.Connected.Select(c => c.Reset));
+        Assert.Empty(_notices);
     });
 
     [Fact]
-    public Task Refused_or_cancelled_request_ends_the_waiting() => Run(async () =>
+    public Task Group_that_cannot_be_left_can_be_forgotten() => Run(async () =>
     {
-        _core.Fail("pair", "rejected", "approval_required");
+        _core.Fail("leave_group", "timeout");
         var session = await Connect();
-        await session.JoinGroupAsync("one two");
-        _core.Answer("join_state", new { state = "none" });
-        _core.Emit("join-answered", new { pairingCode = "one two", accepted = false });
-        await Until(() => session.Joining is null && _notices.Any(n => n.Contains("did not accept")), "refusal");
-        await session.JoinGroupAsync("one two");
-        await session.CancelJoinAsync();
-        Assert.Null(session.Joining);
-        Assert.Single(_core.CallsTo("cancel_join"));
-    });
-
-    [Fact]
-    public Task Member_sees_and_answers_requests() => Run(async () =>
-    {
-        var session = await Connect();
-        await session.JoinGroupAsync("one two");
-        _core.Answer("join_requests", new[] { new { deviceId = "phone", deviceName = "Phone", platform = "ios", fingerprint = "x" } });
-        _core.Emit("join-requests-changed");
-        await Until(() => session.JoinRequests.SequenceEqual([new("phone", "Phone", "ios")]), "request");
-        _core.Answer("join_requests", Array.Empty<object>());
-        await session.AnswerJoinAsync(session.JoinRequests[0], accept: true);
-        Assert.Empty(session.JoinRequests);
-        var answer = _core.CallsTo("answer_join").Single();
-        Assert.Equal(("phone", true), (answer.GetProperty("deviceId").GetString(), answer.GetProperty("accept").GetBoolean()));
-
-        // The announcement can get lost.
-        _core.Answer("join_requests", new[] { new { deviceId = "mac", deviceName = "Mac", platform = "macos" } });
-        _clock.Now += TimeSpan.FromMinutes(1);
-        session.Tick();
-        await Until(() => session.JoinRequests.Count == 1, "second request");
+        await Join(session, FakeCore.Member("mac"));
+        await Assert.ThrowsAsync<CoreFailure>(session.LeaveGroupAsync);
+        Assert.NotNull(session.Group);
+        // It also works while the relay is away.
         _core.Emit("core-offline");
-        await Until(() => session.JoinRequests.IsEmpty, "offline");
+        await Until(() => session.State == ConnectionState.Reconnecting, "offline");
+        _core.Answers["forget_group"] = _ =>
+        {
+            _core.Know();
+            return Task.FromResult<object?>(null);
+        };
+        await session.ForgetGroupAsync();
+        await Until(() => session.Group is null, "forgotten");
+    });
+
+    [Fact]
+    public Task Verification_code_does_not_enter_the_history() => Run(async () =>
+    {
+        var session = await Connect();
+        await Join(session, FakeCore.Member("pixel", platform: "android"));
+        await session.AllowCodesAsync(session.Peers[0], true);
+        var call = _core.CallsTo("allow_codes").Single();
+        Assert.Equal(("pixel", true), (call.Text("deviceId"), call.GetProperty("allow").GetBoolean()));
+        var codes = new List<VerificationCode>();
+        session.Events.CodeReceived += codes.Add;
+        session.ChangeSettings(s => s with { SharesCopies = true });
+        _core.Emit("code", new { messageId = "1", deviceId = "pixel", deviceName = "Pixel 5", code = "482913", source = "Bank", app = "Messages" });
+        _core.Emit("code", new { messageId = "2", deviceId = "pixel", deviceName = "Pixel 5", code = "7359", source = "", app = "Messages" });
+        await Until(() => codes.Count == 2, "codes");
+        Assert.Equal([new("482913", "Bank", "Pixel 5"), new("7359", "Messages", "Pixel 5")], codes);
+        Assert.Empty(session.History.Current.Entries);
+        Assert.Empty(_core.CallsTo("send_text_to_group"));
+        Assert.Empty(_notices);
     });
 
     [Fact]
@@ -223,9 +357,7 @@ public class SessionTests : IDisposable
     {
         ReceiveFiles();
         var session = await Connect();
-        ListOffers(
-            new { transferId = "1", fileName = "a.txt", fileSize = 3, senderDeviceId = "phone", senderDeviceName = "Phone", route = "paired", needsApproval = false },
-            new { transferId = "2", fileName = "b.txt", fileSize = 3, senderDeviceId = "mac", senderDeviceName = "Mac", route = "known", needsApproval = true });
+        ListOffers(Offer("1", needsApproval: false), Offer("2", "b.txt", "mac"));
         await Until(() => session.History.Current.Entries.Any(e => e.Title == "a.txt") && session.Transfers.Jobs.IsEmpty, "file of the group");
         Assert.Equal("b.txt", Assert.Single(session.Transfers.Offers).FileName);
         // Nothing needs the attention of the user.
@@ -235,42 +367,45 @@ public class SessionTests : IDisposable
     [Fact]
     public Task Known_device_is_saved_changed_and_used() => Run(async () =>
     {
-        _core.Answer("contacts", new[] { new { deviceId = "mac", deviceName = "Mac", platform = "macos", fingerprint = "abc", metAt = "1" } });
+        _core.Know(contacts: [FakeCore.Met("mac")]);
         var session = await Connect();
-        await Until(() => session.Known.Contacts.Count == 1, "contact");
-        _core.Answer("contacts", Array.Empty<object>());
-        _core.Answer("known_devices", new[]
-        {
-            new { knownDeviceId = "mac", knownDeviceName = "Mac", knownDevicePlatform = "macos", action = "ask", remoteAction = "allow", tag = "Work", isConnected = true },
-        });
+        await Until(() => session.Known.Contacts.SequenceEqual([new("mac", "MAC", "ios")]), "contact");
+        _core.Know(saved: [FakeCore.Saved("mac", tag: "Work")]);
         await session.Known.SaveAsync(session.Known.Contacts[0]);
-        var added = _core.CallsTo("add_known_device").Single();
-        Assert.Equal(("abc", "ask", "mac"), (added.GetProperty("fingerprint").GetString(), added.GetProperty("action").GetString(), added.GetProperty("device").GetProperty("deviceId").GetString()));
+        var added = _core.CallsTo("save_device").Single();
+        Assert.Equal(("mac", "ask"), (added.Text("deviceId"), added.Text("rule")));
         await Until(() => session.Known is { Devices.Count: 1, Contacts.IsEmpty: true }, "list");
         var mac = session.Known.Devices[0];
-        Assert.Equal(new KnownDevice("mac", "Mac", "macos", true, DeviceRule.Ask, DeviceRule.Allow, "Work"), mac);
+        Assert.Equal(new KnownDevice("mac", "MAC", "macos", true, DeviceRule.Ask, "Work"), mac);
 
-        await session.Known.SetRuleAsync(mac, DeviceRule.OneTimeCode);
+        await session.Known.SetRuleAsync(mac, DeviceRule.Deny);
         await session.Known.SetTagAsync(mac, " Family ");
-        Assert.Equal([("oneTimeCode", null), (null, "Family")], _core.CallsTo("update_known_device").Select(c => (c.Text("action"), c.Text("tag"))));
+        Assert.Equal([("deny", null), (null, "Family")], _core.CallsTo("update_device").Select(c => (c.Text("rule"), c.Text("tag"))));
 
         await session.Transfers.SendAsync([_folder.Write("a.txt", "abc")], mac.Peer);
-        await Until(() => _core.CallsTo("send_resumable_file").Any(), "sent");
-        Assert.Equal("known", _core.CallsTo("send_resumable_file").Single().Text("route"));
+        await Until(() => _core.CallsTo("send_file").Any(), "sent");
+        var sent = _core.CallsTo("send_file").Single();
+        Assert.Equal(("mac", "a.txt", "file", _folder["a.txt"]), (sent.Text("deviceId"), sent.Text("name"), sent.Text("content"), sent.Text("path")));
 
         _core.Emit("core-offline");
-        await Until(() => session.Known.Devices.IsEmpty, "offline");
+        await Until(() => session.Known.Devices is [{ IsOnline: false }], "offline");
+        await session.DisconnectAsync();
+        Assert.Empty(session.Known.Devices);
     });
 
     [Fact]
     public Task Copied_text_reaches_the_group_only_when_the_user_wants_that() => Run(async () =>
     {
+        _core.Answer("send_text_to_group", new[] { new { deviceId = "phone", state = "received" } });
         var session = await Connect();
-        await session.JoinGroupAsync("one two");
+        await Join(session, FakeCore.Member("phone", online: false));
         session.ChangeSettings(s => s with { SharesCopies = true });
         session.ShareCopy(Make.Clip("nobody is online"));
-        _core.Emit("devices-updated", new { devices = OnePeer });
-        await Until(() => session.Peers.Count == 1, "device list");
+        _core.Know([FakeCore.Member("phone")], isStopped: true);
+        await Until(() => session.Peers[0].IsOnline, "device list");
+        session.ShareCopy(Make.Clip("nothing can be sent"));
+        _core.Know([FakeCore.Member("phone")]);
+        await Until(() => session.Group is { IsStopped: false }, "group");
         session.ChangeSettings(s => s with { SharesCopies = false });
         session.ShareCopy(Make.Clip("off"));
         session.ChangeSettings(s => s with { SharesCopies = true });
@@ -280,7 +415,7 @@ public class SessionTests : IDisposable
         session.ShareCopy(Make.Clip("hello\nworld"));
         var received = new List<string>();
         session.Events.ClipReceived += entry => received.Add(entry.Title);
-        _core.Emit("clipboard-update", new { text = "from\nMac", from = new { deviceName = "Mac" } });
+        _core.Emit("text", new { messageId = "1", text = "from\nMac", deviceName = "Mac" });
         await Until(() => received.Count == 1, "received");
         // The text of the group does not go back to it.
         session.ShareCopy(session.History.Current.Entries[0]);
@@ -290,8 +425,31 @@ public class SessionTests : IDisposable
         _core.Fail("send_text_to_group", "timeout");
         session.ShareCopy(Make.Clip("again"));
         await Until(() => _notices.Contains("The copied text did not reach your group: why"), "failure");
-        _core.Answer("send_text_to_group", null);
+        _core.Answer("send_text_to_group", Array.Empty<object>());
         session.ShareCopy(Make.Clip("again"));
+        await Until(() => _core.CallsTo("send_text_to_group").Count() == 3, "second attempt");
+    });
+
+    [Fact]
+    public Task User_hears_when_a_text_may_not_have_arrived() => Run(async () =>
+    {
+        _core.Answer("send_text_to_group", new[] { new { deviceId = "a", state = "received" }, new { deviceId = "b", state = "unconfirmed" }, new { deviceId = "c", state = "offline" } });
+        var session = await Connect();
+        await Join(session, FakeCore.Member("a"), FakeCore.Member("b"), FakeCore.Member("c", online: false));
+        session.ChangeSettings(s => s with { SharesCopies = true });
+        session.ShareCopy(Make.Clip("text"));
+        await Until(() => _notices.Count > 0, "notice");
+        _core.Emit("text-answered", new { messageId = "1", deviceId = "a", deviceName = "A", accepted = true });
+        _core.Emit("text-answered", new { messageId = "2", deviceId = "a", deviceName = "A", accepted = false });
+        await Until(() => _notices.Count > 1, "second notice");
+        Assert.Equal(["B may not have received the text.", "A declined the text."], _notices);
+        // One device has it, so copying it again sends nothing.
+        session.ShareCopy(Make.Clip("text"));
+        // Nobody has this one.
+        _core.Answer("send_text_to_group", new[] { new { deviceId = "b", state = "unconfirmed" } });
+        session.ShareCopy(Make.Clip("other"));
+        await Until(() => _notices.Count > 2, "third notice");
+        session.ShareCopy(Make.Clip("other"));
         await Until(() => _core.CallsTo("send_text_to_group").Count() == 3, "second attempt");
     });
 
@@ -352,7 +510,7 @@ public class SessionTests : IDisposable
     {
         var session = await Connect();
         await session.RenameAsync(" Office ");
-        var call = _core.CallsTo("update_device_info").Single();
+        var call = _core.CallsTo("rename").Single();
         Assert.Equal(("Office", "windows"), (call.Text("deviceName"), call.Text("platform")));
         await session.DisposeAsync();
         var next = Open();
@@ -368,12 +526,12 @@ public class SessionTests : IDisposable
         _core.Emit("core-offline");
         await Until(() => session.State == ConnectionState.Reconnecting, "offline");
         await session.RenameAsync("Office");
-        Assert.Empty(_core.CallsTo("update_device_info"));
+        Assert.Empty(_core.CallsTo("rename"));
         _core.Emit("core-resync", new { cause = "reconnected" });
-        await Until(() => _core.CallsTo("update_device_info").Any(), "name");
+        await Until(() => _core.CallsTo("rename").Any(), "name");
         _core.Emit("core-resync", new { cause = "reconnected" });
         await Task.Delay(50);
-        Assert.Equal("Office", _core.CallsTo("update_device_info").Single().Text("deviceName"));
+        Assert.Equal("Office", _core.CallsTo("rename").Single().Text("deviceName"));
     });
 
     [Fact]
@@ -383,8 +541,7 @@ public class SessionTests : IDisposable
         Assert.Equal((Server, Server), (session.Settings.Server, session.Settings.OwnServer));
         await session.ConnectAsync(RelayAddress.SendCopy);
         Assert.Equal((RelayAddress.SendCopy, Server), (session.Settings.Server, session.Settings.OwnServer));
-        // The saved name is the first address, but the relay is at a new one.
-        Assert.Equal([Server, RelayAddress.SendCopyNow], _core.Servers);
+        Assert.Equal([Server, "https://relay.sendcopy.cc"], _core.Connected.Select(c => c.Server));
     });
 
     [Fact]
@@ -405,8 +562,6 @@ public class SessionTests : IDisposable
     {
         var attempt = new TaskCompletionSource();
         _core.Connecting = attempt.Task;
-        _core.Fail("reattach", "timeout");
-        _secrets.Write("pairing:" + Server, "one two"u8.ToArray());
         var session = Open();
         var connecting = session.ConnectAsync(Server);
         await Until(() => session.State == ConnectionState.Connecting, "attempt");
@@ -417,28 +572,49 @@ public class SessionTests : IDisposable
         await Assert.ThrowsAsync<SessionException>(() => connecting);
         // The core is connected now, so it must be told again.
         Assert.Equal(before + 1, _core.CallsTo("disconnect").Count());
-        Assert.Empty(_core.CallsTo("reattach"));
+        Assert.Empty(_core.CallsTo("devices"));
         Assert.Equal(ConnectionState.Disconnected, session.State);
     });
 
     [Fact]
-    public Task Lost_events_lead_to_a_new_connection_when_the_group_does_not_answer() => Run(async () =>
+    public Task Everything_is_read_again_after_a_gap() => Run(async () =>
     {
         var session = await Connect();
-        await session.JoinGroupAsync("one two");
-        _core.Fail("reattach", "rejected", "storage");
-        _core.Emit("core-resync", new { cause = "overflow", membership = "kept" });
-        await Until(() => session.State == ConnectionState.Disconnected, "disconnected");
-        _core.Answer("reattach", null);
-        session.Tick();
-        await Until(() => session is { State: ConnectionState.Online, PairingCode: "one two" }, "connected with group");
+        await Until(() => _core.CallsTo("relay_usage").Any(), "first reading");
+        foreach (var command in new[] { "devices", "meeting", "join_requests", "pending_offers", "relay_usage" }) Assert.Single(_core.CallsTo(command));
+        _core.Emit("core-resync", new { cause = "overflow" });
+        await Until(() => new[] { "devices", "meeting", "join_requests", "pending_offers", "relay_usage" }.All(c => _core.CallsTo(c).Count() == 2), "second reading");
     });
 
     [Fact]
-    public Task Failed_return_to_the_group_is_tried_again() => Run(async () =>
+    public Task Slow_commands_do_not_hold_up_the_others() => Run(async () =>
     {
-        _secrets.Write("pairing:" + Server, "one two"u8.ToArray());
-        _core.Fail("reattach", "timeout");
+        _core.Answer("create_one_time_code", Code);
+        _core.Answer("show_group_code", new { qr = "SENDCOPY1:g", code = "one-two-three-four", validitySeconds = 120 });
+        var session = await Connect();
+        await Join(session, FakeCore.Member("pixel", platform: "android"));
+        session.ChangeSettings(s => s with { SharesCopies = true });
+        session.ShareCopy(Make.Clip("text"));
+        await session.ShowGroupCodeAsync();
+        session.Meetings.HideGroupCode();
+        await session.Meetings.CancelAsync();
+        await session.AllowCodesAsync(session.Peers[0], true);
+        await session.Codes.ShareAsync(ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now));
+        await session.Transfers.SendAsync([_folder["a.txt"]], session.Peers[0]);
+        await Until(() => session.Transfers.Jobs.IsEmpty, "sent file");
+        CoreLane[] Lanes(params string[] commands) => [.. commands.Select(c => _core.Lanes[c]).Distinct()];
+        // A text waits up to 15 seconds for its receipt, and a file as long as it takes.
+        Assert.Equal([CoreLane.Own], Lanes("send_text_to_group", "send_file"));
+        // These answer at once, also while the relay does not.
+        Assert.Equal([CoreLane.Local], Lanes("devices", "meeting", "join_requests", "show_group_code", "hide_code", "cancel_meeting", "allow_codes"));
+        Assert.Equal([CoreLane.Command], Lanes("create_one_time_code", "pending_offers", "relay_usage"));
+        Assert.Equal([CoreLane.Events], Lanes("next_event"));
+    });
+
+    [Fact]
+    public Task Failed_connection_is_tried_again() => Run(async () =>
+    {
+        _core.Connecting = Task.FromException(FakeCore.Failure("timeout"));
         var session = Open();
         await Assert.ThrowsAsync<CoreFailure>(() => session.ConnectAsync(Server));
         Assert.Equal(ConnectionState.Disconnected, session.State);
@@ -451,10 +627,10 @@ public class SessionTests : IDisposable
             await Until(() => _core.Connections == i + 2 && session.State == ConnectionState.Disconnected, "next attempt");
         }
         Assert.Single(_notices);
-        _core.Answer("reattach", null);
+        _core.Connecting = Task.CompletedTask;
         _clock.Now += TimeSpan.FromSeconds(10);
         session.Tick();
-        await Until(() => session is { State: ConnectionState.Online, PairingCode: "one two" }, "connected with group");
+        await Until(() => session.State == ConnectionState.Online, "connected");
     });
 
     [Fact]
@@ -474,14 +650,14 @@ public class SessionTests : IDisposable
     public Task Stopped_transfer_does_not_block_the_others() => Run(async () =>
     {
         var session = await Connect();
-        _core.Answers["send_resumable_file"] = call => call.GetProperty("name").GetString() == "a.txt" ? throw FakeCore.Failure("rejected", "declined") : Task.FromResult<object?>(null);
+        _core.Answers["send_file"] = call => call.GetProperty("name").GetString() == "a.txt" ? throw FakeCore.Failure("rejected", "declined") : Task.FromResult<object?>(null);
         await session.Transfers.SendAsync([_folder.Write("a.txt", "abc"), _folder.Write("b.txt", "abc")], Phone);
-        await Until(() => _core.CallsTo("send_resumable_file").Count() == 2 && session.Transfers is { Running.IsEmpty: true, Jobs.Count: 1 }, "second file");
+        await Until(() => _core.CallsTo("send_file").Count() == 2 && session.Transfers is { Running.IsEmpty: true, Jobs.Count: 1 }, "second file");
         var stopped = Assert.Single(session.Transfers.Jobs);
         Assert.Equal(("a.txt", "why"), (stopped.Name, stopped.Problem));
-        Assert.NotEqual(_core.CallsTo("send_resumable_file").First().GetProperty("transferId").GetString(), stopped.Id);
+        Assert.NotEqual(_core.CallsTo("send_file").First().GetProperty("transferId").GetString(), stopped.Id);
 
-        _core.Answer("send_resumable_file", null);
+        _core.Answer("send_file", null);
         session.Transfers.Retry();
         await Until(() => session.Transfers.Jobs.IsEmpty, "retry");
     });
@@ -498,32 +674,32 @@ public class SessionTests : IDisposable
     [Fact]
     public Task Interrupted_transfer_continues_with_its_ID() => Run(async () =>
     {
-        _core.Fail("send_resumable_file", "disconnected");
+        _core.Fail("send_file", "disconnected");
         var session = await Connect();
         await session.Transfers.SendAsync([_folder.Write("a.txt", "abc")], Phone);
         await Until(() => session.Transfers.Running.IsEmpty, "interruption");
         var id = Assert.Single(session.Transfers.Jobs).Id;
         session.Tick();
-        Assert.Single(_core.CallsTo("send_resumable_file"));
+        Assert.Single(_core.CallsTo("send_file"));
         await session.DisposeAsync();
 
         _core = new();
         session = await Connect();
         Assert.Equal("Interrupted when SendCopy quit.", session.Transfers.Jobs.Single().Problem);
-        Assert.Empty(_core.CallsTo("send_resumable_file"));
+        Assert.Empty(_core.CallsTo("send_file"));
         session.Transfers.Retry([id]);
         await Until(() => session.Transfers.Jobs.IsEmpty, "transfer after restart");
-        Assert.Equal(id, _core.CallsTo("send_resumable_file").Single().GetProperty("transferId").GetString());
+        Assert.Equal(id, _core.CallsTo("send_file").Single().GetProperty("transferId").GetString());
     });
 
     [Fact]
     public Task Outage_pauses_new_attempts_for_a_moment() => Run(async () =>
     {
-        _core.Fail("send_resumable_file", "transport");
+        _core.Fail("send_file", "transport");
         var session = await Connect();
         await session.Transfers.SendAsync([_folder.Write("a.txt", "abc")], Phone);
         await Until(() => session.Transfers.Running.IsEmpty, "failure");
-        _core.Answer("send_resumable_file", null);
+        _core.Answer("send_file", null);
         session.Tick();
         Assert.Single(session.Transfers.Jobs);
         _clock.Now += TimeSpan.FromSeconds(5);
@@ -559,8 +735,8 @@ public class SessionTests : IDisposable
         var path = _folder[Path.Combine("received", "a (2).txt")];
         Assert.Equal([path], session.History.Current.Entries.Single().Files);
         Assert.Equal("existing", File.ReadAllText(_folder[Path.Combine("received", "a.txt")]));
-        // The offer reaches the core exactly as it came.
-        Assert.Equal("1", _core.CallsTo("receive_resumable_file").Single().GetProperty("offer").GetProperty("transferId").GetString());
+        var call = _core.CallsTo("receive_file").Single();
+        Assert.Equal(("1", path), (call.Text("transferId"), call.Text("destination")));
         if (OperatingSystem.IsWindows()) Assert.Contains("ZoneId=3", File.ReadAllText(path + ":Zone.Identifier"));
     });
 
@@ -578,6 +754,77 @@ public class SessionTests : IDisposable
         session.Transfers.Retry();
         await Until(() => session.Transfers.Jobs.IsEmpty, "confirmation");
         Assert.Empty(session.History.Current.Entries);
+    });
+
+    /// Lets a receive command save a bundle with this text, as the core does.
+    private void ReceiveBundle(string text)
+    {
+        _core.Answers["receive_file"] = call =>
+        {
+            File.WriteAllText(call.Text("destination")!, text);
+            return Task.FromResult<object?>(new { confirmation = "confirmed" });
+        };
+        _core.Answers["unpack_clipboard_bundle"] = call =>
+        {
+            var part = Path.Combine(call.Text("directory")!, "text");
+            File.Copy(call.Text("path")!, part);
+            return Task.FromResult<object?>(new[] { new { format = "text", path = part } });
+        };
+    }
+
+    [Fact]
+    public Task Downloaded_content_is_never_lost() => Run(async () =>
+    {
+        ReceiveBundle("only copy");
+        var session = await Connect();
+        // The disk is full at the wrong moment.
+        File.WriteAllText(_folder[Path.Combine("data", "entries")], "");
+        ListOffers(Offer(TransferJob.NewId(), content: "clipboard", needsApproval: false));
+        await Until(() => session.Transfers.Jobs.SingleOrDefault() is { IsSaved: false, Problem: not null }, "failure");
+        var bundle = session.Transfers.Jobs[0].Path;
+        await session.DisposeAsync();
+        File.Delete(_folder[Path.Combine("data", "entries")]);
+
+        // The sender is gone meanwhile, and the core knows nothing of the transfer any more.
+        var answers = _core.Answers;
+        _core = new();
+        foreach (var (op, answer) in answers.Where(a => a.Key != "pending_offers")) _core.Answers[op] = answer;
+        _core.Fail("receive_file", "rejected", "unavailable");
+        session = await Connect();
+        Assert.True(File.Exists(bundle));
+        _notices.Clear();
+        var copied = new List<string>();
+        session.Events.ClipReceived += entry => copied.Add(entry.Title);
+        session.Transfers.Retry();
+        await Until(() => session.Transfers.Jobs.IsEmpty, "end");
+        Assert.Equal(["only copy"], copied);
+        Assert.Equal("only copy", session.History.Current.Entries[0].Title);
+        Assert.Equal(["Clipboard saved. Phone may not know that it arrived."], _notices);
+        Assert.False(File.Exists(bundle));
+    });
+
+    [Fact]
+    public Task Discarded_content_that_is_complete_comes_into_the_history() => Run(async () =>
+    {
+        ReceiveBundle("only copy");
+        var session = await Connect();
+        _core.Fail("unpack_clipboard_bundle", "io");
+        ListOffers(Offer(TransferJob.NewId(), content: "clipboard", needsApproval: false));
+        await Until(() => session.Transfers.Jobs.SingleOrDefault()?.Problem is not null, "failure");
+        var id = session.Transfers.Jobs[0].Id;
+        ReceiveBundle("only copy");
+        session.Transfers.Discard([id]);
+        await Until(() => session.Transfers.Jobs.IsEmpty, "end");
+        Assert.Equal("only copy", session.History.Current.Entries.Single().Title);
+        Assert.Equal(TransferResult.Done, session.Transfers.Recent.Single().Result);
+
+        // What cannot be read goes away, because the user wants that.
+        _core.Fail("unpack_clipboard_bundle", "io");
+        ListOffers(Offer(TransferJob.NewId(), content: "clipboard", needsApproval: false));
+        await Until(() => session.Transfers.Jobs.SingleOrDefault()?.Problem is not null, "second failure");
+        session.Transfers.Discard([session.Transfers.Jobs[0].Id]);
+        await Until(() => session.Transfers.Jobs.IsEmpty, "second end");
+        Assert.Empty(Directory.GetDirectories(_folder[Path.Combine("data", "staging")]));
     });
 
     [Fact]
@@ -601,7 +848,8 @@ public class SessionTests : IDisposable
         await Until(() => session.Transfers.Offers.Count == 1, "offer");
         session.Transfers.Accept(session.Transfers.Offers[0], all: true);
         await Until(() => session.Transfers.Jobs.IsEmpty, "first file");
-        ListOffers(Offer("2", "b.txt"), Offer("3", TransferJob.BundleName), Offer("4", "c.txt", "laptop"));
+        // Only the kind of the content counts. The name can be anything.
+        ListOffers(Offer("2", "sendcopy-clipboard.scclip"), Offer("3", "b.txt", content: "clipboard"), Offer("4", "c.txt", "laptop"));
         await Until(() => session.History.Current.Entries.Count == 2, "second file");
         Assert.Equal(["3", "4"], session.Transfers.Offers.Select(o => o.TransferId));
     });
@@ -616,7 +864,7 @@ public class SessionTests : IDisposable
         session.Transfers.Accept(session.Transfers.Offers[0], all: true);
         await Until(() => session.Transfers.Jobs.IsEmpty, "first file");
         // A folder in place of the temporary file makes the list impossible to save.
-        var blocked = Directory.CreateDirectory(_folder[Path.Combine("data", "transfers.enc.tmp")]);
+        var blocked = Directory.CreateDirectory(_folder[Path.Combine("data", "open-transfers.enc.tmp")]);
         ListOffers(Offer("2", "b.txt"));
         await Until(() => session.Transfers.Offers.Count == 1 && _notices.Count > 0, "failure");
         blocked.Delete();
@@ -629,15 +877,15 @@ public class SessionTests : IDisposable
     [Fact]
     public Task Discarding_ends_the_transfer_for_both_devices() => Run(async () =>
     {
-        _core.Fail("receive_resumable_file", "io");
+        _core.Fail("receive_file", "io");
         var session = await Connect();
         ListOffers(Offer("1"));
         await Until(() => session.Transfers.Offers.Count == 1, "offer");
         session.Transfers.Accept(session.Transfers.Offers[0]);
         await Until(() => session.Transfers.Jobs.SingleOrDefault()?.Problem is not null, "failure");
         session.Transfers.Cancel("1");
-        await Until(() => _core.CallsTo("discard_resumable").Any(), "relay informed");
-        Assert.Equal(_folder[Path.Combine("received", "a.txt")], _core.CallsTo("discard_resumable").Single().GetProperty("destination").GetString());
+        await Until(() => _core.CallsTo("discard_transfer").Any(), "relay informed");
+        Assert.Equal(_folder[Path.Combine("received", "a.txt")], _core.CallsTo("discard_transfer").Single().GetProperty("destination").GetString());
         Assert.Empty(session.Transfers.Jobs);
     });
 
@@ -645,7 +893,7 @@ public class SessionTests : IDisposable
     public Task Running_transfer_is_cancelled_through_the_core() => Run(async () =>
     {
         var answer = new TaskCompletionSource<object?>();
-        _core.Answers["send_resumable_file"] = _ => answer.Task;
+        _core.Answers["send_file"] = _ => answer.Task;
         var session = await Connect();
         await session.Transfers.SendAsync([_folder.Write("a.txt", "abc")], Phone);
         var id = session.Transfers.Jobs.Single().Id;
@@ -656,6 +904,98 @@ public class SessionTests : IDisposable
         answer.SetException(FakeCore.Failure("rejected", "cancelled"));
         await Until(() => session.Transfers.Jobs.IsEmpty, "cancelled");
         Assert.True(File.Exists(_folder["a.txt"]));
+    });
+
+    [Fact]
+    public Task Transfer_can_be_cancelled_before_the_core_runs_it() => Run(async () =>
+    {
+        _core.CanCancel = false;
+        var session = await Connect();
+        ListOffers(Offer("1"));
+        await Until(() => session.Transfers.Offers.Count == 1, "offer");
+        session.Transfers.Accept(session.Transfers.Offers[0]);
+        // The app still looks for the folder of the file.
+        session.Transfers.Cancel("1");
+        await Until(() => session.Transfers.Jobs.IsEmpty, "end");
+        Assert.Empty(_core.CallsTo("receive_file"));
+        Assert.Equal("1", _core.CallsTo("discard_transfer").Single().Text("transferId"));
+        Assert.Equal(TransferResult.Cancelled, session.Transfers.Recent.Single().Result);
+
+        // The command is on its way, but the core has not begun with it.
+        var answer = new TaskCompletionSource<object?>();
+        _core.Answers["send_file"] = _ => answer.Task;
+        await session.Transfers.SendAsync([_folder.Write("a.txt", "abc")], Phone);
+        var id = session.Transfers.Jobs.Single().Id;
+        session.Transfers.Cancel(id);
+        session.Tick();
+        Assert.Empty(_core.Cancelled);
+        _core.CanCancel = true;
+        session.Tick();
+        session.Tick();
+        Assert.Equal([id], _core.Cancelled);
+        answer.SetException(FakeCore.Failure("rejected", "cancelled"));
+        await Until(() => session.Transfers.Jobs.IsEmpty, "cancelled");
+
+        // Something else stops it before the core hears of the user.
+        _core.CanCancel = false;
+        var failing = new TaskCompletionSource<object?>();
+        _core.Answers["send_file"] = _ => failing.Task;
+        await session.Transfers.SendAsync([_folder["a.txt"]], Phone);
+        session.Transfers.Cancel(session.Transfers.Jobs.Single().Id);
+        failing.SetException(FakeCore.Failure("transport"));
+        await Until(() => session.Transfers.Jobs.IsEmpty, "discarded");
+        Assert.Equal(2, _core.CallsTo("discard_transfer").Count());
+    });
+
+    [Fact]
+    public Task Discarded_offer_does_not_come_back() => Run(async () =>
+    {
+        _core.Fail("receive_file", "io");
+        _core.Fail("discard_transfer", "timeout");
+        var session = await Connect();
+        ListOffers(Offer("1"));
+        await Until(() => session.Transfers.Offers.Count == 1, "offer");
+        session.Transfers.Accept(session.Transfers.Offers[0]);
+        await Until(() => session.Transfers.Jobs.SingleOrDefault()?.Problem is not null, "failure");
+        session.Transfers.Discard(["1"]);
+        ListOffers(Offer("1", needsApproval: false), Offer("2"));
+        await Until(() => session.Transfers.Offers.Count == 1, "list");
+        Assert.Equal(("2", 0), (session.Transfers.Offers[0].TransferId, session.Transfers.Jobs.Count));
+    });
+
+    [Fact]
+    public Task Relay_hears_later_of_a_transfer_that_ended_without_it() => Run(async () =>
+    {
+        _core.Fail("send_file", "io");
+        _core.Fail("discard_transfer", "disconnected");
+        var session = await Connect();
+        await session.Transfers.SendAsync([_folder.Write("a.txt", "abc"), _folder.Write("b.txt", "abc")], Phone);
+        await Until(() => session.Transfers.Jobs.All(j => j.Problem is not null), "failures");
+        string[] ids = [.. session.Transfers.Jobs.Select(j => j.Id)];
+        session.Transfers.Discard(ids);
+        await Until(() => _core.CallsTo("discard_transfer").Count() == 2, "attempts");
+        await session.DisposeAsync();
+
+        _core = new();
+        _core.Answers["discard_transfer"] = call => call.Text("transferId") == ids[0] ? throw FakeCore.Failure("rejected", "unavailable") : throw FakeCore.Failure("timeout");
+        session = Open();
+        // Another relay knows nothing of them.
+        await session.ConnectAsync("https://other.example");
+        await Until(() => _core.CallsTo("relay_usage").Any(), "other relay");
+        Assert.Empty(_core.CallsTo("discard_transfer"));
+        await session.ConnectAsync(Server);
+        await Until(() => _core.CallsTo("discard_transfer").Count() == 2, "second attempts");
+        Assert.Equal(ids, _core.CallsTo("discard_transfer").Select(c => c.Text("transferId")));
+        await Task.Delay(50);
+        // The relay has answered for the first one.
+        _core.Answer("discard_transfer", null);
+        _core.Emit("core-resync", new { cause = "reconnected" });
+        await Until(() => _core.CallsTo("discard_transfer").Count() == 3, "third attempt");
+        Assert.Equal(ids[1], _core.CallsTo("discard_transfer").Last().Text("transferId"));
+        await Task.Delay(50);
+        _core.Emit("core-resync", new { cause = "reconnected" });
+        await Until(() => _core.CallsTo("relay_usage").Count() == 4, "another connection");
+        Assert.Equal(3, _core.CallsTo("discard_transfer").Count());
     });
 
     /// Direction, title, device, result and note of the recent transfers.
@@ -690,13 +1030,13 @@ public class SessionTests : IDisposable
     [Fact]
     public Task Only_the_end_of_a_transfer_is_remembered() => Run(async () =>
     {
-        _core.Fail("send_resumable_file", "disconnected");
-        _core.Answer("create_one_time_file", new { code = "123456", validitySeconds = 60 });
+        _core.Fail("send_file", "disconnected");
+        _core.Answer("create_one_time_code", Code);
         var session = await Connect();
         await session.Transfers.SendAsync([_folder.Write("a.txt", "abc")], Phone);
         await Until(() => session.Transfers.Running.IsEmpty, "interruption");
         // Declined, so the job waits for Retry under a new ID.
-        _core.Fail("send_resumable_file", "rejected", "declined");
+        _core.Fail("send_file", "rejected", "declined");
         session.Transfers.Retry();
         await Until(() => session.Transfers.Jobs.Single().Problem is not null, "declined");
         ListOffers(Offer("1", "b.txt"));
@@ -714,7 +1054,7 @@ public class SessionTests : IDisposable
     public Task Cancelled_transfers_are_remembered_as_cancelled() => Run(async () =>
     {
         var answer = new TaskCompletionSource<object?>();
-        _core.Answers["send_resumable_file"] = _ => answer.Task;
+        _core.Answers["send_file"] = _ => answer.Task;
         var session = await Connect();
         // One file at a time for each device, so the second one waits.
         await session.Transfers.SendAsync([_folder.Write("a.txt", "abc"), _folder.Write("b.txt", "abc")], Phone);
@@ -742,7 +1082,7 @@ public class SessionTests : IDisposable
     public Task Recent_transfers_stay_after_leaving_the_group_until_they_are_cleared() => Run(async () =>
     {
         var session = await Connect();
-        await session.JoinGroupAsync("one two");
+        await Join(session);
         await session.Transfers.SendAsync([_folder.Write("a.txt", "abc")], Phone);
         await Until(() => session.Transfers.Jobs.IsEmpty, "sent file");
         await session.LeaveGroupAsync();
@@ -756,7 +1096,7 @@ public class SessionTests : IDisposable
     [Fact]
     public Task Unreadable_list_of_recent_transfers_starts_empty() => Run(async () =>
     {
-        _core.Fail("send_resumable_file", "io");
+        _core.Fail("send_file", "io");
         var session = await Connect();
         await session.Transfers.SendAsync([_folder.Write("a.txt", "abc"), _folder.Write("b.txt", "abc")], Phone);
         await Until(() => session.Transfers.Jobs.All(j => j.Problem is not null), "failures");
@@ -787,53 +1127,171 @@ public class SessionTests : IDisposable
         Assert.Equal((0, 0), (session.Transfers.Jobs.Count, session.Transfers.Recent.Count));
     });
 
+    /// The answer to `create_one_time_code`.
+    private static object Code => new { qr = "SENDCOPY1:x", code = "123456", validitySeconds = 60 };
+
+    /// Another device has entered this code, and both know each other then.
+    private void MeetReceiver(string code = "123456")
+    {
+        Meet("finishing", "transfer", "host", code: code);
+        _core.Emit("meeting", new { stage = "done", purpose = "transfer", role = "host", code, deviceId = "laptop", deviceName = "Laptop" });
+    }
+
     [Fact]
-    public Task Entered_code_approves_its_file() => Run(async () =>
+    public Task Entered_code_brings_its_file() => Run(async () =>
     {
         ReceiveFiles();
-        _core.Answer("claim_one_time_transfer", new { creatorDeviceId = "laptop", senderDeviceName = "Laptop" });
         var session = await Connect();
-        await Assert.ThrowsAsync<SessionException>(() => session.Codes.ClaimAsync("12345"));
-        await session.Codes.ClaimAsync("123 456");
-        ListOffers(Offer("1", "a.txt", "laptop", "one-time"), Offer("2", "b.txt", "laptop", "one-time"));
+        await Assert.ThrowsAsync<SessionException>(() => session.Codes.EnterAsync("12345"));
+        await session.Codes.EnterAsync("123 456");
+        Assert.Equal("123456", _core.CallsTo("enter_code").Single().Text("code"));
+        _core.Emit("meeting", new { stage = "done", purpose = "transfer", role = "guest", deviceId = "laptop", deviceName = "Laptop" });
+        await Until(() => _notices.Contains("Connected to Laptop. The content arrives now."), "notice");
+        ListOffers(Offer("1", "a.txt", "laptop", needsApproval: false));
         await Until(() => session.History.Current.Entries.Count == 1, "file by code");
-        Assert.Equal(["2"], session.Transfers.Offers.Select(o => o.TransferId));
     });
 
     [Fact]
-    public Task Lost_claim_event_is_found_after_a_reconnection() => Run(async () =>
+    public Task Shared_content_goes_to_the_device_that_entered_the_code() => Run(async () =>
     {
-        _core.Answer("create_one_time_file", new { code = "123456", validitySeconds = 60 });
-        _core.Answer("one_time_status", new { code = "123456" });
+        _core.Answer("create_one_time_code", Code);
+        _core.Answers["pack_clipboard_bundle"] = call =>
+        {
+            File.WriteAllText(call.Text("destination")!, "bundle");
+            return Task.FromResult<object?>(null);
+        };
         var session = await Connect();
-        await session.Codes.ShareAsync(ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now));
+        await session.Codes.ShareAsync(Make.Clip("text"));
         await Assert.ThrowsAsync<SessionException>(() => session.Codes.ShareAsync(Make.Clip("second")));
-        Assert.Equal(("123456", _clock.Now.AddMinutes(1)), (session.Codes.Share!.Code, session.Codes.Share.Expires));
+        var share = session.Codes.Share!;
+        Assert.Equal(("123456", "SENDCOPY1:x", _clock.Now.AddMinutes(1), true), (share.Code, share.Qr, share.Expires, share.IsBundle));
 
-        _core.Answer("one_time_status", new { code = "123456", receiverDeviceId = "laptop", receiverDeviceName = "Laptop" });
-        _core.Emit("core-resync", new { cause = "reconnected", membership = "none" });
-        await Until(() => _core.CallsTo("send_resumable_file").Any() && session.Transfers.Jobs.IsEmpty, "sent by code");
-        var sent = _core.CallsTo("send_resumable_file").Single();
-        Assert.Equal(("one-time", "123456", "laptop"), (sent.GetProperty("route").GetString(), sent.GetProperty("oneTimeCode").GetString(), sent.GetProperty("targetDeviceId").GetString()));
+        // A late event can be about an earlier code, whose content is gone.
+        MeetReceiver("999999");
+        Meet("enter-number", "transfer", "host", deviceName: "Laptop", code: "123456");
+        await Until(() => session.Meetings.Current?.Stage == MeetingStage.EnterNumber, "meeting");
+        Assert.Empty(session.Transfers.Jobs);
+        // The time of the code is over, its window is closed and the connection was away, but the meeting goes on.
+        _clock.Now += TimeSpan.FromMinutes(9);
+        session.Tick();
+        session.Codes.Close();
+        _core.Emit("core-offline");
+        await Until(() => session.State == ConnectionState.Reconnecting, "offline");
+        _core.Emit("core-resync", new { cause = "reconnected" });
+        await Until(() => session is { State: ConnectionState.Online, Meetings.Current: null }, "online");
+        session.Tick();
+        Assert.Same(share, session.Codes.Share);
+        MeetReceiver();
+        await Until(() => _core.CallsTo("send_file").Any() && session.Transfers.Jobs.IsEmpty, "sent by code");
+        var sent = _core.CallsTo("send_file").Single();
+        Assert.Equal(("laptop", "clipboard"), (sent.Text("deviceId"), sent.Text("content")));
         Assert.Null(session.Codes.Share);
+        Assert.Empty(Directory.GetDirectories(_folder[Path.Combine("data", "staging")]));
+        Assert.Empty(_notices);
     });
 
     [Fact]
-    public Task Claimed_code_waits_until_the_transfer_list_can_be_saved() => Run(async () =>
+    public Task Code_is_over_after_a_failed_meeting() => Run(async () =>
     {
-        _core.Answer("create_one_time_file", new { code = "123456", validitySeconds = 60 });
-        _core.Answer("one_time_status", new { code = "123456" });
+        _core.Answer("create_one_time_code", Code);
         var session = await Connect();
         await session.Codes.ShareAsync(ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now));
-        BlockSaving("transfers");
-        _core.Answer("one_time_status", new { code = "123456", receiverDeviceId = "laptop", receiverDeviceName = "Laptop" });
-        _core.Emit("one-time-file-ready-to-send", new { code = "123456", receiverDeviceId = "laptop", receiverDeviceName = "Laptop" });
+        // This PC enters another code meanwhile, and that has nothing to do with its own one.
+        Meet("waiting", "transfer");
+        Fail("timeout", "It took too long.", "transfer");
+        Fail("timeout", "An earlier code.", "transfer", "host", "999999");
+        await Until(() => _notices.Count == 2, "first failures");
+        Assert.NotNull(session.Codes.Share);
+        Meet("waiting", "transfer", "host", code: "123456");
+        await Until(() => session.Meetings.Current is not null, "meeting");
+        // The check can find the end before the event is here.
+        _clock.Now += TimeSpan.FromSeconds(3);
+        session.Tick();
+        await Until(() => session.Meetings.Current is null, "end");
+        Fail("wrong_number", "The numbers are not the same.", "transfer", "host", "123456");
+        await Until(() => session.Codes.Share is null, "second failure");
+        Assert.Equal("The numbers are not the same.", _notices.Last());
+        Assert.Empty(session.Transfers.Jobs);
+        Assert.True(File.Exists(_folder["a.txt"]));
+    });
+
+    [Fact]
+    public Task Used_code_does_not_wait_for_ever() => Run(async () =>
+    {
+        _core.Answer("create_one_time_code", Code);
+        var session = await Connect();
+        var file = ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now);
+        await session.Codes.ShareAsync(file);
+        Meet("waiting", "transfer", "host", code: "123456");
+        await Until(() => session.Codes.IsUsed, "used code");
+        _clock.Now += TimeSpan.FromMinutes(11);
+        session.Tick();
+        Assert.Equal((null, "The one-time code expired."), (session.Codes.Share, _notices.Single()));
+
+        // The user can end it at any time.
+        await session.Codes.ShareAsync(file);
+        Assert.False(session.Codes.IsUsed);
+        Meet("waiting", "transfer", "host", code: "123456");
+        await Until(() => session.Codes.IsUsed, "used code");
+        var before = _core.CallsTo("cancel_meeting").Count();
+        session.Codes.Cancel();
+        Assert.Null(session.Codes.Share);
+        await Until(() => _core.CallsTo("cancel_meeting").Count() == before + 1, "cancelled meeting");
+    });
+
+    [Fact]
+    public Task Code_whose_window_is_closed_meanwhile_is_dropped() => Run(async () =>
+    {
+        var answer = new TaskCompletionSource<object?>();
+        _core.Answers["create_one_time_code"] = _ => answer.Task;
+        var session = await Connect();
+        await Join(session);
+        var sharing = session.Codes.ShareAsync(ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now));
+        await Until(() => _core.CallsTo("create_one_time_code").Any(), "request");
+        Assert.True(session.Codes.IsSharing);
+        await Assert.ThrowsAsync<SessionException>(() => session.Codes.ShareAsync(Make.Clip("second")));
+        await Assert.ThrowsAsync<SessionException>(session.ShowGroupCodeAsync);
+        session.Codes.Close();
+        answer.SetResult(Code);
+        await Assert.ThrowsAsync<SessionException>(() => sharing);
+        Assert.Equal((null, false), (session.Codes.Share, session.Codes.IsSharing));
+        await Until(() => _core.CallsTo("hide_code").Any(), "hidden code");
+    });
+
+    [Fact]
+    public Task Used_code_waits_until_the_transfer_list_can_be_saved() => Run(async () =>
+    {
+        _core.Answer("create_one_time_code", Code);
+        var session = await Connect();
+        await session.Codes.ShareAsync(ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now));
+        BlockSaving("open-transfers");
+        MeetReceiver();
         await Until(() => _notices.Count > 0, "report");
         Assert.Empty(session.Transfers.Jobs);
-        Directory.Delete(_folder[Path.Combine("data", "transfers.enc")]);
-        _clock.Now += TimeSpan.FromSeconds(70);
+        Directory.Delete(_folder[Path.Combine("data", "open-transfers.enc")]);
+        _clock.Now += TimeSpan.FromSeconds(5);
         session.Tick();
-        await Until(() => _core.CallsTo("send_resumable_file").Any() && session.Transfers.Jobs.IsEmpty, "sent by code");
+        await Until(() => _core.CallsTo("send_file").Any() && session.Transfers.Jobs.IsEmpty, "sent by code");
+    });
+
+    [Fact]
+    public Task Only_one_code_is_shown_at_a_time() => Run(async () =>
+    {
+        _core.Answer("create_one_time_code", Code);
+        _core.Answer("show_group_code", new { qr = "SENDCOPY1:g", code = "one-two-three-four", validitySeconds = 120 });
+        var session = await Connect();
+        await Join(session);
+        await session.ShowGroupCodeAsync();
+        var file = ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now);
+        await Assert.ThrowsAsync<SessionException>(() => session.Codes.ShareAsync(file));
+        session.Meetings.HideGroupCode();
+        await session.Codes.ShareAsync(file);
+        await Assert.ThrowsAsync<SessionException>(session.ShowGroupCodeAsync);
+        Assert.Single(_core.CallsTo("create_one_time_code"));
+        session.Codes.Cancel();
+        await Until(() => _core.CallsTo("hide_code").Count() == 2, "hidden code");
+        await session.ShowGroupCodeAsync();
+        Assert.NotNull(session.Meetings.GroupCode);
     });
 
     [Fact]
@@ -846,7 +1304,7 @@ public class SessionTests : IDisposable
         Directory.Delete(_folder["received"]);
         session.Transfers.Accept(session.Transfers.Offers[0]);
         await Until(() => session.Transfers.Jobs.SingleOrDefault()?.Problem?.Contains("not available") == true, "problem");
-        Assert.Empty(_core.CallsTo("receive_resumable_file"));
+        Assert.Empty(_core.CallsTo("receive_file"));
         Directory.CreateDirectory(_folder["received"]);
         session.Transfers.Retry();
         await Until(() => session.Transfers.Jobs.IsEmpty, "retry");
@@ -856,8 +1314,7 @@ public class SessionTests : IDisposable
     [Fact]
     public Task Code_ends_after_its_time() => Run(async () =>
     {
-        _core.Answer("create_one_time_file", new { code = "123456", validitySeconds = 60 });
-        _core.Fail("one_time_status", "rejected", "unavailable");
+        _core.Answer("create_one_time_code", Code);
         var session = await Connect();
         await session.Codes.ShareAsync(ClipEntry.FileList([_folder.Write("a.txt", "abc")], "PC", _clock.Now));
         _clock.Now += TimeSpan.FromSeconds(62);
@@ -865,36 +1322,50 @@ public class SessionTests : IDisposable
         Assert.NotNull(session.Codes.Share);
         _clock.Now += TimeSpan.FromSeconds(2);
         session.Tick();
-        await Until(() => session.Codes.Share is null, "expiry");
+        Assert.Equal((null, "The one-time code expired."), (session.Codes.Share, _notices.Single()));
+        await Until(() => _core.CallsTo("hide_code").Any(), "hidden code");
         Assert.True(File.Exists(_folder["a.txt"]));
     });
 
+    private void EmitText(string id, string text) => _core.Emit("text-waiting", new { messageId = id, text, deviceId = "phone", deviceName = "Phone" });
+
     [Fact]
-    public Task Text_offer_is_over_after_the_answer() => Run(async () =>
+    public Task Text_of_a_saved_device_waits_for_the_answer() => Run(async () =>
     {
         var session = await Connect();
-        _core.Emit("clipboard-incoming", new { clipboardTransferId = "1", text = "hi", from = new { deviceName = "Phone" } });
-        await Until(() => session.TextOffer == new TextOffer("1", "hi", "Phone"), "text offer");
-        _core.Fail("clipboard_accept", "rejected");
-        await Assert.ThrowsAsync<CoreFailure>(() => session.AnswerTextAsync(true));
-        Assert.Null(session.TextOffer);
-        _core.Emit("clipboard-update", new { text = "hi\nyou", from = new { deviceName = "Phone" } });
-        await Until(() => session.History.Current.Entries.SingleOrDefault()?.Origin == "Phone", "text");
-        Assert.Equal([Make.Text("hi\r\nyou")], session.History.Current.Entries[0].Parts);
+        EmitText("1", "hi\nyou");
+        EmitText("2", "no");
+        await Until(() => session.TextOffers.SequenceEqual([new("1", "hi\nyou", "Phone"), new("2", "no", "Phone")]), "texts");
+        Assert.Empty(session.History.Current.Entries);
+        _core.Answers["answer_text"] = call => Task.FromResult<object?>(new { text = call.GetProperty("accept").GetBoolean() ? "hi\nyou" : null });
+        await session.AnswerTextAsync(session.TextOffers[1], accept: false);
+        await session.AnswerTextAsync(session.TextOffers[0], accept: true);
+        Assert.Empty(session.TextOffers);
+        var entry = Assert.Single(session.History.Current.Entries);
+        Assert.Equal("Phone", entry.Origin);
+        Assert.Equal([Make.Text("hi\r\nyou")], entry.Parts);
+
+        // The core does not have it any more.
+        EmitText("3", "late");
+        await Until(() => session.TextOffers.Count == 1, "third text");
+        _core.Fail("answer_text", "rejected", "unavailable");
+        await Assert.ThrowsAsync<CoreFailure>(() => session.AnswerTextAsync(session.TextOffers[0], accept: true));
+        Assert.Empty(session.TextOffers);
     });
 
     [Fact]
-    public Task Text_offer_ends_without_an_answer() => Run(async () =>
+    public Task Only_the_last_texts_wait() => Run(async () =>
     {
         var session = await Connect();
-        _core.Emit("clipboard-incoming", new { clipboardTransferId = "1", text = "hi", from = new { deviceName = "Phone" } });
-        await Until(() => session.TextOffer is not null, "text offer");
-        _clock.Now += TimeSpan.FromSeconds(119);
-        session.Tick();
-        Assert.NotNull(session.TextOffer);
-        _clock.Now += TimeSpan.FromSeconds(1);
-        session.Tick();
-        Assert.Null(session.TextOffer);
+        for (var i = 0; i < 20; i++) EmitText($"{i}", "text");
+        await Until(() => session.TextOffers.LastOrDefault()?.Id == "19", "texts");
+        Assert.Equal((16, "4"), (session.TextOffers.Count, session.TextOffers[0].Id));
+        // They wait in the core until the connection ends for good.
+        _core.Emit("core-offline");
+        await Until(() => session.State == ConnectionState.Reconnecting, "offline");
+        Assert.Equal(16, session.TextOffers.Count);
+        await session.DisconnectAsync();
+        Assert.Empty(session.TextOffers);
     });
 
     [Fact]

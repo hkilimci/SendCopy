@@ -17,24 +17,15 @@ public sealed class KnownRow : Observable
     public string Name => _device.Name;
     public string Tag => _device.Tag;
     public bool HasTag => Tag.Length > 0;
+    /// This PC can send to it now.
     public bool IsOnline => _device.IsOnline;
-    public bool CanReceive => _device is { IsReachable: true, IsOnline: true };
-    public bool IsReachable => _device.IsReachable;
-    public bool NeedsCode => !_device.IsReachable;
-    public string Detail => Texts.Platform(_device.Platform) + _device switch
-    {
-        { RemoteRule: null } => " · has not saved this PC, needs a one-time code",
-        { RemoteRule: DeviceRule.OneTimeCode } => " · receives only with a one-time code",
-        { IsOnline: false } => " · offline",
-        { RemoteRule: DeviceRule.Ask } => " · asks before it receives",
-        _ => "",
-    };
+    public bool NeedsCode => !IsOnline;
+    public string Detail => Texts.Platform(_device.Platform) + (IsOnline ? "" : " · offline, or it has not saved this device");
 
     /// Place of the rule in the list of all rules.
     public int RuleIndex => (int)_device.Rule;
     /// The settings of this device are visible.
     public bool IsOpen { get => _isOpen; set => Set(ref _isOpen, value); }
-    /// The group has another device that can get these settings.
     public string TagInput
     {
         get => _tagInput;
@@ -49,12 +40,11 @@ public sealed class KnownRow : Observable
         if (!isTyping) TagInput = device.Tag;
         foreach (var name in new[]
         {
-            nameof(Name), nameof(Tag), nameof(HasTag), nameof(IsOnline), nameof(CanReceive), nameof(IsReachable), nameof(NeedsCode), nameof(Detail),
-            nameof(RuleIndex), nameof(CanSaveTag),
+            nameof(Name), nameof(Tag), nameof(HasTag), nameof(IsOnline), nameof(NeedsCode), nameof(Detail), nameof(RuleIndex), nameof(CanSaveTag),
         }) Raise(name);
     }
 
-    /// The list shows the choice of the user before the relay has it. This returns to the rule that is valid.
+    /// The list shows the choice of the user before the core has it. This returns to the rule that is valid.
     internal void RestoreRule() => Raise(nameof(RuleIndex));
 }
 
@@ -104,7 +94,6 @@ public sealed class KnownDevicesModel : Observable
         if (row.CanSaveTag) await _activity.RunAsync($"Saving {row.Name}…", () => _session.Known.SetTagAsync(row.Device, row.TagInput));
     }
 
-    /// Gives the device, with its rule and tag, to the other devices of the group.
     public Task ForgetAsync(KnownRow row) => _activity.RunAsync($"Deleting {row.Name}…", () => _session.Known.ForgetAsync(row.Device));
 
     internal void Refresh()

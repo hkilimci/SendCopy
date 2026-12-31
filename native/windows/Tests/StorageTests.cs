@@ -39,22 +39,20 @@ public class StorageTests : IDisposable
     }
 
     [Fact]
-    public void Identity_is_created_once()
+    public void Seed_is_created_once()
     {
         var seed = RandomNumberGenerator.GetBytes(32);
-        var identity = DeviceIdentity.LoadOrCreate(_secrets, () => seed);
-        var again = DeviceIdentity.LoadOrCreate(_secrets, () => throw new InvalidOperationException());
-        Assert.Equal(identity.Id, again.Id);
-        Assert.Equal(seed, again.Seed);
-        _secrets.Write("identity", "{\"Id\":\"x\",\"Seed\":\"\"}"u8.ToArray());
-        Assert.Throws<InvalidDataException>(() => DeviceIdentity.LoadOrCreate(_secrets, () => seed));
+        Assert.Equal(seed, DeviceSeed.LoadOrCreate(_secrets, () => seed));
+        Assert.Equal(seed, DeviceSeed.LoadOrCreate(_secrets, () => throw new InvalidOperationException()));
+        _secrets.Write("device-seed", [1]);
+        Assert.Throws<InvalidDataException>(() => DeviceSeed.LoadOrCreate(_secrets, () => seed));
     }
 
     [Fact]
     public void Only_work_folders_are_deleted()
     {
         var vault = Open();
-        var own = _folder.Write(TransferJob.BundleName, "a file of the user");
+        var own = _folder.Write("sendcopy-clipboard.scclip", "a file of the user");
         vault.RemoveWorkFolder(own);
         Assert.True(File.Exists(own));
 
@@ -136,10 +134,10 @@ public class StorageTests : IDisposable
         var job = new TransferJob
         {
             Id = "1", Server = "s", Direction = TransferDirection.Receive, Path = "p", Name = "n", PeerId = "x", PeerName = "X",
-            Route = TransferRoute.OneTime, OneTimeCode = "123456", Offer = "{}", IsSaved = true, Problem = "why",
+            Route = TransferRoute.OneTime, IsBundle = true, Size = 5, IsSaved = true, Problem = "why",
         };
-        Open().SaveJson("transfers", new[] { job });
-        Assert.Equal([job], Open().LoadJson<List<TransferJob>>("transfers")!);
+        Open().SaveJson("open-transfers", new[] { job });
+        Assert.Equal([job], Open().LoadJson<List<TransferJob>>("open-transfers")!);
     }
 
     [Theory]

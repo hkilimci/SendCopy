@@ -27,6 +27,7 @@ public sealed partial class MainWindow : Window
         {
             e.Cancel = true;
             App.Shortcut.Record(false);
+            App.Model.HideCodes();
             AppWindow.Hide();
         };
         Activated += (_, e) =>
@@ -69,7 +70,7 @@ public sealed partial class MainWindow : Window
     /// What waits for an answer of the user.
     private void ShowBadges()
     {
-        foreach (var (badge, count) in new[] { (IncomingBadge, App.Model.Transfers.IncomingCount), (RequestBadge, App.Model.Devices.Requests.Count) })
+        foreach (var (badge, count) in new[] { (IncomingBadge, App.Model.Transfers.WaitingCount), (WaitingBadge, App.Model.Devices.WaitingCount) })
             (badge.Value, badge.Visibility) = (count, count > 0 ? Visibility.Visible : Visibility.Collapsed);
     }
 }

@@ -5,17 +5,21 @@ using SendCopy.Domain;
 
 namespace SendCopy.Session;
 
-/// `Command` keeps short commands in order, `Events` waits for relay events, and `Own` gives a transfer its own thread.
-public enum CoreLane { Command, Events, Own }
+/// `Command` keeps short commands in order, and each can wait for the relay for a moment. `Local` is for those that never
+/// do. `Events` waits for events, and `Own` gives a transfer or a text its own thread, because both can take long.
+public enum CoreLane { Command, Local, Events, Own }
+
+/// `StateFolder` belongs to the core alone. With `Reset` this device starts again as a new one.
+public sealed record CoreConnection(string Server, string StateFolder, string DeviceName, bool Reset = false);
 
 /// The Rust core. Its commands are in docs/native-apps.md.
 public interface ICore : IDisposable
 {
-    Task ConnectAsync(string server, DeviceIdentity identity, string deviceName);
+    Task ConnectAsync(CoreConnection connection, byte[] seed);
     /// `request` is serialized to JSON and has the command name in `op`. Throws `CoreFailure`.
     Task<JsonElement> CallAsync(object request, CoreLane lane = CoreLane.Command);
-    /// Asks a running transfer to stop. Its own command then reports the outcome.
-    void Cancel(string transferId);
+    /// Asks a running transfer to stop. Its own command then reports the outcome. False when the core does not run it.
+    bool Cancel(string transferId);
     IReadOnlyDictionary<string, RunProgress> Progress();
 }
 
@@ -37,10 +41,12 @@ public sealed class CoreClient : ICore
     private const int StackSize = 8 * 1024 * 1024;
 
     private readonly SendCopyCore _core = new();
-    private readonly Worker _commands = new("sendcopy.command"), _events = new("sendcopy.events");
+    private readonly Worker _commands = new("sendcopy.command"), _local = new("sendcopy.local"), _events = new("sendcopy.events");
 
-    public Task ConnectAsync(string server, DeviceIdentity identity, string deviceName) => Run(CoreLane.Command, () =>
-        Decode(_core.Connect(JsonSerializer.Serialize(new { server, deviceId = identity.Id, deviceName, platform = "windows" }), identity.Seed)));
+    public Task ConnectAsync(CoreConnection connection, byte[] seed) => Run(CoreLane.Command, () => Decode(_core.Connect(JsonSerializer.Serialize(new
+    {
+        server = connection.Server, stateDirectory = connection.StateFolder, deviceName = connection.DeviceName, platform = "windows", reset = connection.Reset,
+    }), seed)));
 
     public Task<JsonElement> CallAsync(object request, CoreLane lane = CoreLane.Command)
     {
@@ -48,7 +54,7 @@ public sealed class CoreClient : ICore
         return Run(lane, () => Decode(_core.Call(json)));
     }
 
-    public void Cancel(string transferId) => _core.Cancel(transferId);
+    public bool Cancel(string transferId) => _core.Cancel(transferId);
 
     public IReadOnlyDictionary<string, RunProgress> Progress()
     {
@@ -68,6 +74,7 @@ public sealed class CoreClient : ICore
     {
         _core.Dispose();
         _commands.Dispose();
+        _local.Dispose();
         _events.Dispose();
     }
 
@@ -82,8 +89,9 @@ public sealed class CoreClient : ICore
         switch (lane)
         {
             case CoreLane.Command: _commands.Add(Job); break;
+            case CoreLane.Local: _local.Add(Job); break;
             case CoreLane.Events: _events.Add(Job); break;
-            default: Start("sendcopy.transfer", Job); break;
+            default: Start("sendcopy.own", Job); break;
         }
         return done.Task;
     }
@@ -115,6 +123,14 @@ internal static class JsonExtensions
     /// Null when the field is missing or not a string.
     public static string? Text(this JsonElement value, string field) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(field, out var found) && found.ValueKind == JsonValueKind.String ? found.GetString() : null;
+
+    /// False when the field is missing.
+    public static bool Flag(this JsonElement value, string field) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(field, out var found) && found.ValueKind == JsonValueKind.True;
+
+    /// The items of a list, which can be missing.
+    public static IEnumerable<JsonElement> List(this JsonElement value, string field) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(field, out var found) && found.ValueKind == JsonValueKind.Array ? found.EnumerateArray() : [];
 
     public static double? Number(this JsonElement value, string field) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(field, out var found) && found.ValueKind == JsonValueKind.Number ? found.GetDouble() : null;

@@ -14,21 +14,16 @@ public interface ISecretStore
     void Remove(string name);
 }
 
-/// The stable identity of this device. The relay binds the ID to the key of the seed.
-public sealed record DeviceIdentity(string Id, byte[] Seed)
+/// 32 random bytes that open the keys of this device, which the core keeps.
+public static class DeviceSeed
 {
-    private const string Name = "identity";
+    private const string Name = "device-seed";
 
-    public static DeviceIdentity LoadOrCreate(ISecretStore secrets, Func<byte[]>? generateSeed = null)
+    public static byte[] LoadOrCreate(ISecretStore secrets, Func<byte[]>? generate = null)
     {
-        if (secrets.Read(Name) is { } saved)
-        {
-            var identity = JsonSerializer.Deserialize<DeviceIdentity>(saved);
-            if (identity is not { Seed.Length: 32 } || !Guid.TryParse(identity.Id, out _)) throw new InvalidDataException("The saved identity is not valid.");
-            return identity;
-        }
-        var created = new DeviceIdentity(Guid.NewGuid().ToString(), (generateSeed ?? SendCopyCore.GenerateSeed)());
-        secrets.Write(Name, JsonSerializer.SerializeToUtf8Bytes(created));
+        if (secrets.Read(Name) is { } saved) return saved.Length == 32 ? saved : throw new InvalidDataException("The saved key of this device is not valid.");
+        var created = (generate ?? SendCopyCore.GenerateSeed)();
+        secrets.Write(Name, created);
         return created;
     }
 }

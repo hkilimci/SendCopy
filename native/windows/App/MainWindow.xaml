@@ -30,7 +30,7 @@
                         <FontIcon Glyph="&#xE772;" />
                     </NavigationViewItem.Icon>
                     <NavigationViewItem.InfoBadge>
-                        <InfoBadge x:Name="RequestBadge" />
+                        <InfoBadge x:Name="WaitingBadge" />
                     </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
                 <NavigationViewItem Content="Transfers">

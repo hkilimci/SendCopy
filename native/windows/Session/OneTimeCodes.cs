@@ -1,4 +1,3 @@
-using System.Text.Json;
 using SendCopy.Domain;
 
 namespace SendCopy.Session;
@@ -7,111 +6,154 @@ namespace SendCopy.Session;
 public sealed class OneTimeCodes
 {
     /// The other device may enter the code in the last second, and its event can arrive late.
-    private static readonly TimeSpan Grace = TimeSpan.FromSeconds(3), CheckPause = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Grace = TimeSpan.FromSeconds(3), RetryPause = TimeSpan.FromSeconds(5);
+    /// The end of a meeting can get lost, but the content does not wait for ever.
+    private static readonly TimeSpan LongestMeeting = TimeSpan.FromMinutes(10);
 
     private readonly ICore _core;
     private readonly TransferManager _transfers;
+    private readonly Meetings _meetings;
     private readonly TimeProvider _time;
     private readonly SessionEvents _events;
-    private DateTimeOffset _nextCheck;
-    private bool _checking, _creating;
+    /// The device that has met this one for the content. It is set only while the transfer list cannot be saved.
+    private (string Id, string Name)? _receiver;
+    private DateTimeOffset _nextTry;
+    private DateTimeOffset? _used;
+    /// `_isUnwanted` means that the window of a code was closed while the code was on its way.
+    private bool _creating, _isUnwanted;
 
-    internal OneTimeCodes(ICore core, TransferManager transfers, TimeProvider time, SessionEvents events) =>
-        (_core, _transfers, _time, _events) = (core, transfers, time, events);
+    internal OneTimeCodes(ICore core, TransferManager transfers, Meetings meetings, TimeProvider time, SessionEvents events)
+    {
+        (_core, _transfers, _meetings, _time, _events) = (core, transfers, meetings, time, events);
+        meetings.Seen += meeting =>
+        {
+            if (_used is null && Share?.Code == meeting.Code) _used = _time.GetUtcNow();
+        };
+        meetings.Failed += meeting =>
+        {
+            // The code is over with the attempt to use it.
+            if (Share?.Code == meeting.Code) Drop();
+        };
+    }
 
     /// The code that waits for another device.
     public OneTimeShare? Share { get; private set; }
 
+    /// The core shows one code at a time, so a code also counts while it is being made.
+    public bool IsSharing => Share is not null || _creating;
+
+    /// Another device has used the code. The content stays until this meeting is over, also while the connection is away.
+    public bool IsUsed => _used is not null;
+
     /// Creates a code for this entry. A code carries one file or one clipboard item.
     public async Task ShareAsync(ClipEntry entry)
     {
-        if (Share is not null || _creating) throw new SessionException("Cancel the current one-time code first.");
+        if (IsSharing) throw new SessionException("Cancel the current one-time code first.");
+        // The core shows only one code at a time.
+        if (_meetings.GroupCode is not null) throw new SessionException("First close the window that adds a device.");
         if (entry.Files.Count > 1) throw new SessionException("A one-time code can carry one file.");
         var server = _transfers.RequireServer();
         string? path = null;
-        _creating = true;
+        var isCreated = false;
+        (_creating, _isUnwanted) = (true, false);
+        _events.Change();
         try
         {
             path = entry.Files.Count == 1 ? entry.Files[0] : await _transfers.PackAsync(entry);
-            var (name, size) = (Path.GetFileName(path), await LocalFiles.CheckSendableAsync(path));
-            var created = await _core.CallAsync(new { op = "create_one_time_file", name, fileSize = size });
+            await LocalFiles.CheckSendableAsync(path);
+            var created = await _core.CallAsync(new { op = "create_one_time_code" });
+            isCreated = true;
+            if (_isUnwanted) throw new SessionException("The one-time code was not created, because its window is closed.");
             // The connection may have ended meanwhile, and the code with it.
             _transfers.RequireServer();
             var expires = _time.GetUtcNow().AddSeconds(created.Number("validitySeconds") ?? 60);
-            Set(new(created.Text("code") ?? throw new SessionException("The relay sent no code."), expires, entry.Title, server, path, name));
+            Set(new(
+                created.Text("code") ?? throw new SessionException("The relay sent no code."), created.Text("qr") ?? "", expires,
+                entry.Title, server, path, Path.GetFileName(path), entry.Files.Count == 0));
         }
         catch
         {
             if (path is not null) _transfers.RemoveWorkFolder(path);
+            if (isCreated) _events.Watch(_meetings.HideCodeAsync());
             throw;
         }
-        finally { _creating = false; }
+        finally
+        {
+            _creating = false;
+            _events.Change();
+        }
     }
 
-    /// The relay keeps the code until it expires, but nothing is sent after this.
+    /// The user does not want to send the content any more.
     public void Cancel()
+    {
+        if (Share is null) return;
+        if (IsUsed) _events.Watch(_meetings.CancelAsync());
+        Drop();
+        _events.Watch(_meetings.HideCodeAsync());
+    }
+
+    /// The window that shows the code is closed. A device that has used the code already still gets the content.
+    public void Close()
+    {
+        _isUnwanted = _creating;
+        if (!IsUsed) Cancel();
+    }
+
+    /// Enters a code from another device. When both devices have met, the content arrives as a transfer that needs no further answer.
+    public async Task EnterAsync(string input)
+    {
+        var code = SixDigits.Normalize(input);
+        if (code.Length != SixDigits.Length) throw new SessionException($"A one-time code has {SixDigits.Length} digits.");
+        _transfers.RequireServer();
+        await _meetings.EnterCodeAsync(code);
+    }
+
+    internal void Tick()
+    {
+        if (Share is not { } share || _time.GetUtcNow() is var now && now < _nextTry) return;
+        if (_receiver is not null) Send();
+        else if (now > (_used is { } used ? used + LongestMeeting : share.Expires + Grace))
+        {
+            Cancel();
+            _events.Notify("The one-time code expired.");
+        }
+    }
+
+    /// Another device met this one with this code: its content becomes a normal transfer.
+    internal void Met(string code, string deviceId, string deviceName)
+    {
+        // The content of a newer code is for somebody else.
+        if (Share?.Code != code) return;
+        _receiver = (deviceId, deviceName);
+        Send();
+    }
+
+    /// Drops the content that waits for another device.
+    internal void Drop()
     {
         if (Share is not { } share) return;
         _transfers.RemoveWorkFolder(share.Path);
         Set(null);
     }
 
-    /// Enters a code from another device. The content arrives as a transfer that needs no further answer.
-    public async Task ClaimAsync(string input)
+    private void Send()
     {
-        var code = OneTimeShare.NormalizeCode(input);
-        if (code.Length != OneTimeShare.CodeLength) throw new SessionException($"A one-time code has {OneTimeShare.CodeLength} digits.");
-        _transfers.RequireServer();
-        var claim = await _core.CallAsync(new { op = "claim_one_time_transfer", code });
-        if (claim.Text("creatorDeviceId") is { } creator)
+        if (Share is not { } share || _receiver is not var (id, name)) return;
+        // First, because `Tick` tries again when the list cannot be saved.
+        _nextTry = _time.GetUtcNow() + RetryPause;
+        try { _transfers.Enqueue([share.SentTo(id, name)]); }
+        catch (Exception error)
         {
-            _transfers.Consent.CodeEntered(creator, _time.GetUtcNow());
-            await _transfers.RefreshOffersAsync();
+            _events.Notify(error.Message);
+            return;
         }
-    }
-
-    internal void Tick()
-    {
-        if (Share is { } share && _time.GetUtcNow() is var now && now > share.Expires + Grace && now >= _nextCheck) _events.Watch(CheckAsync());
-    }
-
-    /// Another device entered the code: the content becomes a normal transfer.
-    internal void Claimed(JsonElement claim)
-    {
-        if (Share is not { } share || claim.Text("code") != share.Code || claim.Text("receiverDeviceId") is not { } receiver) return;
-        // First, because the next check tries again when the list cannot be saved.
-        _transfers.Enqueue([share.ClaimedBy(receiver, claim.Text("receiverDeviceName") ?? "the other device")]);
         Set(null);
-    }
-
-    /// Finds a claim whose event got lost, and ends the code after its time.
-    internal async Task CheckAsync()
-    {
-        if (Share is not { } share || _checking) return;
-        _checking = true;
-        _nextCheck = _time.GetUtcNow() + CheckPause;
-        try
-        {
-            var state = await _core.CallAsync(new { op = "one_time_status", code = share.Code });
-            if (state.Text("receiverDeviceId") is not null) Claimed(state);
-            else Expire(share);
-        }
-        catch (CoreFailure failure) when (failure.Error.Reason == "unavailable") { Expire(share); }
-        // The relay did not answer. The next check asks again.
-        catch (CoreFailure) { }
-        finally { _checking = false; }
-    }
-
-    private void Expire(OneTimeShare share)
-    {
-        if (Share != share || _time.GetUtcNow() <= share.Expires) return;
-        Cancel();
-        _events.Notify("The one-time code expired.");
     }
 
     private void Set(OneTimeShare? share)
     {
-        Share = share;
+        (Share, _receiver, _nextTry, _used) = (share, null, default, null);
         _events.Change();
     }
 }

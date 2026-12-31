@@ -257,9 +257,31 @@ public class PlatformTests : IDisposable
         Assert.Null(await clipboard.ReadAsync());
         // Other apps can paste it: 13 is the number of plain text.
         Assert.True(Windows.Win32.PInvoke.IsClipboardFormatAvailable(13));
+        // Windows keeps it out of its own history and of other devices, too.
+        foreach (var format in new[] { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
+            Assert.True(Windows.Win32.PInvoke.IsClipboardFormatAvailable(Windows.Win32.PInvoke.RegisterClipboardFormat(format)), format);
         await other.WriteAsync(Make.Clip("public"));
         await UiThread.Until(() => copied.Count > 0, "copy");
         Assert.Equal(["public"], copied);
+    });
+
+    [Fact]
+    public Task Only_unchanged_content_is_cleared() => OnWindows(async window =>
+    {
+        using var clipboard = new SystemClipboard(window, () => true);
+        using var other = new SystemClipboard(window, () => false);
+        var copied = new List<string>();
+        clipboard.Copied += (entry, _) => copied.Add(entry.Title);
+        var code = await clipboard.WriteAsync(Make.Clip("482913"), isPrivate: true);
+        await clipboard.ClearAsync(code);
+        Assert.False(Windows.Win32.PInvoke.IsClipboardFormatAvailable(13));
+
+        code = await clipboard.WriteAsync(Make.Clip("482913"), isPrivate: true);
+        await other.WriteAsync(Make.Clip("copied later"));
+        await clipboard.ClearAsync(code);
+        Assert.Equal("copied later", (await clipboard.ReadAsync())?.Title);
+        await UiThread.Until(() => copied.Count > 0, "copy");
+        Assert.Equal(["copied later"], copied);
     });
 
     [Fact]
@@ -304,11 +326,11 @@ public class PlatformTests : IDisposable
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Needs Windows.");
         var secrets = new DpapiSecrets(_folder["secrets"]);
-        Assert.Null(secrets.Read("pairing:https://relay.example"));
-        secrets.Write("pairing:https://relay.example", "one two"u8.ToArray());
+        Assert.Null(secrets.Read("device-seed"));
+        secrets.Write("device-seed", "one two"u8.ToArray());
         secrets.Write("other", [1]);
         secrets.Write("other", [2]);
-        Assert.Equal("one two"u8.ToArray(), new DpapiSecrets(_folder["secrets"]).Read("pairing:https://relay.example"));
+        Assert.Equal("one two"u8.ToArray(), new DpapiSecrets(_folder["secrets"]).Read("device-seed"));
         Assert.Equal([2], secrets.Read("other")!);
         var files = Directory.GetFiles(_folder["secrets"]);
         Assert.Equal(2, files.Length);

@@ -15,7 +15,7 @@ public static class Look
 {
     private const int ThumbnailHeight = 72;
     /// Pixels for each module of a QR code, and the empty modules around it that a scanner needs.
-    private const int ModulePixels = 12, QuietZone = 4;
+    private const int ModulePixels = 8, QuietZone = 4;
     private static readonly ConditionalWeakTable<ClipEntry, BitmapImage> Thumbnails = [];
     private static bool _isAsking;
 
@@ -57,7 +57,7 @@ public static class Look
         }
     }
 
-    /// The QR code of a text. Always dark on white, because some scanners read nothing else. Null when there is no text.
+    /// The QR code for a phone. Always dark on white, because some scanners read nothing else. Null when there is no text.
     public static ImageSource? QrPicture(string text)
     {
         if (text.Length == 0 || QrCode.Of(text) is not { } code) return null;
@@ -81,15 +81,22 @@ public static class Look
     /// Asks before something is lost. True when the user agrees.
     public static async Task<bool> ConfirmAsync(FrameworkElement owner, string title, string text, string action)
     {
-        // WinUI fails when a second dialog opens, for example one in the panel and one in the main window.
-        if (_isAsking) return false;
         var dialog = new ContentDialog
         {
-            XamlRoot = owner.XamlRoot, RequestedTheme = owner.ActualTheme, Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+            Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
             PrimaryButtonText = action, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
         };
+        return await ShowAsync(owner, dialog) == ContentDialogResult.Primary;
+    }
+
+    /// Shows a dialog over the window of `owner` until it closes.
+    public static async Task<ContentDialogResult> ShowAsync(FrameworkElement owner, ContentDialog dialog)
+    {
+        // WinUI fails when a second dialog opens, for example one in the panel and one in the main window.
+        if (_isAsking) return ContentDialogResult.None;
+        (dialog.XamlRoot, dialog.RequestedTheme) = (owner.XamlRoot, owner.ActualTheme);
         _isAsking = true;
-        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await dialog.ShowAsync(); }
         finally { _isAsking = false; }
     }
 

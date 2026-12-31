@@ -2,12 +2,16 @@ using System.Text;
 
 namespace SendCopy.Domain;
 
-/// QR code of a pairing code, which a phone scans. It knows only what such a short text needs:
-/// bytes, error correction M, and the versions 1 to 3, whose data is one block. See ISO/IEC 18004.
+/// QR code of a text that a phone scans. It knows only what such a text needs: bytes, error correction M,
+/// and the versions 1 to 20, which hold up to 666 bytes. See ISO/IEC 18004.
 public sealed class QrCode
 {
-    /// Bytes for data and for error correction in versions 1 to 3.
-    private static readonly (int Data, int Correction)[] Versions = [(16, 10), (28, 16), (44, 26)];
+    /// Bytes for error correction in each block, and the number of blocks, for each version.
+    private static readonly (int Correction, int Blocks)[] Versions =
+    [
+        (10, 1), (16, 1), (26, 1), (18, 2), (24, 2), (16, 4), (18, 4), (22, 4), (22, 5), (26, 5),
+        (30, 5), (22, 8), (22, 9), (24, 9), (24, 10), (28, 10), (28, 11), (26, 13), (26, 14), (26, 16),
+    ];
     private static readonly Func<int, int, bool>[] Masks =
     [
         (x, y) => (x + y) % 2 == 0,
@@ -40,7 +44,12 @@ public sealed class QrCode
         // Position marks in three corners, each with a light border.
         foreach (var (cornerX, cornerY) in new[] { (3, 3), (Size - 4, 3), (3, Size - 4) })
             Square(cornerX, cornerY, 4, distance => distance is not (2 or 4));
-        if (version > 1) Square(Size - 7, Size - 7, 2, distance => distance != 1);
+        // Smaller marks in a grid, except where the position marks are.
+        int[] grid = [.. Grid(version)];
+        foreach (var y in grid)
+            foreach (var x in grid)
+                if ((x, y) != (6, 6) && (x, y) != (6, Size - 7) && (x, y) != (Size - 7, 6)) Square(x, y, 2, distance => distance != 1);
+        if (version >= 7) SetVersion(version);
         // Reserves the place. The mask decides the values.
         SetFormat(0);
     }
@@ -51,32 +60,81 @@ public sealed class QrCode
     public static QrCode? Of(string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
-        // Four bits for the kind of data and eight for the length.
-        var version = Array.FindIndex(Versions, v => bytes.Length + 2 <= v.Data) + 1;
-        if (version == 0) return null;
-        var (data, correction) = Versions[version - 1];
-        var plain = new QrCode(version);
-        plain.Place(WithCorrection(Fill(bytes, data), correction));
-        return Enumerable.Range(0, Masks.Length).Select(plain.Masked).MinBy(code => code.Penalty());
+        for (var version = 1; version <= Versions.Length; version++)
+        {
+            if (LengthSize(version) + bytes.Length + 1 > DataSize(version)) continue;
+            var plain = new QrCode(version);
+            plain.Place(WithCorrection(Fill(bytes, version), version));
+            return Enumerable.Range(0, Masks.Length).Select(plain.Masked).MinBy(code => code.Penalty());
+        }
+        return null;
     }
 
-    /// The text as a bit stream, filled up to `size` bytes.
-    private static byte[] Fill(byte[] text, int size)
+    /// Bytes for the length of the text.
+    private static int LengthSize(int version) => version < 10 ? 1 : 2;
+
+    /// Bytes for data and error correction: the modules that no mark, format or version uses.
+    private static int TotalSize(int version)
     {
-        var data = new byte[size];
-        data[0] = (byte)(0b0100 << 4 | text.Length >> 4);
-        data[1] = (byte)(text.Length << 4);
-        for (var i = 0; i < text.Length; i++)
+        var marks = MarksInRow(version);
+        var modules = (16 * version + 128) * version + 64;
+        if (marks > 0) modules -= (25 * marks - 10) * marks - 55;
+        if (version >= 7) modules -= 36;
+        return modules / 8;
+    }
+
+    private static int DataSize(int version) => TotalSize(version) - Versions[version - 1].Correction * Versions[version - 1].Blocks;
+
+    private static int MarksInRow(int version) => version == 1 ? 0 : version / 7 + 2;
+
+    /// Where the centers of the smaller marks are, in both directions. The first distance can be a shorter one.
+    private static IEnumerable<int> Grid(int version)
+    {
+        var marks = MarksInRow(version);
+        if (marks == 0) yield break;
+        var step = (4 * version + 2 * marks + 1) / (2 * marks - 2) * 2;
+        yield return 6;
+        for (var i = marks - 2; i >= 0; i--) yield return 10 + 4 * version - i * step;
+    }
+
+    /// The text as a bit stream, filled up to the size of the version.
+    private static byte[] Fill(byte[] text, int version)
+    {
+        // Four bits for the kind of data come first, so each byte lies across two.
+        byte[] content = [.. version < 10 ? [] : new[] { (byte)(text.Length >> 8) }, (byte)text.Length, .. text];
+        var data = new byte[DataSize(version)];
+        data[0] = 0b0100 << 4;
+        for (var i = 0; i < content.Length; i++)
         {
-            data[i + 1] |= (byte)(text[i] >> 4);
-            data[i + 2] = (byte)(text[i] << 4);
+            data[i] |= (byte)(content[i] >> 4);
+            data[i + 1] = (byte)(content[i] << 4);
         }
-        for (var i = text.Length + 2; i < size; i++) data[i] = (byte)((i - text.Length) % 2 == 0 ? 0xEC : 0x11);
+        for (var i = content.Length + 1; i < data.Length; i++) data[i] = (byte)((i - content.Length) % 2 == 1 ? 0xEC : 0x11);
         return data;
     }
 
-    /// Appends the Reed-Solomon remainder, with which a reader repairs damaged parts.
-    private static byte[] WithCorrection(byte[] data, int count)
+    /// Cuts the data into blocks, each with its own error correction, and mixes them, so that one damaged spot hits all of them a little.
+    private static byte[] WithCorrection(byte[] data, int version)
+    {
+        var (correction, count) = Versions[version - 1];
+        // The last blocks have one byte more.
+        var (size, longer) = (data.Length / count, data.Length % count);
+        var blocks = new List<byte[]>();
+        for (int i = 0, start = 0; i < count; i++)
+        {
+            var end = start + size + (i >= count - longer ? 1 : 0);
+            blocks.Add(data[start..end]);
+            start = end;
+        }
+        var remainders = blocks.ConvertAll(block => Remainder(block, correction));
+        return [.. Mixed(blocks, size + 1), .. Mixed(remainders, correction)];
+    }
+
+    private static IEnumerable<byte> Mixed(List<byte[]> blocks, int size) =>
+        Enumerable.Range(0, size).SelectMany(i => blocks.Where(block => i < block.Length).Select(block => block[i]));
+
+    /// The Reed-Solomon remainder, with which a reader repairs damaged parts.
+    private static byte[] Remainder(byte[] data, int count)
     {
         // Product of (x - 2^i). The highest factor is always 1 and is left out.
         var divisor = new byte[count];
@@ -93,7 +151,7 @@ public sealed class QrCode
             for (var j = 0; j < count; j++)
                 remainder[j] = (byte)((j + 1 < count ? remainder[j + 1] : 0) ^ Multiply(divisor[j], factor));
         }
-        return [.. data, .. remainder];
+        return remainder;
     }
 
     /// Product in the finite field of QR codes.
@@ -127,6 +185,20 @@ public sealed class QrCode
             Fix(i switch { < 8 => Size - 1 - i, 8 => 7, _ => 14 - i }, 8, Bit(i));
         }
         Fix(8, Size - 8, true);
+    }
+
+    /// Writes the number of the version twice, next to the position marks.
+    private void SetVersion(int version)
+    {
+        var remainder = version;
+        for (var i = 0; i < 12; i++) remainder = remainder << 1 ^ (remainder >> 11) * 0x1F25;
+        var bits = version << 12 | remainder;
+        for (var i = 0; i < 18; i++)
+        {
+            var isDark = (bits >> i & 1) == 1;
+            Fix(Size - 11 + i % 3, i / 3, isDark);
+            Fix(i / 3, Size - 11 + i % 3, isDark);
+        }
     }
 
     /// Fills the free modules in columns of two, from the lower right corner up and down.

@@ -25,7 +25,7 @@ public sealed class DpapiSecrets(string folder) : ISecretStore
 
     public void Remove(string name) => File.Delete(PathOf(name));
 
-    /// Names can hold a relay address, which is no valid file name.
+    /// The file name does not tell which secret it holds.
     private string PathOf(string name) => Path.Combine(folder, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)), 0, 16) + ".secret");
 
     /// Binds the content to its name, so that a renamed file cannot be read.

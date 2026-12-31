@@ -11,10 +11,13 @@ public sealed class SessionEvents
     public event Action<string>? Notice;
     /// Clipboard content from another device is in the history now.
     public event Action<ClipEntry>? ClipReceived;
+    /// A verification code from a phone. It must not enter the history.
+    public event Action<VerificationCode>? CodeReceived;
 
     internal void Change() => Changed?.Invoke();
     internal void Notify(string message) => Notice?.Invoke(message);
     internal void Receive(ClipEntry entry) => ClipReceived?.Invoke(entry);
+    internal void Receive(VerificationCode code) => CodeReceived?.Invoke(code);
 
     /// Reports the failure of work that no caller waits for.
     internal async void Watch(Task work, string problem = "")

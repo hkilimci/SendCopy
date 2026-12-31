@@ -87,11 +87,11 @@ public sealed partial class PanelWindow : Window
 
     private async Task PasteAsync(ClipEntry entry, bool plain = false)
     {
-        if (!await Model.CopyAsync(entry, plain)) return;
+        if (await Model.CopyToPasteAsync(entry, plain) is not { } isReady) return;
         Task<bool>? pasting = null;
         // The other app gets the focus while SendCopy may still give it away.
-        Dismiss(() => pasting = _target?.PasteAsync());
-        if (pasting is not null && !await pasting) Model.Activity.Note("Copied. Press Ctrl+V to paste.");
+        Dismiss(() => pasting = _target?.PasteAsync(isReady));
+        if (pasting is not null && !await pasting) Model.Activity.Note(isReady() ? "Copied. Press Ctrl+V to paste." : "Something else came to the clipboard. Choose the item again.");
     }
 
     private void OnKey(object sender, KeyRoutedEventArgs e)

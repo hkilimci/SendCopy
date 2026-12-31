@@ -56,12 +56,8 @@ public sealed class ListingTests : IDisposable
         foreach (var (app, name) in new[] { (a, "Laptop"), (b, "Office PC") })
         {
             Arrange(app.Main);
+            app.Connect(relay);
             var page = app.Open("Settings");
-            page.Find("Relay", ControlType.ComboBox).Focus();
-            Ui.Press(VirtualKeyShort.DOWN);
-            page.Enter("Address", relay.Address);
-            page.Push("Connect");
-            page.Find("Disconnect");
             page.Enter("Device name", name);
             page.Push("Save");
         }
@@ -69,16 +65,20 @@ public sealed class ListingTests : IDisposable
         var devices = a.Open("Devices");
         devices.Push("Create group");
         devices.Find("Leave group");
-        devices.Push("Show QR code");
-        var code = devices.Read("PairingCode");
+        devices.Push("Add a device");
+        var code = devices.Read("GroupWords");
         Save("04_Pairing");
         devices.Push("Done");
         var join = b.Open("Devices");
         join.Enter("Word 1 of 4", code);
         join.Push("Join");
         devices = a.Open("Devices");
-        devices.Push("Accept");
+        devices.Push("Open");
+        devices.Enter("Number of the other device", join.Read("SecurityNumber"));
+        devices.Push("Continue");
+        join.Push("Yes");
         devices.Find("Send files…");
+        devices.Push("OK");
         Save("02_Devices");
 
         a.Open("History");

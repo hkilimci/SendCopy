@@ -51,7 +51,7 @@ public sealed class SystemClipboard : IClipboard, IDisposable
     /// The history cannot keep what was copied: a message for the user.
     public event Action<string>? Skipped;
 
-    public async Task WriteAsync(ClipEntry entry, bool isPrivate = false)
+    public async Task<uint> WriteAsync(ClipEntry entry, bool isPrivate = false)
     {
         // The user may have copied something just now. It belongs in the history before it is replaced.
         await (_reading = RecordAsync(_reading));
@@ -85,7 +85,15 @@ public sealed class SystemClipboard : IClipboard, IDisposable
             foreach (var (format, data) in content) Put(format, data);
             return true;
         });
-        _known = PInvoke.GetClipboardSequenceNumber();
+        return _known = PInvoke.GetClipboardSequenceNumber();
+    }
+
+    public bool Has(uint number) => PInvoke.GetClipboardSequenceNumber() == number;
+
+    public async Task ClearAsync(uint number)
+    {
+        // While the clipboard is open, no other app can change it.
+        if (await WithClipboardAsync(() => Has(number) && PInvoke.EmptyClipboard())) _known = PInvoke.GetClipboardSequenceNumber();
     }
 
     public void Dispose()

@@ -358,6 +358,8 @@ impl Trust {
     /// A member whose addition is on the disk. A removal counts at once.
     fn is_settled_member(&self, key: &DeviceKey) -> bool { self.is_member(key) && self.stored.members.contains(key) }
 
+    pub fn can_have_content(&self, key: &DeviceKey) -> bool { !self.is_member(key) || self.is_settled_member(key) }
+
     /// The group for M2 and Q2. For a transfer it is the default value.
     pub fn point(&self) -> Option<GroupPoint> { self.group.as_ref().map(|log| GroupPoint { group: log.group(), head: log.head() }) }
 
