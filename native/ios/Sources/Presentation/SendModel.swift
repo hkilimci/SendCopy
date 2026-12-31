@@ -22,9 +22,12 @@ public final class SendModel {
         case item(ClipEntry)
     }
 
-    /// The user is asked about the last one. A slow picker can bring its content while another question is open.
+    /// The user is asked about the first one. A slow picker or a failure adds another one behind it, so the question never changes under a finger.
     private var contents: [Content] = []
-    private var content: Content? { contents.last }
+    private var content: Content? { contents.first }
+    /// The next question waits until the user no longer needs the page with the code.
+    private var isMakingCode = false
+    private var waitsForCode = false
     @ObservationIgnored private let session: RelaySession
     @ObservationIgnored private let activity: Activity
 
@@ -34,25 +37,54 @@ public final class SendModel {
     }
 
     /// Nil when nothing waits.
-    public var state: SendUi? { content.map { SendUi(title: title($0), peers: targets.map { PeerRow($0) }, hint: hint, canUseCode: canUseCode($0)) } }
-
-    public func begin(_ shared: SharedContent) {
-        if shared.isEmpty {
-            session.release(shared)
-            activity.note("There is nothing to send.")
-        } else { contents.append(.shared(shared)) }
+    public var state: SendUi? {
+        if isMakingCode || waitsForCode && session.meetings.isSharing { return nil }
+        return content.map { SendUi(title: title($0), peers: targets.map { PeerRow($0) }, hint: hint, canUseCode: canUseCode($0)) }
     }
 
-    public func begin(_ entry: ClipEntry) { contents.append(.item(entry)) }
+    public func begin(_ shared: SharedContent) { if check(shared) { add(.shared(shared)) } }
+    public func begin(_ entry: ClipEntry) { add(.item(entry)) }
 
     public func cancel() {
         if case .shared(let shared) = content { session.release(shared) }
-        _ = contents.popLast()
+        _ = contents.isEmpty ? nil : contents.removeFirst()
     }
 
     public func send(to peerId: String) {
-        guard let peer = targets.first(where: { $0.id == peerId && $0.isOnline }) else { return }
-        finish(done: "Sending to \(peer.name)…") { [session] in
+        guard let content, let peer = online(peerId) else { return }
+        contents.removeFirst()
+        send(content, to: peer)
+    }
+
+    public func sendByCode() {
+        guard !contents.isEmpty else { return }
+        sendByCode(contents.removeFirst())
+    }
+
+    /// The user has chosen the device before the content. If it is gone meanwhile, the user is asked.
+    public func send(_ shared: SharedContent, to peerId: String) {
+        guard check(shared) else { return }
+        if let peer = online(peerId) { send(.shared(shared), to: peer) } else { add(.shared(shared)) }
+    }
+
+    public func sendByCode(_ shared: SharedContent) { if check(shared) { sendByCode(.shared(shared)) } }
+
+    private func check(_ shared: SharedContent) -> Bool {
+        if !shared.isEmpty { return true }
+        session.release(shared)
+        activity.note("There is nothing to send.")
+        return false
+    }
+
+    private func add(_ content: Content) {
+        contents.append(content)
+        waitsForCode = false
+    }
+
+    private func online(_ peerId: String) -> Peer? { targets.first { $0.id == peerId && $0.isOnline } }
+
+    private func send(_ content: Content, to peer: Peer) {
+        finish(content, done: "Sending to \(peer.name)…") { [session] in
             switch $0 {
             case .shared(let shared): try await session.send(shared, to: peer)
             case .item(let entry): try await session.transfers.send(entry.outgoing, to: peer)
@@ -60,8 +92,11 @@ public final class SendModel {
         }
     }
 
-    public func sendByCode() {
-        finish(done: "Scan or enter the code on the other device.") { [session] in
+    private func sendByCode(_ content: Content) {
+        isMakingCode = true
+        waitsForCode = true
+        finish(content, done: "Scan or enter the code on the other device.") { [self] in
+            defer { isMakingCode = false }
             switch $0 {
             case .shared(let shared): try await session.shareByCode(shared)
             case .item(let entry): try await session.meetings.share(entry.outgoing)
@@ -69,9 +104,8 @@ public final class SendModel {
         }
     }
 
-    /// Closes the question at once, because a large file takes some time. After a failure the user can choose again.
-    private func finish(done: String, _ action: @escaping @MainActor (Content) async throws -> Void) {
-        guard let chosen = contents.popLast() else { return }
+    /// The question is closed at once, because a large file takes some time. After a failure the user can choose again.
+    private func finish(_ chosen: Content, done: String, _ action: @escaping @MainActor (Content) async throws -> Void) {
         activity.attempt(done: done) { [self] in
             do { try await action(chosen) } catch {
                 contents.append(chosen)

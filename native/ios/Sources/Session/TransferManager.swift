@@ -150,9 +150,11 @@ public final class TransferManager {
         close([job])
         background.launch(Self.saveProblem) { [self] in
             defer { rescuing.remove(job.id) }
-            // Damaged content cannot be kept.
-            if let entry = try? await unpack(job) { try await history.keep(entry) }
-            change([job.id]) { $0.isSaved = true }
+            // Damaged content cannot be kept, and the transfer has failed then.
+            if let entry = try? await unpack(job) {
+                try await history.keep(entry)
+                change([job.id]) { $0.isSaved = true }
+            }
             remove(jobs.filter { $0.id == job.id })
         }
     }

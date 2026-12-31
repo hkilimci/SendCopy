@@ -119,6 +119,8 @@ public final class RelaySession {
     /// Copied text that no device of the group could receive yet.
     @ObservationIgnored private var copiedText: String?
     @ObservationIgnored private var copiedTextEnd = Date.distantPast
+    /// Changes when this device leaves a group.
+    @ObservationIgnored private var groupsLeft = 0
     /// Changes with each connection, so that the event loop of an old one stops.
     private var connection = 0
     @ObservationIgnored private var isBusy = false
@@ -351,8 +353,9 @@ public final class RelaySession {
     @discardableResult
     public func remember(_ content: SharedContent) async throws -> Int {
         try await background.complete { [self] in
+            let before = groupsLeft
             let added = try await finish(content)
-            if added > 0 { shareCopy(content) }
+            if added > 0, before == groupsLeft { shareCopy(content) }
             return added
         }
     }
@@ -490,17 +493,24 @@ public final class RelaySession {
             let sender = Self.senderName(data)
             receive(text, from: sender)
             background.notify("Received text from \(sender). \(received.hint)")
-        case "text-waiting":
-            guard let id = data["messageId"].text else { return }
-            // After a new connection a device can use an ID again.
-            textOffers = textOffers.filter { $0.id != id }.suffix(Self.maxTextOffers - 1) + [TextOffer(id: id, text: data["text"].text ?? "", senderName: Self.senderName(data))]
+        case "text-waiting": ask(about: data)
         default: break
         }
     }
 
     /// The connection has ended, but the core gives this text to nobody else.
     private func keepText(_ event: JSON) {
-        if event["name"].text == "text", let text = event["data"]["text"].text, !text.isEmpty { receive(text, from: Self.senderName(event["data"])) }
+        switch event["name"].text {
+        case "text": if let text = event["data"]["text"].text, !text.isEmpty { receive(text, from: Self.senderName(event["data"])) }
+        case "text-waiting": ask(about: event["data"])
+        default: break
+        }
+    }
+
+    private func ask(about data: JSON) {
+        guard let id = data["messageId"].text else { return }
+        // After a new connection a device can use an ID again.
+        textOffers = textOffers.filter { $0.id != id }.suffix(Self.maxTextOffers - 1) + [TextOffer(id: id, text: data["text"].text ?? "", senderName: Self.senderName(data))]
     }
 
     private func receive(_ text: String, from sender: String) {
@@ -532,6 +542,7 @@ public final class RelaySession {
             meetings.groupChanged(group)
             if group == nil {
                 added = []
+                groupsLeft += 1
                 // It was for the devices of the group that this one has left.
                 if let copiedText { received.groupText.failed(copiedText) }
                 copiedText = nil

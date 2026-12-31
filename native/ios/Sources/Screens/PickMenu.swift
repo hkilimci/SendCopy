@@ -54,13 +54,13 @@ struct PickMenu<Title: View>: View {
     private func begin(_ load: @escaping @MainActor () async throws -> SharedContent) {
         Task {
             do {
-                model.send.begin(try await load())
+                let content = try await load()
                 switch target {
-                case .any: break
-                case .device(let id): model.send.send(to: id)
+                case .any: model.send.begin(content)
+                case .device(let id): model.send.send(content, to: id)
                 case .code:
                     model.section = .transfers
-                    model.send.sendByCode()
+                    model.send.sendByCode(content)
                 }
             } catch { model.activity.note("The files could not be read. \(error.localizedDescription)") }
         }

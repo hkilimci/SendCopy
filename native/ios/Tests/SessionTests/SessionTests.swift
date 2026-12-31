@@ -1206,7 +1206,7 @@ final class SessionTests {
             if id == 2 { core.answer("unpack_clipboard_bundle", #"[{"format":"text","path":"\#(folder.write("part", Data("kept".utf8)).path)"}]"#) }
             session.transfers.discard([uuid(id)])
             try await until("cleaned up") { session.transfers.jobs.isEmpty && self.workFolders.isEmpty }
-            #expect(titles(session) == (id == 1 ? [] : ["kept"]))
+            #expect(titles(session) == (id == 1 ? [] : ["kept"]) && recent(session)[0].contains(id == 1 ? "|failed" : "|done"))
         }
     }
 

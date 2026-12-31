@@ -675,9 +675,27 @@ final class PresentationTests {
         let model = try await pair()
         model.send.begin(SharedContent(files: [shared("a.txt")], folder: folder["in"]))
         model.send.begin(SharedContent(text: "late"))
-        #expect(model.send.state?.title == "late")
-        model.send.cancel()
         #expect(model.send.state?.title == "a.txt" && folder.list("in") == ["a.txt"])
+        // Nothing came from the picker for this device, and the open question is about something else.
+        model.send.send(SharedContent(), to: "mac")
+        #expect(model.send.state?.title == "a.txt" && model.activity.message?.text == "There is nothing to send.")
+        model.send.cancel()
+        #expect(model.send.state?.title == "late")
+        model.send.send(to: "mac")
+        try await until("sent") { self.core.callsTo("send_file").count == 1 }
+        #expect(model.send.state == nil)
+    }
+
+    @Test func nextQuestionWaitsForTheCode() async throws {
+        core.answer("create_one_time_code", #"{"code":"123456","qr":"SENDCOPY1:c","validitySeconds":60}"#)
+        let model = try await pair()
+        for text in ["by code", "next"] { model.send.begin(SharedContent(text: text)) }
+        model.send.sendByCode()
+        #expect(model.send.state == nil)
+        try await until("code") { model.meetings.share != nil }
+        #expect(model.send.state == nil)
+        model.meetings.cancelShare()
+        try await until("next question") { model.send.state?.title == "next" }
     }
 
     @Test func questionExplainsWhyThereIsNoDevice() async throws {

@@ -139,6 +139,9 @@ public final class Meetings {
     /// Nobody can use the code after this, and nothing is sent.
     public func cancelShare() { if share != nil, current?.code == share?.code { background.launch { [self] in try await cancel() } } else { dropShare() } }
 
+    /// Another device uses our code, or can do it now.
+    public var isSharing: Bool { share != nil || current?.purpose == .transfer }
+
     // MARK: For the session
 
     /// Reads everything again, because events can get lost.
