@@ -59,7 +59,7 @@ struct AppView: View {
 
     /// iOS shows one sheet at a time. Content of another app comes before the others.
     private enum Sheet: Identifiable {
-        case send, settings, scanner, code(String), known(KnownRow)
+        case send, settings, scanner, code, known(KnownRow)
 
         var id: String {
             switch self {
@@ -75,8 +75,8 @@ struct AppView: View {
     private var current: Sheet? {
         if model.send.state != nil { return .send }
         if model.isSettingsOpen { return .settings }
-        if model.devices.isScanning { return .scanner }
-        if let code = model.devices.shownCode { return .code(code) }
+        if model.meetings.isScanning { return .scanner }
+        if model.meetings.isShowingGroup { return .code }
         return model.known.opened.map(Sheet.known)
     }
 
@@ -84,8 +84,8 @@ struct AppView: View {
         switch current {
         case .send: model.send.cancel()
         case .settings: model.isSettingsOpen = false
-        case .scanner: model.devices.isScanning = false
-        case .code: model.devices.hideCode()
+        case .scanner: model.meetings.isScanning = false
+        case .code: model.meetings.hideGroup()
         case .known: model.known.close()
         case nil: break
         }
@@ -108,11 +108,13 @@ struct AppView: View {
                 switch $0 {
                 case .send: SendSheet(model: model)
                 case .settings: SettingsView(model: model)
-                case .scanner: ScanSheet(devices: model.devices)
-                case .code(let code): CodeSheet(model: model, code: code)
+                case .scanner: ScanSheet(model: model.meetings)
+                case .code: CodeSheet(model: model)
                 case .known(let device): KnownSheet(model: model, device: device, known: model.known)
                 }
             }
+            // Settings are the only sheet that connects, and they ask themselves.
+            .decision(model.devices, isOnTop: current == nil)
             .onChange(of: model.settings.appearance, initial: true) { show(model.settings.appearance) }
     }
 }
@@ -147,18 +149,18 @@ private struct TabsView: View {
 
     private var needsNotifications: Bool {
         switch model.devices.group {
-        case .waiting, .member: true
-        case .unknown, .none: false
+        case .member: true
+        case .unknown, .none: model.meetings.current(.join) != nil
         }
     }
 
     var body: some View {
         TabView(selection: $model.section) {
             HistoryView(model: model).tabItem { Label("History", systemImage: "clock") }.tag(Presentation.Section.history)
-            DevicesView(model: model).tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }.badge(model.devices.requests.count).tag(Presentation.Section.devices)
+            DevicesView(model: model).tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }.badge(model.meetings.requests.count + model.devices.newcomers.count).tag(Presentation.Section.devices)
             TransfersView(model: model).tabItem { Label("Transfers", systemImage: "arrow.up.arrow.down") }.badge(model.transfers.incomingCount).tag(Presentation.Section.transfers)
         }
-        // Only a device of a group, or one that waits for a group, gets something without the user.
+        // Only a device of a group, or one that joins a group, gets something without the user.
         .onChange(of: needsNotifications, initial: true) { if needsNotifications { host.notifications.ask() } }
     }
 }

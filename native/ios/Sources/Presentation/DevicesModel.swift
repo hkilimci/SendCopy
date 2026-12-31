@@ -32,22 +32,30 @@ public enum GroupUi: Equatable, Sendable {
     /// The group is known only while the phone is connected.
     case unknown
     case none
-    /// A member of the group must accept this phone first.
-    case waiting
     case member(peers: [PeerRow])
 }
 
-/// A device that wants to join the group.
-public struct JoinRow: Identifiable, Equatable, Sendable {
+/// A device that has just come into the group.
+public struct NewcomerRow: Identifiable, Equatable, Sendable {
     public let id: String
-    public let name: String
-    public let detail: String
+    public let title: String
+    public let detail: String?
+    /// This phone has added it.
+    public let canUndo: Bool
 
-    init(_ request: JoinRequest) {
-        id = request.deviceId
-        name = request.name
-        detail = Texts.platform(request.platform)
+    init(_ device: Newcomer) {
+        id = device.id
+        title = "\(device.name) joined your group."
+        detail = device.addedBy.map { "\($0) added it." }
+        canUndo = device.addedBy == nil
     }
+}
+
+/// Something that only the user can decide, because a yes cannot be taken back.
+public struct Decision: Equatable, Sendable {
+    public let title: String
+    public let text: String
+    public let button: String
 }
 
 /// The connection to the relay, and the group of this phone.
@@ -58,12 +66,8 @@ public final class DevicesModel {
     public var usesOwnRelay: Bool
     /// The address of the own relay.
     public var serverInput: String
-    /// The boxes for the words of a pairing code.
-    public private(set) var pairingInput = PairingWords()
-    /// The camera looks for the QR code of another device.
-    public var isScanning = false
-    /// The user opened the pairing code of the group.
-    private var showsCode = false
+    /// Why the user is asked to forget the group only on this device.
+    private var forgetTitle: String?
 
     @ObservationIgnored var onConnected: () -> Void = {}
     @ObservationIgnored private let session: RelaySession
@@ -85,7 +89,7 @@ public final class DevicesModel {
     }
 
     public var connection: ConnectionUi {
-        let isWanted = session.relay != nil
+        let isWanted = session.relay != nil && !session.isStateDamaged
         let text = switch session.state {
         case .online: "Connected"
         case .connecting: "Connecting…"
@@ -97,71 +101,85 @@ public final class DevicesModel {
 
     public var group: GroupUi {
         guard session.state == .online else { return .unknown }
-        if session.pairingCode != nil { return .member(peers: session.peers.map { PeerRow($0) }) }
-        return session.joining == nil ? .none : .waiting
+        return session.group.map { .member(peers: $0.peers.map { PeerRow($0) }) } ?? .none
     }
 
-    /// Devices that wait for the answer of a member.
-    public var requests: [JoinRow] { session.joinRequests.map(JoinRow.init) }
+    /// Why nothing can be sent to the group now.
+    public var groupProblem: String? {
+        switch session.group?.conflict {
+        case .with(let name): "\(name) knows a different version of this group, so nothing is sent. Leave the group on one of the two devices and join again."
+        case .unclear: "The devices of this group do not agree on its members, so nothing is sent. Leave the group and join again."
+        case nil: nil
+        }
+    }
 
-    /// The pairing code while the user looks at it. It is shown only on request, because everybody who sees it can ask to join.
-    public var shownCode: String? { showsCode ? session.pairingCode : nil }
-    public func showCode() { showsCode = true }
-    public func hideCode() { showsCode = false }
+    /// The core still reads the group. This takes a moment and is no problem.
+    public var isCheckingGroup: Bool { session.group?.isUsable == false && groupProblem == nil }
+    public var canAddDevice: Bool { session.group?.isUsable == true }
 
-    public var canJoin: Bool { pairingInput.isComplete && activity.current == nil }
+    public var newcomers: [NewcomerRow] { session.newcomers.map(NewcomerRow.init) }
 
-    /// Returns the box for the next word, or nil while the user still types this one.
-    public func typeWord(_ text: String, in box: Int) -> Int? { pairingInput.type(text, in: box) }
+    /// What the app asks the user now.
+    public var decision: Decision? {
+        // After a yes, the reason stays until the work is done.
+        if activity.current != nil { return nil }
+        if session.isStateDamaged {
+            return Decision(
+                title: "SendCopy cannot open the keys of this device", text: "Start again as a new device? It then has to join its group again. Your history stays.",
+                button: "Start Again"
+            )
+        }
+        return forgetTitle.map { Decision(title: $0, text: "Forget the group only on this device? The other devices show it until one of them removes it.", button: "Forget") }
+    }
 
-    /// The user scanned the QR code of another device.
-    public func scanned(_ text: String) {
-        isScanning = false
-        guard let words = PairingWords(parsing: text) else { return activity.note("This is not a pairing code of SendCopy.") }
-        pairingInput = words
-        joinGroup()
+    /// The relay is away, and leaving the group needs it.
+    public var canForgetGroup: Bool { session.state == .reconnecting && session.group != nil }
+    public func forgetGroup() { forgetTitle = "This works without the relay" }
+
+    public func decide(_ yes: Bool) {
+        if session.isStateDamaged {
+            if yes { activity.run("Connecting…", done: "Connected as a new device.") { [self] in try await session.startAgain() } } else { disconnect() }
+        } else {
+            forgetTitle = nil
+            if yes { activity.run("Leaving the group…", done: "This device has forgotten the group.") { [self] in try await session.forgetGroup() } }
+        }
     }
 
     public func connect() {
-        activity.run("Connecting…", done: "Connected.") { [self] in
-            if usesOwnRelay {
-                try await session.connect(serverInput)
-                // Shows the spelling that the session uses.
-                serverInput = session.settings.ownServer
-            } else { try await session.connect(RelayAddress.sendCopy) }
+        activity.run("Connecting…") { [self] in
+            do { try await session.connect(usesOwnRelay ? serverInput : RelayAddress.sendCopy) } catch {
+                // The user gets a question instead.
+                if session.isStateDamaged { return }
+                throw error
+            }
+            // Shows the spelling that the session uses.
+            if usesOwnRelay { serverInput = session.settings.ownServer }
             onConnected()
+            activity.note("Connected.")
         }
     }
 
     public func disconnect() { activity.run("Disconnecting…", done: "Disconnected.") { [self] in try await session.disconnect() } }
 
-    public func createGroup() {
-        // The code of an earlier group was open, and the one of this group must not open by itself.
-        showsCode = false
-        activity.run("Creating a group…", done: "Scan the QR code of this group with your other device, then accept it here.") { [self] in try await session.createGroup() }
-    }
+    public func createGroup() { activity.run("Creating a group…", done: "Now add your other devices.") { [self] in try await session.createGroup() } }
 
-    public func leaveGroup() { activity.run("Leaving the group…", done: "This device left the group.") { [self] in try await session.leaveGroup() } }
-
-    public func joinGroup() {
-        guard canJoin else { return }
-        let code = pairingInput.code
-        showsCode = false
-        activity.run("Joining the group…") { [self] in
-            let isMember = try await session.joinGroup(code)
-            pairingInput = PairingWords()
-            activity.note(isMember ? "This device joined the group." : "Accept this device on another device of the group.")
+    public func leaveGroup() {
+        activity.run("Leaving the group…") { [self] in
+            do { try await session.leaveGroup() } catch let failure as CoreFailure {
+                return forgetTitle = failure.error.isTemporary ? "The relay did not answer" : "This device could not leave the group"
+            }
+            activity.note("This device left the group.")
         }
     }
 
-    public func cancelJoin() { activity.run("Cancelling…", done: "Request cancelled.") { [self] in try await session.cancelJoin() } }
-
-    /// Lets a device into the group, or refuses it.
-    public func answer(_ id: String, accept: Bool) {
-        // Another member can answer in the moment of the tap.
-        guard let request = session.joinRequests.first(where: { $0.deviceId == id }) else { return activity.note("This request is no longer waiting.") }
-        activity.attempt(done: accept ? "\(request.name) can join now." : "\(request.name) was declined.") { [self] in try await session.answerJoin(request, accept: accept) }
+    /// Takes back that this phone has added a device.
+    public func undoJoin(_ id: String) {
+        guard let device = session.newcomers.first(where: { $0.id == id }) else { return }
+        activity.run("Removing \(device.name)…", done: "\(device.name) was removed.") { [self] in try await session.undoJoin(device) }
     }
+
+    /// The user has seen the new device.
+    public func dismiss(_ id: String) { if let device = session.newcomers.first(where: { $0.id == id }) { session.dismiss(device) } }
 
     public func remove(_ id: String) {
         guard let peer = session.peers.first(where: { $0.id == id }) else { return }

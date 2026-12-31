@@ -8,23 +8,14 @@ public struct KnownRow: Identifiable, Equatable, Sendable {
     public let peer: PeerRow
     public let rule: DeviceRule
     public let tag: String
-    /// Without a one-time code.
-    public let canReceive: Bool
 
     public var id: String { peer.id }
 
     init(_ device: KnownDevice) {
-        let state = switch device.remoteRule {
-        case nil: " · has not saved this device, needs a one-time code"
-        case .oneTimeCode: " · receives only with a one-time code"
-        case _ where !device.isOnline: " · offline"
-        case .ask: " · asks before it receives"
-        case .allow: ""
-        }
-        peer = PeerRow(device.peer, detail: Texts.platform(device.platform) + state)
+        // Only the other device knows whether it has saved this one.
+        peer = PeerRow(device.peer, detail: Texts.platform(device.platform) + (device.isOnline ? "" : " · offline, or it has not saved this device"))
         rule = device.rule
         tag = device.tag
-        canReceive = device.isReachable
     }
 }
 
@@ -69,7 +60,7 @@ public final class KnownModel {
 
     public func save(_ contactId: String) {
         guard let contact = known.contacts.first(where: { $0.id == contactId }) else { return }
-        activity.run("Saving \(contact.name)…", done: "\(contact.name) saved. You can send to it without a code now.") { [known] in try await known.save(contact) }
+        activity.run("Saving \(contact.name)…", done: "\(contact.name) saved.") { [known] in try await known.save(contact) }
     }
 
     /// The suggestion returns with the next one-time code.
@@ -95,7 +86,6 @@ public final class KnownModel {
         change { [known] in if $0.tag != tag { try await known.setTag(tag, of: $0) } }
     }
 
-    /// Gives the device, with its rule and tag, to the other devices of the group.
     public func forget() {
         guard let device = device(openedId) else { return }
         close()
@@ -114,7 +104,7 @@ public final class KnownModel {
         switch rule {
         case .ask: "Ask Before Receiving"
         case .allow: "Always Allow"
-        case .oneTimeCode: "One-Time Code Only"
+        case .deny: "One-Time Code Only"
         }
     }
 }

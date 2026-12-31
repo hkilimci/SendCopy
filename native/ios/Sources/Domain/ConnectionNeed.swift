@@ -6,10 +6,10 @@ public enum BackgroundWork: Sendable {
     case transfer
     /// An offer waits for the user's answer.
     case offer
-    /// Another device can enter our code, or the file of an entered code is on its way.
+    /// Another device can enter our code.
     case oneTimeCode
-    /// A member of a group has to accept this phone, and it joins only while it is connected.
-    case joining
+    /// This phone meets another device. That ends with the connection.
+    case meeting
 }
 
 /// Decides whether the phone needs a connection now. iOS gives a hidden app only a short time, so
@@ -29,17 +29,17 @@ public struct ConnectionNeed: Equatable, Sendable {
     /// - Parameters:
     ///   - jobs: the transfers of the current relay. Others cannot continue on this connection.
     ///   - share: our own one-time code, if there is one.
-    ///   - isJoining: this phone asked to join a group.
+    ///   - isMeeting: this phone meets another device, or waits for one.
     public init(
-        now: Date, isAppVisible: Bool, hasBackgroundTime: Bool = true, isPreparing: Bool = false, jobs: [TransferJob] = [], offers: [IncomingOffer] = [],
-        hasTextOffer: Bool = false, share: OneTimeShare? = nil, consent: ReceiveConsent = ReceiveConsent(), isJoining: Bool = false
+        isAppVisible: Bool, hasBackgroundTime: Bool = true, isPreparing: Bool = false, jobs: [TransferJob] = [], offers: [IncomingOffer] = [],
+        hasTextOffer: Bool = false, share: OneTimeShare? = nil, isMeeting: Bool = false
     ) {
         var work: Set<BackgroundWork> = []
         // A stopped transfer waits for the user and not for the network.
         if isPreparing || jobs.contains(where: { $0.problem == nil }) { work.insert(.transfer) }
         if !offers.isEmpty || hasTextOffer { work.insert(.offer) }
-        if share != nil || consent.awaitsCodeTransfer(now: now) { work.insert(.oneTimeCode) }
-        if isJoining { work.insert(.joining) }
+        if share != nil { work.insert(.oneTimeCode) }
+        if isMeeting { work.insert(.meeting) }
         self.init(isAppVisible: isAppVisible, hasBackgroundTime: hasBackgroundTime, work: work)
     }
 

@@ -4,16 +4,16 @@ import Presentation
 import SwiftUI
 import UIKit
 
-/// One box for each word of a pairing code.
+/// One box for each word of a group.
 struct WordBoxes: View {
-    let devices: DevicesModel
+    let model: MeetingModel
     @State private var fields = WordFields()
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(spacing: 10), count: size.isAccessibilitySize ? 1 : 2), spacing: 10) {
             ForEach(0..<PairingWords.count, id: \.self) { box in
-                WordBox(box: box, word: devices.pairingInput.words[box], devices: devices, fields: fields)
+                WordBox(box: box, word: model.words.words[box], model: model, fields: fields)
                     .padding(.horizontal, 12).background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 10))
             }
         }
@@ -43,10 +43,10 @@ private final class WordField: UITextField {
 private struct WordBox: UIViewRepresentable {
     let box: Int
     let word: String
-    let devices: DevicesModel
+    let model: MeetingModel
     let fields: WordFields
 
-    func makeCoordinator() -> Coordinator { Coordinator(box: box, devices: devices, fields: fields) }
+    func makeCoordinator() -> Coordinator { Coordinator(box: box, model: model, fields: fields) }
 
     func makeUIView(context: Context) -> WordField {
         let field = WordField()
@@ -76,25 +76,25 @@ private struct WordBox: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextFieldDelegate {
         private let box: Int
-        private let devices: DevicesModel
+        private let model: MeetingModel
         private let fields: WordFields
 
-        init(box: Int, devices: DevicesModel, fields: WordFields) {
+        init(box: Int, model: MeetingModel, fields: WordFields) {
             self.box = box
-            self.devices = devices
+            self.model = model
             self.fields = fields
         }
 
         @objc func changed(_ field: UITextField) {
-            let next = devices.typeWord(field.text ?? "", in: box)
-            field.text = devices.pairingInput.words[box]
+            let next = model.typeWord(field.text ?? "", in: box)
+            field.text = model.words.words[box]
             if let next { fields.open(next) }
         }
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
-            if let empty = devices.pairingInput.words.firstIndex(of: "") { fields.open(empty) } else {
+            if let empty = model.words.words.firstIndex(of: "") { fields.open(empty) } else {
                 field.resignFirstResponder()
-                devices.joinGroup()
+                model.join()
             }
             return false
         }

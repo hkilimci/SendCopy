@@ -30,6 +30,9 @@ private final class Stage {
     private let core = FakeCore()
     private let folder = TemporaryFolder()
     private let secrets = MemorySecrets()
+    /// Devices outside of the group, as JSON.
+    private var saved: [String] = []
+    private var contacts: [String] = []
 
     init(page: String) {
         self.page = page
@@ -41,6 +44,7 @@ private final class Stage {
     }
 
     func prepare() async {
+        playMeetings()
         guard page != "welcome", page != "failed" else { return }
         do {
             try await until("start") { host.model != nil }
@@ -53,22 +57,45 @@ private final class Stage {
             case "devices":
                 try await join(model)
                 try await fillDevices(model)
-            case "devices-waiting":
-                // The request of an earlier start.
-                secrets.write("joining:https://relay.example", Data("river-stone-cloud-lamp".utf8))
-                core.answer("join_state", #"{"state":"pending"}"#)
+            case "devices-problem":
+                core.show(group: FakeCore.group(warning: #"{"deviceName":"\#(Self.name("MacBook Pro"))"}"#))
                 try await connect(model)
-                try await until("request") { model.devices.group == .waiting }
-            case "code":
+            case "join-waiting", "join-number", "join-confirm", "join-finishing":
+                try await connect(model)
+                let more = page == "join-number" ? #","number":"468975""# : ""
+                meet(["join-waiting": "waiting", "join-number": "show-number", "join-confirm": "confirm"][page] ?? "finishing", "join", "guest", more)
+                try await until("meeting") { model.meetings.current(.join) != nil }
+            case "add-number":
                 try await join(model)
-                model.devices.showCode()
+                meet("enter-number", "join", "host", #","deviceName":"\#(Self.name("Tablet"))""#)
+                try await until("meeting") { model.meetings.current(.join) != nil }
+            case "file-number":
+                try await connect(model)
+                meet("show-number", "transfer", "guest", #","number":"468975""#)
+                try await until("meeting") { model.meetings.current(.transfer) != nil }
+            case "devices-lost":
+                try await join(model)
+                core.emit("core-offline")
+                try await until("outage") { model.devices.canForgetGroup }
+            case "damaged":
+                core.fail("connect", "rejected", "state_damaged")
+                show(.devices, model)
+                model.devices.usesOwnRelay = true
+                model.devices.serverInput = "https://relay.example"
+                model.devices.connect()
+            case "code", "code-request":
+                try await join(model)
+                if page == "code-request" { core.answer("join_requests", #"[{"meetingId":"tablet"}]"#) }
+                model.meetings.showGroup()
+                core.emit("requests-changed")
+                try await until("code") { model.meetings.groupCode != nil && model.meetings.requests.isEmpty == (page == "code") }
             case "known":
                 try await join(model)
                 try await fillDevices(model)
                 model.known.open("office")
             case "scan-refused", "scan-missing":
                 try await connect(model)
-                model.devices.isScanning = true
+                model.meetings.isScanning = true
             case "transfers-empty": show(.transfers, model)
             case "transfers":
                 try await join(model)
@@ -107,30 +134,100 @@ private final class Stage {
     }
 
     private func join(_ model: AppModel) async throws {
+        core.show(group: group())
         try await connect(model)
-        _ = model.devices.typeWord("river stone cloud lamp", in: 0)
-        model.devices.joinGroup()
-        try await until("group") { model.devices.group != .none && model.activity.current == nil }
+    }
+
+    private func group(_ more: [String] = []) -> String {
         // Apple does not accept other phones in the pictures of the App Store.
         let others = Self.isStore
-            ? [device("ipad", "iPad", "ios", true), device("mini", "Mac mini", "macos", false)]
-            : [device("android", "Pixel", "android", true), device("pc", "PC", "windows", false)]
-        core.emit("devices-updated", #"{"devices":[\#(([device("mac", Self.name("MacBook Pro"), "macos", true)] + others).joined(separator: ","))]}"#)
-        try await until("devices") { if case .member(let peers) = model.devices.group { peers.count == 3 } else { false } }
+            ? [FakeCore.device("ipad", "iPad", "ios"), FakeCore.device("mini", "Mac mini", "macos", false)]
+            : [FakeCore.device("android", "Pixel", "android"), FakeCore.device("pc", "PC", "windows", false)]
+        return FakeCore.group(([FakeCore.device("mac", Self.name("MacBook Pro"), "macos")] + others + more).joined(separator: ","))
     }
 
-    /// A join request, a device to save, and one known device for each rule.
+    /// A join request, a new device, a device to save, and one known device for each rule.
     private func fillDevices(_ model: AppModel) async throws {
-        func known(_ id: String, _ name: String, _ more: String) -> String { #"{"knownDeviceId":"\#(id)","knownDeviceName":"\#(name)","knownDevicePlatform":"\#(Self.isStore ? "macos" : "windows")","isConnected":true,"action":"ask"\#(more)}"# }
-        core.answer("join_requests", #"[{"deviceId":"tablet","deviceName":"\#(Self.isStore ? "iPad Air" : Self.name("Tablet"))","platform":"\#(Self.isStore ? "ios" : "android")"}]"#)
-        core.answer("contacts", #"[{"deviceId":"laptop","deviceName":"\#(Self.isStore ? "MacBook Air" : Self.name("Laptop"))","platform":"\#(Self.isStore ? "macos" : "linux")","fingerprint":"f","metAt":"1"}]"#)
-        core.answer("known_devices", "[\(known("office", "Office", #","remoteAction":"allow","tag":"Work""#)),\(known("home", "Home", #","remoteAction":"oneTimeCode","tag":"Family""#)),\(known("new", "New", ""))]")
-        core.emit("join-requests-changed")
-        core.emit("known-devices-changed")
-        try await until("known devices") { model.known.rows.count == 3 && model.known.suggestions.count == 1 && model.devices.requests.count == 1 }
+        func known(_ id: String, _ name: String, _ isOnline: Bool, _ rule: String, _ tag: String) -> String {
+            FakeCore.device(id, name, Self.isStore ? "macos" : "windows", isOnline, #","rule":"\#(rule)","tag":"\#(tag)""#)
+        }
+        core.answer("join_requests", #"[{"meetingId":"tablet"}]"#)
+        saved = [known("office", "Office", true, "allow", "Work"), known("home", "Home", false, "ask", "Family"), known("new", "New", false, "deny", "")]
+        contacts = [FakeCore.device("laptop", Self.isStore ? "MacBook Air" : Self.name("Laptop"), Self.isStore ? "macos" : "linux")]
+        showDevices()
+        core.emit("requests-changed")
+        if !Self.isStore {
+            core.emit("member-added", #"{"deviceId":"android","deviceName":"Pixel","addedBy":null}"#)
+            core.emit("member-added", #"{"deviceId":"pc","deviceName":"PC","addedBy":"\#(Self.name("MacBook Pro"))"}"#)
+        }
+        try await until("known devices") {
+            model.known.rows.count == 3 && model.known.suggestions.count == 1 && model.meetings.requests.count == 1 && model.devices.newcomers.count == (Self.isStore ? 0 : 2)
+        }
     }
 
-    private func device(_ id: String, _ name: String, _ platform: String, _ isOnline: Bool) -> String { #"{"deviceId":"\#(id)","deviceName":"\#(name)","platform":"\#(platform)","isConnected":\#(isOnline)}"# }
+    private func showDevices(_ more: String...) { core.show(group: group(more), saved: saved, contacts: contacts) }
+
+    private func meet(_ stage: String, _ purpose: String, _ role: String, _ more: String = "") {
+        let data = #"{"stage":"\#(stage)","purpose":"\#(purpose)","role":"\#(role)"\#(more)}"#
+        core.answer("meeting", ["done", "failed"].contains(stage) ? "null" : data)
+        core.emit("meeting", data)
+    }
+
+    /// The core for people who use the screens: the other device answers at once, and the right number is 123456.
+    private func playMeetings() {
+        core.answer("show_group_code", #"{"qr":"SENDCOPY1:\#(String(repeating: "mQ7x", count: 40))","code":"river-stone-cloud-lamp","validitySeconds":120}"#)
+        core.answer("create_one_time_code", #"{"code":"123456","qr":"SENDCOPY1:\#(String(repeating: "mQ7x", count: 40))","validitySeconds":120}"#)
+        core.answer("enter_code") { [self] _ in
+            meet("show-number", "join", "guest", #","number":"123456""#)
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                meet("confirm", "join", "guest")
+            }
+            return .null
+        }
+        core.answer("confirm_number") { [self] _ in
+            showDevices()
+            meet("done", "join", "guest", #","deviceId":"mac","deviceName":"MacBook Pro","platform":"macos""#)
+            return .null
+        }
+        core.answer("open_request") { [self] _ in
+            core.answer("join_requests", "[]")
+            meet("enter-number", "join", "host", #","deviceName":"Tablet""#)
+            return .null
+        }
+        core.answer("enter_number") { [self] request in
+            guard request["number"].text == "123456" else {
+                meet("failed", "join", "host", #","reason":"wrong_number","message":"The numbers are not the same.""#)
+                return .null
+            }
+            showDevices(FakeCore.device("tablet", "Tablet", "android"))
+            core.emit("member-added", #"{"deviceId":"tablet","deviceName":"Tablet","addedBy":null}"#)
+            meet("done", "join", "host", #","deviceId":"tablet","deviceName":"Tablet","platform":"android""#)
+            return .null
+        }
+        core.answer("cancel_meeting") { [self] _ in
+            meet("failed", "join", "host", #","reason":"cancelled","message":"Cancelled.""#)
+            return .null
+        }
+        core.answer("undo_join") { [self] _ in
+            showDevices()
+            return .null
+        }
+        core.answer("forget_group") { [core] _ in
+            core.show()
+            return .null
+        }
+        core.answer("forget_device") { [self] _ in
+            saved = []
+            showDevices()
+            return .null
+        }
+        core.answer("update_device") { [self] request in
+            saved = [FakeCore.device("office", "Office", "windows", true, #","rule":"\#(request["rule"].text ?? "allow")","tag":"\#(request["tag"].text ?? "Work")""#)]
+            showDevices()
+            return .null
+        }
+    }
 
     private static let longName = "A very long file name of a yearly report that nobody can read in one line 2026.pdf"
 
@@ -165,43 +262,41 @@ private final class Stage {
 
     /// Two offers, a text offer, two stopped transfers and our own code.
     private func fillTransfers(_ model: AppModel) async throws {
-        func offer(_ id: Int, _ name: String) -> String {
-            #"{"transferId":"00000000-0000-0000-0000-00000000000\#(id)","fileName":"\#(name)","fileSize":1536,"senderDeviceId":"mac","senderDeviceName":"MacBook Pro of a person with a long name","route":"paired"}"#
+        func offer(_ id: Int, _ name: String, _ content: String = "file") -> String {
+            #"{"transferId":"00000000-0000-0000-0000-00000000000\#(id)","fileName":"\#(name)","fileSize":1536,"senderDeviceId":"mac","senderDeviceName":"MacBook Pro of a person with a long name","content":"\#(content)","needsApproval":true}"#
         }
-        core.fail("receive_resumable_file", "io")
-        core.answer("create_one_time_file", #"{"code":"123456","validitySeconds":600}"#)
-        core.answer("pending_offers", "[\(offer(1, "first.pdf")),\(offer(2, "second.pdf")),\(offer(3, Self.longName)),\(offer(4, TransferJob.bundleName)),\(offer(5, Self.longName))]")
-        core.emit("transfer-v2-offers")
-        core.emit("clipboard-incoming", #"{"clipboardTransferId":"7","text":"Meet me at the station at ten.","from":{"deviceName":"Mac"}}"#)
+        core.fail("receive_file", "io")
+        core.answer("pending_offers", "[\(offer(1, "first.pdf")),\(offer(2, "second.pdf")),\(offer(3, Self.longName)),\(offer(4, "", "clipboard")),\(offer(5, Self.longName))]")
+        core.emit("offers-changed")
+        core.emit("text-waiting", #"{"messageId":"7","deviceId":"mac","deviceName":"Mac","text":"Meet me at the station at ten."}"#)
         try await until("offers") { model.transfers.incomingCount == 6 }
         let offers = model.transfers.offers
         for offer in offers.prefix(2) + offers.suffix(1) { model.transfers.accept(offer.id) }
-        try await until("stopped transfers") { model.transfers.stoppedCount == 3 }
+        try await until("stopped transfers") { model.transfers.stopped.count == 3 }
         model.transfers.discard(offers[4].id)
         model.send.begin(ClipEntry(text: "Sent before", origin: "", now: Date()))
         model.send.send(to: "mac")
         try await until("recent transfers") { model.transfers.recent.count == 2 && model.activity.current == nil }
         model.send.begin(ClipEntry(text: "Shared by code", origin: "", now: Date()))
         model.send.sendByCode()
-        try await until("code") { model.transfers.share != nil }
+        try await until("code") { model.meetings.share != nil }
     }
 
     /// Two files and a text that arrive, a text that was sent, and our own code.
     private func fillStoreTransfers(_ model: AppModel) async throws {
         func offer(_ id: Int, _ name: String, _ size: Int) -> String {
-            #"{"transferId":"00000000-0000-0000-0000-00000000000\#(id)","fileName":"\#(name)","fileSize":\#(size),"senderDeviceId":"mac","senderDeviceName":"MacBook Pro","route":"paired"}"#
+            #"{"transferId":"00000000-0000-0000-0000-00000000000\#(id)","fileName":"\#(name)","fileSize":\#(size),"senderDeviceId":"mac","senderDeviceName":"MacBook Pro","content":"file","needsApproval":true}"#
         }
         let isTurkish = Locale.preferredLanguages.first?.hasPrefix("tr") == true
-        core.answer("create_one_time_file", #"{"code":"123456","validitySeconds":600}"#)
         core.answer("pending_offers", "[\(offer(1, isTurkish ? "Proje özeti.pdf" : "Project brief.pdf", 2_480_000)),\(offer(2, isTurkish ? "Tasarımlar.zip" : "Design assets.zip", 18_600_000))]")
-        core.emit("transfer-v2-offers")
-        core.emit("clipboard-incoming", #"{"clipboardTransferId":"7","text":"\#(isTurkish ? "Saat onda istasyonda buluşalım." : "Meet me at the station at ten.")","from":{"deviceName":"MacBook Pro"}}"#)
+        core.emit("offers-changed")
+        core.emit("text-waiting", #"{"messageId":"7","deviceId":"mac","deviceName":"MacBook Pro","text":"\#(isTurkish ? "Saat onda istasyonda buluşalım." : "Meet me at the station at ten.")"}"#)
         try await until("offers") { model.transfers.incomingCount == 3 }
         model.send.begin(ClipEntry(text: isTurkish ? "Akşam görüşürüz!" : "See you this evening!", origin: "", now: Date()))
         model.send.send(to: "mac")
         try await until("recent transfers") { model.transfers.recent.count == 1 && model.activity.current == nil }
         model.send.begin(ClipEntry(text: isTurkish ? "Toplantı notları" : "Meeting notes", origin: "", now: Date()))
         model.send.sendByCode()
-        try await until("code") { model.transfers.share != nil }
+        try await until("code") { model.meetings.share != nil }
     }
 }

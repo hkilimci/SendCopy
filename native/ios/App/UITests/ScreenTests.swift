@@ -14,20 +14,27 @@ final class ScreenTests: XCTestCase {
     }
 
     func testUsualText() { everyPage("usual") }
-    func testLargestTextInTheDark() {
+    // Two tests, because each has only 20 minutes, and with the largest text the pages are long.
+    func testLargestTextInTheDark() { largestText(Self.pages.keys.filter { !Self.meetingPages.contains($0) }) }
+    func testLargestTextOfMeetingsInTheDark() { largestText(Self.meetingPages) }
+
+    private func largestText(_ pages: [String]) {
         XCUIDevice.shared.appearance = .dark
         largeLetters = true
-        everyPage("largest", textSize: "UICTContentSizeCategoryAccessibilityXXXL")
-    }
-    func testTurnedPhone() {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        everyPage("turned", pages: ["welcome", "history", "devices", "devices-no-group", "code", "transfers", "send"])
+        everyPage("largest", textSize: "UICTContentSizeCategoryAccessibilityXXXL", pages: pages.sorted())
     }
 
+    func testTurnedPhone() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        everyPage("turned", pages: ["welcome", "history", "devices", "devices-no-group", "join-number", "add-number", "code", "transfers", "send"])
+    }
+
+    private static let meetingPages = ["join-waiting", "join-number", "join-confirm", "join-finishing", "add-number", "file-number", "code", "code-request", "damaged"]
     private static let pages = [
         // The page, and what is on it when it is ready.
-        "welcome": "connect", "failed": "retryStart", "history-empty": "paste", "history": "item", "devices-offline": "setUp", "devices-no-group": "word1", "devices": "acceptJoin",
-        "devices-waiting": "cancelJoin", "code": "pairingCode", "known": "closeKnown", "scan-refused": "openSettings", "scan-missing": "cameraProblem",
+        "welcome": "connect", "failed": "retryStart", "history-empty": "paste", "history": "item", "devices-offline": "setUp", "devices-no-group": "scan", "devices": "openJoin",
+        "devices-problem": "groupProblem", "join-waiting": "cancelMeeting", "join-number": "meetingNumber", "join-confirm": "confirmNumber", "join-finishing": "meetingTitle",
+        "add-number": "numberInput", "file-number": "meetingNumber", "damaged": "Start Again", "devices-lost": "forgetGroup", "code": "groupWords", "code-request": "openJoin", "known": "closeKnown", "scan-refused": "openSettings", "scan-missing": "cameraProblem",
         "transfers-empty": "pick", "transfers": "acceptText", "settings-offline": "connect", "settings": "disconnect", "send": "sendTo",
     ]
 
@@ -104,7 +111,7 @@ final class ScreenTests: XCTestCase {
     }
 
     /// iOS draws a sheet that is not as high as the screen a little smaller, and the audit then takes each of its texts for cut off.
-    private static let lowSheets: Set = ["code", "send"]
+    private static let lowSheets: Set = ["code", "code-request", "send"]
     /// A text that fits with the largest letters fits with all others. With usual letters the audit also names texts that are complete.
     private var largeLetters = false
 

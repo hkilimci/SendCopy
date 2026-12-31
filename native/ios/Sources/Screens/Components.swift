@@ -151,6 +151,17 @@ extension View {
     }
 }
 
+extension View {
+    /// Asks what only the user can decide. iOS shows no question under an open sheet, so it waits until this view is on top.
+    func decision(_ devices: DevicesModel, isOnTop: Bool = true) -> some View {
+        let decision = isOnTop ? devices.decision : nil
+        return alert(decision?.title ?? "", isPresented: Binding { decision != nil } set: { _ in }, presenting: decision) { asked in
+            Button(asked.button, role: .destructive) { devices.decide(true) }
+            Button("Cancel", role: .cancel) { devices.decide(false) }
+        } message: { Text($0.text) }
+    }
+}
+
 /// A device in a circle. A green dot means that it can receive now, and the text next to it says the same.
 struct DeviceIcon: View {
     let peer: PeerRow

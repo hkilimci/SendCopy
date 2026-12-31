@@ -15,7 +15,7 @@ final class ScreenshotTests: XCTestCase {
                 XCTAssertTrue(app.descendants(matching: .any).matching(identifier: ready).firstMatch.waitForExistence(timeout: 20))
             }
             if page == "devices" {
-                XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "showCode").firstMatch.waitForExistence(timeout: 20))
+                XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "addDevice").firstMatch.waitForExistence(timeout: 20))
             }
             // Demo data is populated asynchronously by ScreenHost.
             if page == "history" || page == "transfers" {

@@ -37,30 +37,28 @@ struct StorageTests {
     /// iOS deletes the folder of a deleted app, but not its Keychain.
     @Test func reinstalledAppStartsNew() throws {
         _ = try open()
-        let identity = try DeviceIdentity.loadOrCreate(secrets) { Data(count: 32) }
-        secrets.write("pairing:x", Data([1]))
+        let seed = try Seed.loadOrCreate(secrets) { Data(repeating: 1, count: 32) }
         _ = try open()
-        #expect(try DeviceIdentity.loadOrCreate(secrets) { Data(count: 32) }.id == identity.id)
+        #expect(try Seed.loadOrCreate(secrets) { Data(count: 32) }.bytes == seed.bytes)
         try FileManager.default.removeItem(at: folder["data"])
         _ = try open()
         #expect(Set(secrets.values.keys) == ["vault-key"])
     }
 
-    @Test func identityIsCreatedOnceAndDoesNotShowItsSeed() throws {
+    @Test func seedIsCreatedOnceAndIsNotShown() throws {
         struct Second: Error {}
-        let seed = Data(repeating: 171, count: 32)
-        let identity = try DeviceIdentity.loadOrCreate(secrets) { seed }
-        let again = try DeviceIdentity.loadOrCreate(secrets) { throw Second() }
-        #expect(identity.id == again.id && again.seed == seed)
+        let bytes = Data(repeating: 171, count: 32)
+        let seed = try Seed.loadOrCreate(secrets) { bytes }
+        #expect(try Seed.loadOrCreate(secrets) { throw Second() }.bytes == bytes && secrets.values["device-seed"] == bytes)
         var output = ""
-        dump(identity, to: &output)
-        #expect(!output.contains("seed") && "\(identity)" == "DeviceIdentity(\(identity.id))")
+        dump(seed, to: &output)
+        #expect(!output.contains("171") && !output.contains("bytes") && "\(seed)" == "Seed")
     }
 
-    @Test(arguments: [#"{"id":"x","seed":"AQ=="}"#, #"{"id":"private-id","seed":"#, ""])
-    func damagedIdentityIsReportedWithoutItsContent(content: String) {
-        secrets.write("identity", Data(content.utf8))
-        #expect(throws: SessionError("The saved identity is not valid.")) { try DeviceIdentity.loadOrCreate(secrets) { Data(count: 32) } }
+    @Test func damagedSeedIsNotReplaced() {
+        secrets.write("device-seed", Data([1]))
+        #expect(throws: SessionError("The key of this device is not valid.")) { try Seed.loadOrCreate(secrets) { Data(count: 32) } }
+        #expect(secrets.values["device-seed"] == Data([1]))
     }
 
     @Test func onlyWorkFoldersAreDeleted() throws {
@@ -81,7 +79,8 @@ struct StorageTests {
         let vault = try open()
         try vault.save("a", Data([1]))
         try FileManager.default.createSymbolicLink(at: folder["link"], withDestinationURL: folder["data"])
-        for own in ["data/a.enc", "data/../data/a.enc", "link/a.enc"] { #expect(vault.holds(folder[own]), "\(own)") }
+        _ = folder.write("data/core/state.sealed")
+        for own in ["data/a.enc", "data/../data/a.enc", "link/a.enc", "data/core/state.sealed"] { #expect(vault.holds(folder[own]), "\(own)") }
         #expect(!vault.holds(folder["other"]) && !vault.holds(folder["database/x"]))
     }
 
@@ -140,11 +139,11 @@ struct StorageTests {
     }
 
     @Test func transfersReturnWithEveryField() throws {
-        var job = TransferJob(server: "s", direction: .receive, path: "p", name: "n", peerId: "x", peerName: "X", started: Date(), route: .oneTime, oneTimeCode: "123456", offer: "{}")
+        var job = TransferJob(server: "s", direction: .receive, path: "p", name: "n", peerId: "x", peerName: "X", started: Date(), isClipboard: true, isOneTime: true)
         job.stored = StoredFile(path: "n")
         job.isSaved = true
-        try open().save("transfers", value: [job.stopped("why")])
-        #expect(try open().load("transfers", as: [TransferJob].self) == [job.stopped("why")])
+        try open().save("open-transfers", value: [job.stopped("why")])
+        #expect(try open().load("open-transfers", as: [TransferJob].self) == [job.stopped("why")])
     }
 
     @Test func closedConnectionDoesNotEndTheApp() throws {

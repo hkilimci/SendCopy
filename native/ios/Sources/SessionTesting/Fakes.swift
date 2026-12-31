@@ -91,7 +91,7 @@ public final class TestFiles: PhoneFiles {
     }
 }
 
-/// A core whose answers the test decides. Commands without an answer return null.
+/// A core whose answers the test decides. Commands without an answer return null, or say that there is nothing.
 @MainActor
 public final class FakeCore: Core {
     public typealias Answer = @MainActor (JSON) async throws -> JSON
@@ -103,8 +103,14 @@ public final class FakeCore: Core {
     public private(set) var connections = 0
     public private(set) var servers: [String] = []
     public private(set) var names: [String] = []
+    /// Whether each connection started again as a new device.
+    public private(set) var resets: [Bool] = []
+    public private(set) var folders: [URL] = []
+    public private(set) var lanes: [String: Set<CoreLane>] = [:]
     private let cancelledIds = Locked<[String]>([])
     private let closed = Locked(false)
+    /// False while the core has not started the transfers.
+    nonisolated public let isRunning = Locked(true)
     private let running = Locked<[String: RunProgress]>([:])
 
     nonisolated public init() {}
@@ -126,15 +132,33 @@ public final class FakeCore: Core {
         if listeners.isEmpty { events.append(event) } else { listeners.removeFirst().resume(returning: event) }
     }
 
-    public func connect(server: String, identity: DeviceIdentity, deviceName: String) async throws {
+    /// What the core says about devices from now on. The parts are JSON.
+    public func show(group: String = "null", saved: [String] = [], contacts: [String] = []) {
+        answer("devices", #"{"device":{},"group":\#(group),"saved":[\#(saved.joined(separator: ","))],"contacts":[\#(contacts.joined(separator: ","))]}"#)
+        emit("devices-changed")
+    }
+
+    nonisolated public static func group(_ members: String..., words: String = "river-stone-cloud-lamp", isStopped: Bool = false, warning: String = "null") -> String {
+        #"{"pairingCode":"\#(words)","isStopped":\#(isStopped),"warning":\#(warning),"members":[\#(members.joined(separator: ","))]}"#
+    }
+
+    /// `more` begins with a comma.
+    nonisolated public static func device(_ id: String, _ name: String, _ platform: String, _ isOnline: Bool = true, _ more: String = "") -> String {
+        #"{"deviceId":"\#(id)","deviceName":"\#(name)","platform":"\#(platform)","isConnected":\#(isOnline)\#(more)}"#
+    }
+
+    public func connect(_ settings: ConnectionSettings) async throws {
         connections += 1
-        servers.append(server)
-        names.append(deviceName)
+        servers.append(settings.server)
+        names.append(settings.deviceName)
+        resets.append(settings.reset)
+        folders.append(settings.folder)
         _ = try await answers["connect"]?(.null)
     }
 
     public func call(_ request: JSON, on lane: CoreLane) async throws -> JSON {
         calls.append(request)
+        lanes[request["op"].text ?? "", default: []].insert(lane)
         await Task.yield()
         switch request["op"].text {
         case "next_event":
@@ -143,16 +167,23 @@ public final class FakeCore: Core {
             return try await withCheckedThrowingContinuation { listeners.append($0) }
         case "disconnect":
             stopListeners()
-            return .null
+            return try await answers["disconnect"]?(request) ?? .null
         case let op?:
             if let answer = answers[op] { return try await answer(request) }
             if op == "pack_clipboard_bundle", let path = request["destination"].text { try Data("bundle".utf8).write(to: URL(fileURLWithPath: path)) }
-            return op == "pending_offers" ? .array([]) : .null
+            return switch op {
+            case "pending_offers", "join_requests": .array([])
+            case "send_text_to_group": .array([.object(["deviceId": "mac", "state": "received"])])
+            default: .null
+            }
         case nil: return .null
         }
     }
 
-    nonisolated public func cancel(_ transferId: String) { cancelledIds.change { $0.append(transferId) } }
+    nonisolated public func cancel(_ transferId: String) -> Bool {
+        cancelledIds.change { $0.append(transferId) }
+        return isRunning.value
+    }
     nonisolated public func progress() -> [String: RunProgress] { running.value }
     nonisolated public func close() {
         closed.value = true

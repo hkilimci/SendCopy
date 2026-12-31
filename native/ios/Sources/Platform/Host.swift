@@ -120,8 +120,8 @@ public final class Host {
             model.tick()
             let isMoving = progress.follow(model.transfers.rows, shares: model.transfers.shares, now: Date())
             time.follow(isMoving ? progress : nil)
-            // The lock hides the app, and then iOS may stop a long transfer.
-            UIApplication.shared.isIdleTimerDisabled = isMoving && isVisible
+            // The lock hides the app, and then iOS may stop a long transfer or a meeting with another device.
+            UIApplication.shared.isIdleTimerDisabled = isVisible && (isMoving || model.needsScreen)
             notifications.show(model.alerts.current)
             if !isVisible, time.isEnding { await pause() }
             guard isVisible || model.needsBackgroundTime else { break }

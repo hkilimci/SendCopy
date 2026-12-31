@@ -9,8 +9,7 @@
 /* Begin PBXBuildFile section */
 		C473DFC77EB7857897E4E932 /* SendCopyKit in Frameworks */ = {isa = PBXBuildFile; productRef = C93FDB54A249A09EF69701A2 /* SendCopyKit */; };
 		A3B60F67DF16562D47843BFC /* ShareKit in Frameworks */ = {isa = PBXBuildFile; productRef = 60ED9DD95DFA855C27B92F35 /* ShareKit */; };
-		2812E5834F91140238452EBF /* SendCopyKit in Frameworks */ = {isa = PBXBuildFile; productRef = E1E3355FFD41C0A915CB230F /* SendCopyKit */; };
-		45D2893328A127BD32209973 /* SessionTesting in Frameworks */ = {isa = PBXBuildFile; productRef = 6A70B18BD764E2ECC40FAD96 /* SessionTesting */; };
+		2812E5834F91140238452EBF /* ScreenHostKit in Frameworks */ = {isa = PBXBuildFile; productRef = E1E3355FFD41C0A915CB230F /* ScreenHostKit */; };
 		112A964F755BC7D518D7608D /* SendCopyKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9A07E0C814F53A9A712050EA /* SendCopyKit */; };
 		7A10C11654B0FFAB0C2AEE23 /* SessionTesting in Frameworks */ = {isa = PBXBuildFile; productRef = 1A35947086BA7D54C8C459A0 /* SessionTesting */; };
 		0A3E8371264745D6E88CBD2C /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 718FC1B8E996A0E84D35B580 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -119,8 +118,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				2812E5834F91140238452EBF /* SendCopyKit in Frameworks */,
-				45D2893328A127BD32209973 /* SessionTesting in Frameworks */,
+				2812E5834F91140238452EBF /* ScreenHostKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -236,8 +234,7 @@
 			);
 			name = ScreenHost;
 			packageProductDependencies = (
-				E1E3355FFD41C0A915CB230F /* SendCopyKit */,
-				6A70B18BD764E2ECC40FAD96 /* SessionTesting */,
+				E1E3355FFD41C0A915CB230F /* ScreenHostKit */,
 			);
 			productName = ScreenHost;
 			productReference = 6970494AE3BADFC4FB7A4022 /* ScreenHost.app */;
@@ -680,13 +677,9 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = ShareKit;
 		};
-		E1E3355FFD41C0A915CB230F /* SendCopyKit */ = {
+		E1E3355FFD41C0A915CB230F /* ScreenHostKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = SendCopyKit;
-		};
-		6A70B18BD764E2ECC40FAD96 /* SessionTesting */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = SessionTesting;
+			productName = ScreenHostKit;
 		};
 		9A07E0C814F53A9A712050EA /* SendCopyKit */ = {
 			isa = XCSwiftPackageProductDependency;

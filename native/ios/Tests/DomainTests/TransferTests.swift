@@ -32,19 +32,37 @@ struct TransferTests {
 
     @Test func uncertainDeliveryKeepsTheId() throws { #expect(try held(outcome(send, "delivery_unknown")).id == send.id) }
 
-    @Test(arguments: ["declined", "peer_cancelled", "not_accepted", "expired", "unavailable"])
+    @Test(arguments: ["declined", "peer_cancelled", "not_accepted", "expired", "unavailable", "removed"])
     func closedTransferNeedsANewIdToSendAgain(reason: String) throws {
         let next = try held(outcome(send, "rejected", reason))
         #expect(next.id != send.id && next.problem == "why" && next.path == send.path)
         #expect(outcome(receive, "rejected", reason) == .drop("a.txt: why", TransferEnd(.failed, "why")))
     }
 
-    @Test func usedCodeCannotSendAgain() {
-        let shared = OneTimeShare(code: "123456", expires: Self.start, title: "a.txt", server: "s", path: "p", name: "a.txt").claimed(by: "x", name: "Mac", now: Self.start)
+    @Test func fileThatIsNotTheOfferedOneNeedsANewIdToSendAgain() throws {
+        for (code, reason) in [("integrity", nil), ("rejected", "conflict")] as [(String, String?)] {
+            let next = try held(outcome(send, code, reason))
+            #expect(next.id != send.id && next.problem == "why")
+            #expect(try held(outcome(receive, code, reason)) == receive.stopped("why"))
+        }
+    }
+
+    private func share(isClipboard: Bool = false) -> OneTimeShare {
+        OneTimeShare(code: "123456", qr: "SENDCOPY1:x", expires: Self.start, title: "title", server: "s", path: "p", name: "a.txt", isClipboard: isClipboard)
+    }
+
+    @Test func usedCodeCannotSendAgain() throws {
+        let shared = share().transfer(to: "x", name: "Mac", now: Self.start)
         func failed(_ problem: String) -> TransferOutcome { .drop("a.txt: \(problem)", TransferEnd(.failed, problem)) }
-        #expect(outcome(shared, "rejected", "declined") == failed("why Create a new code to send it again."))
-        #expect(outcome(shared, "rejected", "claim_unavailable") == failed("The code has ended. Create a new code to send it again."))
+        for reason in ["declined", "removed", "not_accepted"] { #expect(outcome(shared, "rejected", reason) == failed("why Create a new code to send it again.")) }
+        #expect(outcome(shared, "integrity") == failed("why Create a new code to send it again."))
+        // The app was closed before the other device heard of the file.
+        for reason in ["claim_unavailable", "not_authorized", "unknown_device"] {
+            #expect(outcome(shared, "rejected", reason) == failed("The code has ended. Create a new code to send it again."))
+        }
         #expect(outcome(shared, "disconnected") == .wait)
+        // The ID still works, so nothing new is needed.
+        #expect(try held(outcome(shared, "rejected", "relay_full")).id == shared.id && held(outcome(shared, "delivery_unknown")).id == shared.id)
     }
 
     @Test func savedContentIsNeverReportedAsFailed() throws {
@@ -76,17 +94,17 @@ struct TransferTests {
         #expect(list.count == 50 && list[0].id == "7" && list[0].note == "why" && list.count { $0.id == "7" } == 1)
     }
 
-    @Test(arguments: ["integrity", "io", "anything new"])
+    @Test(arguments: ["io", "invalid_input", "anything new"])
     func otherErrorsWaitForTheUser(code: String) throws {
         #expect(try held(outcome(send, code)) == send.stopped("why"))
         #expect(try held(outcome(receive, "rejected", "destination_exists")) == receive.stopped("why"))
     }
 
     @Test func offerBecomesATransferWithTheSameId() {
-        let offer = IncomingOffer(id: "id", fileName: TransferJob.bundleName, fileSize: 1, senderId: "x", senderName: "Mac", route: .known, raw: "{}")
+        let offer = IncomingOffer(id: "id", fileName: "name", fileSize: 1, senderId: "x", senderName: "Mac", isClipboard: true)
         let job = TransferJob(receiving: offer, server: "s", path: "p", now: Self.start)
-        #expect([job.id, job.peerId, job.peerName, job.offer, job.title] == ["id", "x", "Mac", "{}", "Clipboard"])
-        #expect(job.direction == .receive && job.route == .known)
+        #expect([job.id, job.peerId, job.peerName, job.name, job.title] == ["id", "x", "Mac", "name", "Clipboard"])
+        #expect(job.direction == .receive && job.isClipboard && !job.isOneTime)
     }
 
     @Test func onlyARecentTransferContinuesAfterAnInterruption() {
@@ -98,46 +116,25 @@ struct TransferTests {
         #expect(send.stopped("why").restored(now: .distantFuture).problem == "why")
     }
 
-    @Test func claimedCodeBecomesATransfer() {
-        #expect(OneTimeShare.normalizeCode(" 123-456 7") == "123456")
-        #expect(OneTimeShare.normalizeCode("12a٣") == "12")
-        let job = OneTimeShare(code: "123456", expires: Self.start, title: "Clipboard", server: "s", path: "p", name: TransferJob.bundleName).claimed(by: "x", name: "Mac", now: Self.start)
-        #expect(job.route == .oneTime && job.oneTimeCode == "123456" && job.peerId == "x" && job.isBundle && UUID(uuidString: job.id) != nil)
+    @Test func usedCodeBecomesATransfer() {
+        let job = share(isClipboard: true).transfer(to: "x", name: "Mac", now: Self.start)
+        #expect(job.isOneTime && job.peerId == "x" && job.path == "p" && job.title == "Clipboard" && UUID(uuidString: job.id) != nil)
+        #expect(share().transfer(to: "x", name: "Mac", now: Self.start).title == "a.txt")
     }
 }
 
 struct ReceiveConsentTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private func after(_ minutes: Double, _ seconds: Double = 0) -> Date { now + minutes * 60 + seconds }
-    private func offer(_ id: String, _ sender: String = "x", _ route: TransferRoute = .paired, name: String = "a.txt", needsApproval: Bool = true) -> IncomingOffer {
-        IncomingOffer(id: id, fileName: name, fileSize: 1, senderId: sender, senderName: "Peer", route: route, raw: "{}", needsApproval: needsApproval)
+    private func offer(_ id: String, _ sender: String = "x", isClipboard: Bool = false, needsApproval: Bool = true) -> IncomingOffer {
+        IncomingOffer(id: id, fileName: "a.txt", fileSize: 1, senderId: sender, senderName: "Peer", isClipboard: isClipboard, needsApproval: needsApproval)
     }
 
-    @Test func devicesOfTheGroupNeedNoAnswer() {
+    @Test func coreDecidesWhichOffersNeedAnAnswer() {
         var consent = ReceiveConsent()
-        let file = consent.covers(offer("1", needsApproval: false), now: now)
-        let clipboard = consent.covers(offer("2", name: TransferJob.bundleName, needsApproval: false), now: now)
-        // A code is always needed where the relay asks for one.
-        let byCode = consent.covers(offer("3", "x", .oneTime, needsApproval: false), now: now)
-        #expect(file && clipboard && !byCode)
-    }
-
-    @Test func nothingIsCoveredWithoutAnAnswer() {
-        var consent = ReceiveConsent()
-        let paired = consent.covers(offer("1"), now: now), byCode = consent.covers(offer("1", "x", .oneTime), now: now)
-        #expect(!paired && !byCode)
-    }
-
-    @Test func codeCoversOneTransferOfItsSender() {
-        var consent = ReceiveConsent()
-        consent.codeEntered(senderId: "x", now: now)
-        let other = consent.covers(offer("1", "y", .oneTime), now: now), paired = consent.covers(offer("1"), now: now)
-        #expect(!other && !paired && consent.awaitsCodeTransfer(now: after(9)))
-        let first = consent.covers(offer("1", "x", .oneTime), now: after(9)), second = consent.covers(offer("2", "x", .oneTime), now: after(9))
-        #expect(first && !second && !consent.awaitsCodeTransfer(now: after(9)))
-        consent.codeEntered(senderId: "x", now: now)
-        let late = consent.covers(offer("3", "x", .oneTime), now: after(10))
-        #expect(!late)
+        let file = consent.covers(offer("1", needsApproval: false), now: now), clipboard = consent.covers(offer("2", isClipboard: true, needsApproval: false), now: now)
+        let asked = consent.covers(offer("3"), now: now)
+        #expect(file && clipboard && !asked)
     }
 
     @Test func acceptAllLastsUntilAPause() {
@@ -148,8 +145,8 @@ struct ReceiveConsentTests {
         #expect(second)
         consent.ended("1", now: after(60))
         consent.ended("2", now: after(120))
-        let other = consent.covers(offer("3", "y"), now: after(120)), bundle = consent.covers(offer("3", name: TransferJob.bundleName), now: after(120))
-        #expect(!other && !bundle)
+        let other = consent.covers(offer("3", "y"), now: after(120)), clipboard = consent.covers(offer("3", isClipboard: true), now: after(120))
+        #expect(!other && !clipboard)
         let third = consent.covers(offer("3"), now: after(121, 59))
         #expect(third)
         consent.ended("3", now: after(180))
@@ -168,51 +165,43 @@ struct ReceiveConsentTests {
         #expect(!second && !third)
     }
 
-    @Test func withdrawEndsEveryPermission() {
+    @Test func withdrawEndsThePermission() {
         var consent = ReceiveConsent()
-        consent.codeEntered(senderId: "x", now: now)
         consent.receiveAll(offer("1"))
         consent.withdraw()
-        let paired = consent.covers(offer("2"), now: now), byCode = consent.covers(offer("2", "x", .oneTime), now: now)
-        #expect(!paired && !byCode)
+        let second = consent.covers(offer("2"), now: now)
+        #expect(!second)
     }
 }
 
 struct ConnectionNeedTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private var job: TransferJob { TransferJob(sending: "p", name: "a.txt", to: Peer(id: "x", name: "Mac", platform: "macos", isOnline: true), server: "s", now: now) }
-    private let offer = IncomingOffer(id: "1", fileName: "a.txt", fileSize: 1, senderId: "x", senderName: "Mac", route: .paired, raw: "{}")
+    private let offer = IncomingOffer(id: "1", fileName: "a.txt", fileSize: 1, senderId: "x", senderName: "Mac")
 
-    @Test func waitingForAGroupKeepsTheConnection() {
-        let need = ConnectionNeed(now: now, isAppVisible: false, isJoining: true)
-        #expect(need.work == [.joining] && need.isConnectionNeeded)
-        #expect(!ConnectionNeed(now: now, isAppVisible: false, hasBackgroundTime: false, isJoining: true).isConnectionNeeded)
+    @Test func meetingAndCodeKeepTheConnection() {
+        let need = ConnectionNeed(isAppVisible: false, isMeeting: true)
+        #expect(need.work == [.meeting] && need.isConnectionNeeded)
+        #expect(!ConnectionNeed(isAppVisible: false, hasBackgroundTime: false, isMeeting: true).isConnectionNeeded)
+        let share = OneTimeShare(code: "123456", qr: "q", expires: now, title: "Clipboard", server: "s", path: "p", name: "n", isClipboard: true)
+        #expect(ConnectionNeed(isAppVisible: false, share: share).work == [.oneTimeCode])
     }
 
     @Test func phoneIsQuietWhenNobodyNeedsIt() {
-        #expect(!ConnectionNeed(now: now, isAppVisible: false).isConnectionNeeded)
-        #expect(ConnectionNeed(now: now, isAppVisible: true).isConnectionNeeded)
+        #expect(!ConnectionNeed(isAppVisible: false).isConnectionNeeded)
+        #expect(ConnectionNeed(isAppVisible: true).isConnectionNeeded)
     }
 
     @Test func openWorkUsesTheBackgroundTimeButNotMore() {
-        let need = ConnectionNeed(now: now, isAppVisible: false, jobs: [job], offers: [offer])
+        let need = ConnectionNeed(isAppVisible: false, jobs: [job], offers: [offer])
         #expect(need.work == [.transfer, .offer] && need.isConnectionNeeded)
-        #expect(ConnectionNeed(now: now, isAppVisible: false, hasTextOffer: true).work == [.offer])
-        #expect(!ConnectionNeed(now: now, isAppVisible: false, hasBackgroundTime: false, jobs: [job]).isConnectionNeeded)
-        #expect(ConnectionNeed(now: now, isAppVisible: true, hasBackgroundTime: false).isConnectionNeeded)
+        #expect(ConnectionNeed(isAppVisible: false, hasTextOffer: true).work == [.offer])
+        #expect(!ConnectionNeed(isAppVisible: false, hasBackgroundTime: false, jobs: [job]).isConnectionNeeded)
+        #expect(ConnectionNeed(isAppVisible: true, hasBackgroundTime: false).isConnectionNeeded)
     }
 
     @Test func stoppedTransferDoesNotHoldTheConnection() {
-        #expect(!ConnectionNeed(now: now, isAppVisible: false, jobs: [job.stopped("why")]).isConnectionNeeded)
-        #expect(ConnectionNeed(now: now, isAppVisible: false, isPreparing: true).work == [.transfer])
-    }
-
-    @Test func codesKeepTheConnectionInBothDirections() {
-        let share = OneTimeShare(code: "123456", expires: now, title: "Clipboard", server: "s", path: "p", name: "n")
-        #expect(ConnectionNeed(now: now, isAppVisible: false, share: share).work == [.oneTimeCode])
-        var consent = ReceiveConsent()
-        consent.codeEntered(senderId: "x", now: now)
-        #expect(ConnectionNeed(now: now, isAppVisible: false, consent: consent).isConnectionNeeded)
-        #expect(!ConnectionNeed(now: now + 600, isAppVisible: false, consent: consent).isConnectionNeeded)
+        #expect(!ConnectionNeed(isAppVisible: false, jobs: [job.stopped("why")]).isConnectionNeeded)
+        #expect(ConnectionNeed(isAppVisible: false, isPreparing: true).work == [.transfer])
     }
 }

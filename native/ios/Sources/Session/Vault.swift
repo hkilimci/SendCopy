@@ -5,31 +5,27 @@ import CryptoKit
 #endif
 import Foundation
 
-/// The stable identity of this device. The relay binds the ID to the key of the seed.
-public struct DeviceIdentity: Codable, Sendable {
-    private static let name = "identity"
+/// 32 random bytes that open the state of the core. Without that folder they are worthless.
+public struct Seed: Sendable {
+    private static let name = "device-seed"
 
-    public let id: String
-    let seed: Data
+    let bytes: Data
 
-    static func loadOrCreate(_ secrets: any SecretStore, generateSeed: () throws -> Data) throws -> DeviceIdentity {
+    static func loadOrCreate(_ secrets: any SecretStore, generate: () throws -> Data) throws -> Seed {
         if let saved = try secrets.read(name) {
-            // The error never contains the saved text, because that holds the seed.
-            guard let identity = try? JSONDecoder().decode(DeviceIdentity.self, from: saved), identity.seed.count == 32, isId(identity.id) else {
-                throw SessionError("The saved identity is not valid.")
-            }
-            return identity
+            guard saved.count == 32 else { throw SessionError("The key of this device is not valid.") }
+            return Seed(bytes: saved)
         }
-        let created = DeviceIdentity(id: UUID().uuidString.lowercased(), seed: try generateSeed())
-        try secrets.write(name, JSONEncoder().encode(created))
+        let created = Seed(bytes: try generate())
+        try secrets.write(name, created.bytes)
         return created
     }
 }
 
 // A debugger or a log must not show the seed by accident.
-extension DeviceIdentity: CustomStringConvertible, CustomReflectable {
-    public var description: String { "DeviceIdentity(\(id))" }
-    public var customMirror: Mirror { Mirror(self, children: ["id": id]) }
+extension Seed: CustomStringConvertible, CustomReflectable {
+    public var description: String { "Seed" }
+    public var customMirror: Mirror { Mirror(self, children: []) }
 }
 
 /// Encrypted files in one private folder. A file that was changed or renamed cannot be read. The calls block.
@@ -39,6 +35,9 @@ public struct Vault: Sendable {
 
     private let root: URL
     private let staging: URL
+    /// Belongs to the core alone. It is in the folder of the app and not in the one of the share extension: the core locks it,
+    /// and iOS ends a hidden app that holds a lock in a shared folder.
+    let core: URL
     private let key: SymmetricKey
 
     static func open(_ folder: URL, _ secrets: any SecretStore) throws -> Vault {
@@ -64,6 +63,7 @@ public struct Vault: Sendable {
         self.root = root.standardizedFileURL
         self.key = key
         staging = self.root.appendingPathComponent("staging", isDirectory: true)
+        core = self.root.appendingPathComponent("core", isDirectory: true)
     }
 
     func save(_ name: String, _ content: Data) throws {

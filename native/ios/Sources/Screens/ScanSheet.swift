@@ -7,7 +7,7 @@ import UIKit
 
 /// Looks for the QR code of another device.
 struct ScanSheet: View {
-    let devices: DevicesModel
+    let model: MeetingModel
     @Environment(Host.self) private var host
     @State private var camera: CameraState?
     @State private var hasFailed = false
@@ -17,7 +17,7 @@ struct ScanSheet: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.systemGroupedBackground))
                 .navigationTitle("Scan QR Code").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { devices.isScanning = false }.accessibilityIdentifier("closeScanner") } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.isScanning = false }.accessibilityIdentifier("closeScanner") } }
         }
         .task { camera = await host.askForCamera() }
     }
@@ -25,20 +25,20 @@ struct ScanSheet: View {
     @ViewBuilder
     private var content: some View {
         switch camera {
-        case _ where hasFailed: Problem(title: "The camera does not work now", text: "Enter the four words instead.")
+        case _ where hasFailed: Problem(title: "The camera does not work now", text: "Enter the code instead.")
         case nil: Color.clear
         case .ready:
-            CameraPicture(onFound: devices.scanned) { hasFailed = true }
+            CameraPicture(onFound: model.scanned) { hasFailed = true }
                 .ignoresSafeArea(edges: .bottom)
                 .overlay(alignment: .bottom) {
                     Text("Point the camera at the QR code of your other device.").font(.subheadline).multilineTextAlignment(.center)
                         .padding(.horizontal, 18).padding(.vertical, 12).background(.regularMaterial, in: .rect(cornerRadius: 14)).padding(24)
                 }
         case .refused:
-            Problem(title: "SendCopy cannot use the camera", text: "Allow the camera in the settings of iOS, or enter the four words.") {
+            Problem(title: "SendCopy cannot use the camera", text: "Allow the camera in the settings of iOS, or enter the code.") {
                 MainButton("Open Settings", id: "openSettings") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
             }
-        case .missing: Problem(title: "There is no camera here", text: "Enter the four words instead.")
+        case .missing: Problem(title: "There is no camera here", text: "Enter the code instead.")
         }
     }
 }

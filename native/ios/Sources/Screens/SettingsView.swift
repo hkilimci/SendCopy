@@ -30,6 +30,7 @@ struct SettingsView: View {
             .messages(model.activity)
         }
         .question($question)
+        .decision(model.devices)
         .onChange(of: model.devices.connection.isOnline, initial: true) { _, isOnline in if isOnline { model.settings.refreshTraffic() } }
         .onDisappear(perform: model.settings.rename)
     }

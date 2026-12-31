@@ -8,7 +8,7 @@ import Session
 public protocol Clipboard {
     /// Throws an error with a message for the user.
     func write(_ entry: ClipEntry) throws
-    /// Text for another device of the user, such as a pairing code. It stays out of the history and out of the group.
+    /// Text for another device of the user, such as the words of the group. It stays out of the history and out of the group.
     func writePrivate(_ text: String)
     /// Another app has copied something since the last `readNew` or `skipNew`. iOS asks the user nothing for this.
     var hasNew: Bool { get }

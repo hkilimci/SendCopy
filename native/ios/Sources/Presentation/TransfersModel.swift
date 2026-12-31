@@ -9,17 +9,17 @@ public struct OfferRow: Identifiable, Equatable, Sendable {
     public let title: String
     public let detail: String
     public let sender: String
-    public let isBundle: Bool
-    /// Clipboard content and one-time codes always need their own answer.
+    public let isClipboard: Bool
+    /// Clipboard content always needs its own answer.
     public let canReceiveAll: Bool
 
     init(_ offer: IncomingOffer) {
         id = offer.id
-        title = offer.isBundle ? "Incoming clipboard" : ReceivedFile.safeName(offer.fileName)
+        title = offer.isClipboard ? "Incoming clipboard" : ReceivedFile.safeName(offer.fileName)
         detail = "\(offer.senderName) · \(Texts.size(offer.fileSize))"
         sender = offer.senderName
-        isBundle = offer.isBundle
-        canReceiveAll = !offer.isBundle && offer.route != .oneTime
+        isClipboard = offer.isClipboard
+        canReceiveAll = !offer.isClipboard
     }
 }
 
@@ -49,19 +49,10 @@ public struct RecentRow: Identifiable, Equatable, Sendable {
     public let isFailed: Bool
 }
 
-/// Our own one-time code.
-public struct ShareUi: Equatable, Sendable {
-    public let code: String
-    public let title: String
-    public let countdown: String
-}
-
-/// Offers, running, stopped and recent transfers, and one-time codes.
+/// Offers, and running, stopped and recent transfers.
 @MainActor
 @Observable
 public final class TransfersModel {
-    public var codeInput = ""
-
     @ObservationIgnored private let session: RelaySession
     @ObservationIgnored private let transfers: TransferManager
     @ObservationIgnored private let activity: Activity
@@ -77,8 +68,8 @@ public final class TransfersModel {
     }
 
     public var offers: [OfferRow] { transfers.offers.map(OfferRow.init) }
-    /// Text that waits for the user's answer.
-    public var textOffer: TextOffer? { session.textOffer }
+    /// Texts that wait for the user's answer.
+    public var textOffers: [TextOffer] { session.textOffers }
     public var rows: [TransferRow] { transfers.jobs.map(row) }
     /// Transfers that are over, the newest one first.
     public var recent: [RecentRow] {
@@ -90,17 +81,8 @@ public final class TransfersModel {
     public var shares: [String: Double] { transfers.progress.mapValues(\.share) }
     /// Files are copied before they can be sent. They are not in `rows` yet.
     public var isPreparing: Bool { transfers.isPreparing }
-    public var incomingCount: Int { transfers.offers.count + (session.textOffer == nil ? 0 : 1) }
-    public var stoppedCount: Int { transfers.jobs.count { $0.problem != nil } }
-
-    public var share: ShareUi? {
-        guard let share = session.codes.share else { return nil }
-        _ = ticker.second
-        let left = max(0, Int(share.expires.timeIntervalSince(clock.now).rounded(.up)))
-        return ShareUi(code: "\(share.code.prefix(3)) \(share.code.dropFirst(3))", title: share.title, countdown: "Expires in \(left) s")
-    }
-
-    public var canClaim: Bool { OneTimeShare.normalizeCode(codeInput).count == OneTimeShare.codeLength && session.state == .online && activity.current == nil }
+    public var incomingCount: Int { transfers.offers.count + session.textOffers.count }
+    public var stopped: Set<String> { Set(transfers.jobs.filter { $0.problem != nil }.map(\.id)) }
 
     /// `all` also accepts the next files of this sender until none arrive for two minutes.
     public func accept(_ id: String, all: Bool = false) {
@@ -111,8 +93,9 @@ public final class TransfersModel {
         answer(id) { [self] offer in activity.attempt(done: "Transfer declined.") { [self] in try await transfers.reject(offer) } }
     }
 
-    public func answerText(accept: Bool) {
-        activity.attempt(done: accept ? "Text accepted." : "Text declined.") { [self] in try await session.answerText(accept: accept) }
+    public func answerText(_ id: String, accept: Bool) {
+        guard let offer = session.textOffers.first(where: { $0.id == id }) else { return }
+        activity.attempt(done: accept ? "Text accepted." : "Text declined.") { [self] in try await session.answerText(offer, accept: accept) }
     }
 
     public func cancel(_ id: String) { transfers.cancel(id) }
@@ -125,24 +108,13 @@ public final class TransfersModel {
 
     public func discard(_ id: String) { transfers.discard([id]) }
 
-    public func discardStopped() {
-        let ids = Set(transfers.jobs.filter { $0.problem != nil }.map(\.id))
+    /// Only those that the user was asked about. Others may have stopped meanwhile.
+    public func discard(_ ids: Set<String>) {
         transfers.discard(ids)
         activity.note("\(Texts.count(ids.count, "transfer")) discarded.")
     }
 
     public func clearRecent() { transfers.clearRecent() }
-
-    public func cancelShare() { session.codes.cancel() }
-
-    public func claim() {
-        guard canClaim else { return }
-        let input = codeInput
-        activity.run("Checking the code…") { [self] in
-            try await session.codes.claim(input)
-            codeInput = ""
-        }
-    }
 
     private func answer(_ id: String, _ action: (IncomingOffer) -> Void) {
         // The offer can end in the moment of the tap.
@@ -174,10 +146,10 @@ public final class TransfersModel {
             else if phase == .waiting { "Waiting" }
             else if let reason = progress?.waitingFor { reason }
             else if let percent { "\(percent)%" }
-            else if isSending { job.route == .paired ? "Waiting for the device" : "Waiting for approval" }
+            else if isSending { "Waiting for the device" }
             else { "Starting" }
         return TransferRow(
-            id: job.id, title: job.isBundle ? job.title : ReceivedFile.safeName(job.name), detail: "\(isSending ? "To" : "From") \(job.peerName) · \(state)",
+            id: job.id, title: job.isClipboard ? job.title : ReceivedFile.safeName(job.name), detail: "\(isSending ? "To" : "From") \(job.peerName) · \(state)",
             isSending: isSending, phase: phase, percent: percent,
             discardText: job.isSaved ? "The content is already saved on this device. Only the confirmation to the sender is missing."
                 : "It also ends on the other device. Parts that already arrived are deleted."

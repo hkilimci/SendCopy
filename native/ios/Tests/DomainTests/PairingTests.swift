@@ -23,9 +23,10 @@ struct PairingWordsTests {
         #expect(empty.type(" ", in: 1) == nil && empty == words("a", "", "", ""))
     }
 
-    @Test func onlyACompleteCodeIsTakenFromAPicture() {
-        #expect(PairingWords(parsing: " River-stone-cloud-lamp ")?.code == "river-stone-cloud-lamp")
-        for other in ["", "river-stone-cloud", "a-b-c-d-e", "https://example.com/a-b-c-d", "a-b-c-1"] { #expect(PairingWords(parsing: other) == nil, "\(other)") }
+    @Test func digitsAreReadAndShownInTwoGroups() {
+        #expect(SixDigits.normalize(" 123-456 7") == "123456")
+        #expect(SixDigits.normalize("12a٣") == "12")
+        #expect(SixDigits.spaced("012345") == "012 345")
     }
 }
 
@@ -56,8 +57,8 @@ struct GroupTextTests {
     }
 
     @Test mutating func textThatDoesNotFitIntoAMessageStaysHere() {
-        #expect(text.next(String(repeating: "x", count: 400_001)) == nil)
-        #expect(text.next(String(repeating: "\n", count: 100_000)) == nil)
+        // The limit counts bytes and not characters.
+        for (letter, count) in [("x", 400_001), ("ğ", 200_001)] { #expect(text.next(String(repeating: letter, count: count)) == nil) }
         #expect(text.next(String(repeating: "x", count: 400_000))?.count == 400_000)
     }
 }

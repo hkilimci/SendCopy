@@ -41,8 +41,8 @@ extension SessionSettings {
     }
 }
 
-/// Text that another device wants to put into the history.
-public struct TextOffer: Equatable, Sendable {
+/// Text of a known device that the user has to accept first.
+public struct TextOffer: Identifiable, Equatable, Sendable {
     public let id: String
     public let text: String
     public let senderName: String
@@ -68,13 +68,8 @@ public final class RelaySession {
     private static let expiryPause: TimeInterval = 10 * 60
     /// The user often leaves the app only for a moment, for example to copy something. iOS gives about 30 seconds.
     private static let idlePause: TimeInterval = 10
-    /// The relay drops a text offer that nobody answers after this time.
-    private static let textOfferTime: TimeInterval = 2 * 60
-    /// The relay refuses for good. Other reasons can pass, for example a failure of its storage.
-    private static let rejected = "rejected"
-    private static let approvalRequired = "approval_required"
-    private static let joinPause: TimeInterval = 30
-    private static let requestPause: TimeInterval = 60
+    /// The core keeps as many texts for an answer. The oldest one gives way.
+    private static let maxTextOffers = 16
     /// An older text would surprise the user on the other devices.
     private static let copyPatience: TimeInterval = 60
 
@@ -82,30 +77,34 @@ public final class RelaySession {
     public private(set) var state = ConnectionState.disconnected
     /// The relay that this device belongs to, also while it is offline. Nil after the user disconnects.
     public private(set) var relay: String?
+    /// More than 0 while the core closes a connection. It holds a lock on its folder until then, so iOS must not stop the app.
+    private var closing = 0
+    public var isClosing: Bool { closing > 0 }
     /// iOS gives the app background time while this needs a connection.
     public private(set) var need = ConnectionNeed(isAppVisible: false, hasBackgroundTime: true)
+    /// The core cannot read the keys of this device. The user decides with `startAgain` or `disconnect`, and nothing connects before that.
+    public private(set) var isStateDamaged = false
     /// Nil when this device is not in a group or not connected.
-    public private(set) var pairingCode: String?
-    /// The pairing code of the group that this phone asked to join.
-    public private(set) var joining: String?
-    /// Devices that want to join the group of this phone.
-    public private(set) var joinRequests: [JoinRequest] = []
+    public private(set) var group: DeviceGroup?
     /// The other devices of the group.
-    public private(set) var peers: [Peer] = []
-    public private(set) var textOffer: TextOffer?
-    @ObservationIgnored private var textOfferEnd = Date.distantFuture
+    public var peers: [Peer] { group?.peers ?? [] }
+    /// Devices that came into the group and that the user has not seen yet.
+    public var newcomers: [Newcomer] { added.filter { device in peers.contains { $0.id == device.id } } }
+    /// The core can announce a device before the list of the group has it.
+    private var added: [Newcomer] = []
+    public private(set) var textOffers: [TextOffer] = []
 
     @ObservationIgnored public let history: HistoryLibrary
     @ObservationIgnored public let transfers: TransferManager
-    @ObservationIgnored public let codes: OneTimeCodes
-    @ObservationIgnored public let known: KnownDevices
+    @ObservationIgnored public let meetings: Meetings
+    @ObservationIgnored public let known = KnownDevices()
     @ObservationIgnored public let traffic: RelayTraffic
 
     @ObservationIgnored private let core: any Core
-    @ObservationIgnored private let secrets: any SecretStore
     @ObservationIgnored private let files: any PhoneFiles
     @ObservationIgnored private let clock: any Clock
-    @ObservationIgnored private let identity: DeviceIdentity
+    @ObservationIgnored private let seed: Seed
+    @ObservationIgnored private let stateFolder: URL
     @ObservationIgnored private let background: Background
     @ObservationIgnored private let received: ReceivedClips
     @ObservationIgnored private var settingsWriter: StateWriter<SessionSettings>!
@@ -114,8 +113,6 @@ public final class RelaySession {
     @ObservationIgnored private var unneededSince: Date?
     @ObservationIgnored private var nextConnect = Date.distantPast
     @ObservationIgnored private var nextExpiry = Date.distantPast
-    @ObservationIgnored private var nextJoinCheck = Date.distantPast
-    @ObservationIgnored private var nextRequestCheck = Date.distantPast
     /// Copied text that no device of the group could receive yet.
     @ObservationIgnored private var copiedText: String?
     @ObservationIgnored private var copiedTextEnd = Date.distantPast
@@ -123,15 +120,14 @@ public final class RelaySession {
     @ObservationIgnored private var connection = 0
     @ObservationIgnored private var isBusy = false
     @ObservationIgnored private var connectProblem: String?
-    /// The name that the relay got from this connection.
-    @ObservationIgnored private var announcedName: String?
 
     /// What `open` read from the disk.
     private struct Stored: Sendable {
         let vault: Vault
-        let identity: DeviceIdentity
+        let seed: Seed
         let settings: SessionSettings
         let jobs: [TransferJob]
+        let closing: [ClosingTransfer]
         let recent: [RecentTransfer]
     }
 
@@ -147,25 +143,24 @@ public final class RelaySession {
             let jobs = try vault.load(TransferManager.store, as: [TransferJob].self) ?? []
             vault.removeUnusedWorkFolders(used: jobs.map(\.path))
             return Stored(
-                vault: vault, identity: try DeviceIdentity.loadOrCreate(secrets, generateSeed: generateSeed),
+                vault: vault, seed: try Seed.loadOrCreate(secrets, generate: generateSeed),
                 settings: try vault.load(settingsFile, as: SessionSettings.self) ?? SessionSettings(deviceName: deviceName), jobs: jobs,
+                closing: try vault.load(TransferManager.closingStore, as: [ClosingTransfer].self) ?? [],
                 // It is only for reading, so a damaged list must not stop the app.
                 recent: (try? vault.load(TransferManager.recentStore, as: [RecentTransfer].self)) ?? []
             )
         }
         let store = HistoryStore(stored.vault)
         let history = try await store.load()
-        return RelaySession(stored, store, history, unreadableCount: await store.unreadable.count, core: core, secrets: secrets, files: files, clock: clock)
+        return RelaySession(stored, store, history, unreadableCount: await store.unreadable.count, core: core, files: files, clock: clock)
     }
 
-    private init(
-        _ stored: Stored, _ store: HistoryStore, _ loaded: ClipHistory, unreadableCount: Int, core: any Core, secrets: any SecretStore, files: any PhoneFiles, clock: any Clock
-    ) {
+    private init(_ stored: Stored, _ store: HistoryStore, _ loaded: ClipHistory, unreadableCount: Int, core: any Core, files: any PhoneFiles, clock: any Clock) {
         self.core = core
-        self.secrets = secrets
         self.files = files
         self.clock = clock
-        identity = stored.identity
+        seed = stored.seed
+        stateFolder = stored.vault.core
         settings = stored.settings
         relay = stored.settings.autoConnect && !stored.settings.server.isEmpty ? stored.settings.server : nil
         background = Background()
@@ -173,13 +168,18 @@ public final class RelaySession {
         history = HistoryLibrary(store: store, loaded: loaded, unreadableCount: unreadableCount, files: files, clock: clock, background: background)
         transfers = TransferManager(
             core: core, vault: stored.vault, history: history, files: files, clock: clock, background: background, received: received, saved: stored.jobs,
-            recent: stored.recent
+            closing: stored.closing, recent: stored.recent
         )
-        codes = OneTimeCodes(core: core, transfers: transfers, clock: clock, background: background)
-        known = KnownDevices(core: core, background: background)
+        meetings = Meetings(core: core, transfers: transfers, clock: clock, background: background)
         traffic = RelayTraffic(core: core, background: background)
         settingsWriter = StateWriter(read: { [weak self] in self?.settings }) { [vault = stored.vault] in try vault.save(Self.settingsFile, value: $0) }
         received.isWanted = { [weak self] in self?.settings.copiesReceived == true }
+        known.change = { [weak self] op, fields in try await self?.background.complete { try await self?.changeDevices(op, fields) } }
+        // A new code brings back a suggestion that the user has dismissed.
+        meetings.onMet = { [weak self] id in
+            guard let self, settings.dismissedContacts.contains(id) else { return }
+            background.launch(Self.settingsProblem) { [self] in try await applySettings { $0.dismissedContacts.remove(id) } }
+        }
     }
 
     /// Gets messages for the user about what happened in the background.
@@ -203,7 +203,7 @@ public final class RelaySession {
     }
 
     /// iOS will stop the hidden app soon. This saves everything and closes the connection, so that
-    /// nothing is cut off in the middle. Interrupted transfers continue when the user returns.
+    /// nothing is cut off in the middle. Interrupted transfers continue when the user returns, and a meeting has to start again.
     public func pause() async {
         guard !isAppVisible else { return }
         hasBackgroundTime = false
@@ -221,7 +221,6 @@ public final class RelaySession {
     public func tick() {
         let now = clock.now
         if now >= nextExpiry { expireHistory() }
-        if textOffer != nil, now >= textOfferEnd { textOffer = nil }
         updateNeed()
         if shouldConnect || shouldRest {
             background.launch { [self] in
@@ -229,12 +228,7 @@ public final class RelaySession {
                 if let relay, shouldConnect { try await retryConnect(relay) } else if shouldRest { try await exclusive { await self.detach() } }
             }
         }
-        if state == .online {
-            codes.tick()
-            // The relay also announces both, but an announcement can get lost.
-            if joining != nil, now >= nextJoinCheck { background.launch { [self] in try await checkJoin() } }
-            if pairingCode != nil, now >= nextRequestCheck { background.launch { [self] in await refreshJoinRequests() } }
-        }
+        if state == .online || state == .reconnecting { meetings.tick(isOnline: state == .online) }
         transfers.tick()
     }
 
@@ -249,25 +243,27 @@ public final class RelaySession {
             while name.utf8.count > Self.maxNameBytes { name.removeLast() }
             guard !name.isEmpty, name != settings.deviceName else { return }
             try await applySettings { $0.deviceName = name }
-            // Otherwise the relay gets the name with the next connection.
-            if state == .online { try await announceName() }
+            // Otherwise the core gets the name with the next connection.
+            if state == .online || state == .reconnecting { try await tellName() }
         }
     }
 
-    /// The core signs in again with the name that it knows, so a name that the user changed meanwhile has to follow.
-    private func announceName() async throws {
-        let name = settings.deviceName
-        guard name != announcedName else { return }
-        announcedName = name
-        do { try await core.call(.request("update_device_info", ["deviceName": .string(name), "platform": "ios"])) } catch {
-            // The next connection tries again.
-            announcedName = nil
-            throw error
-        }
+    private func tellName() async throws {
+        do { try await core.call(.request("rename", ["deviceName": .string(settings.deviceName), "platform": "ios"])) }
+        // The core has the name already, and tells the others when it is connected again.
+        catch let failure as CoreFailure where failure.error.isTemporary {}
     }
 
     /// Connects to a relay and returns to the group of this device there. If it fails, `tick` tries again until `disconnect`.
     public func connect(_ server: String) async throws { try await background.complete { [self] in try await exclusive { try await self.attach(server) } } }
+
+    /// Connects as a new device, because the core cannot read the keys of this one. It is then in no group, and the history stays.
+    public func startAgain() async throws {
+        try await background.complete { [self] in
+            guard let relay, isStateDamaged else { return }
+            try await exclusive { try await self.attach(relay, reset: true) }
+        }
+    }
 
     /// Also ends an attempt to connect, because that can take long while the relay does not answer.
     public func disconnect() async throws {
@@ -278,97 +274,57 @@ public final class RelaySession {
 
     private func end() async throws {
         relay = nil
-        joining = nil
+        isStateDamaged = false
         transfers.consent.withdraw()
+        meetings.hideGroup()
         await detach()
         try await applySettings { $0.autoConnect = false }
     }
 
-    /// Creates a group with a new pairing code. Each device that enters the code needs the yes of a member.
-    public func createGroup() async throws {
+    /// Creates a group with only this device in it.
+    public func createGroup() async throws { try await changeGroup("create_group", isMember: false) }
+
+    /// When this fails, `forgetGroup` still works.
+    public func leaveGroup() async throws { try await changeGroup("leave_group", isMember: true) }
+
+    /// Ends the group only on this device, also while the relay does not answer. The others see it until one of them removes it.
+    public func forgetGroup() async throws { try await background.complete { [self] in try await exclusive { try await self.changeDevices("forget_group") } } }
+
+    public func removeDevice(_ peer: Peer) async throws { try await changeGroup("remove_device", ["deviceId": .string(peer.id)], isMember: true) }
+
+    /// Takes back that this phone has added a device, with everybody who came in through it.
+    public func undoJoin(_ device: Newcomer) async throws { try await changeGroup("undo_join", ["deviceId": .string(device.id)], isMember: true) }
+
+    /// The user has seen the new device.
+    public func dismiss(_ device: Newcomer) { added.removeAll { $0.id == device.id } }
+
+    private func changeGroup(_ op: String, _ fields: [String: JSON] = [:], isMember: Bool) async throws {
         try await background.complete { [self] in
             try await exclusive { [self] in
-                try requireGroup(false)
-                let answer = try await core.call(.request("generate_pairing_code", ["approval": .bool(true)]))
-                guard let code = answer["pairingCode"].text else { throw SessionError("The relay sent no pairing code.") }
-                try await pair(code)
+                guard state == .online else { throw SessionError("SendCopy is not connected.") }
+                if (group != nil) != isMember { throw SessionError(isMember ? "This device is not in a group." : "Leave the current group first.") }
+                try await changeDevices(op, fields)
             }
         }
     }
 
-    /// Returns false when a member of the group must accept this phone first. `joining` then has the code, and the phone joins by itself.
-    @discardableResult
-    public func joinGroup(_ pairingCode: String) async throws -> Bool {
-        try await background.complete { [self] in
-            let typed = pairingCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            var isMember = false
-            try await exclusive { [self] in
-                try requireGroup(false)
-                do {
-                    try await pair(typed)
-                    isMember = true
-                } catch let failure as CoreFailure where failure.error.reason == Self.approvalRequired {
-                    nextJoinCheck = clock.now + Self.joinPause
-                    try await waitForApproval(typed)
-                }
-            }
-            return isMember
-        }
+    /// Reads the devices again also after a failure, because the core may have changed them before.
+    private func changeDevices(_ op: String, _ fields: [String: JSON] = [:]) async throws {
+        var problem: (any Error)?
+        do { try await core.call(.request(op, fields)) } catch { problem = error }
+        await refreshDevices()
+        if let problem { throw problem }
     }
 
-    /// Withdraws the request of `joinGroup`.
-    public func cancelJoin() async throws {
+    /// Answers a text of `textOffers`. Accepted text enters the history.
+    public func answerText(_ offer: TextOffer, accept: Bool) async throws {
         try await background.complete { [self] in
-            try await waitForApproval(nil)
-            try await core.call(.request("cancel_join"))
-        }
-    }
-
-    /// The answer can take a while, so the request also survives the end of the app.
-    private func waitForApproval(_ pairingCode: String?) async throws {
-        guard let relay else { return }
-        joining = pairingCode
-        try await inBackground { [secrets] in
-            if let pairingCode { try secrets.write(Self.joinSecret(relay), Data(pairingCode.utf8)) } else { try secrets.remove(Self.joinSecret(relay)) }
-        }
-    }
-
-    /// Any member can answer.
-    public func answerJoin(_ request: JoinRequest, accept: Bool) async throws {
-        try await background.complete { [self] in
-            defer { background.launch { [self] in await refreshJoinRequests() } }
-            try await core.call(.request("answer_join", ["deviceId": .string(request.deviceId), "accept": .bool(accept)]))
-            joinRequests.removeAll { $0.deviceId == request.deviceId }
-        }
-    }
-
-    public func leaveGroup() async throws {
-        try await background.complete { [self] in
-            try await exclusive { [self] in
-                try requireGroup(true)
-                try await core.call(.request("leave_group"))
-                try await forgetGroup()
-            }
-        }
-    }
-
-    public func removeDevice(_ peer: Peer) async throws {
-        try await background.complete { [self] in
-            try await exclusive { [self] in
-                try requireGroup(true)
-                try await core.call(.request("remove_device", ["deviceId": .string(peer.id)]))
-                peers.removeAll { $0.id == peer.id }
-            }
-        }
-    }
-
-    /// Answers `textOffer`. Accepted text arrives in the history.
-    public func answerText(accept: Bool) async throws {
-        try await background.complete { [self] in
-            guard let offer = textOffer else { return }
-            // It is also over when the answer fails, because then the relay has already dropped it.
-            textOffer = nil
-            try await core.call(.request(accept ? "clipboard_accept" : "clipboard_reject", ["offerId": .string(offer.id)]))
+            guard textOffers.contains(offer) else { return }
+            textOffers.removeAll { $0 == offer }
+            do { try await core.call(.request("answer_text", ["messageId": .string(offer.id), "accept": .bool(accept)])) }
+            // iOS has paused the app meanwhile, and the core forgot the text with the connection. It is still here, only its sender does not hear of the answer.
+            catch let failure as CoreFailure where failure.error.code == "disconnected" || failure.error.reason == "unavailable" {}
+            if accept { receive(offer.text, from: offer.senderName) }
         }
     }
 
@@ -383,7 +339,7 @@ public final class RelaySession {
     /// The same for a device that is not in the group.
     public func shareByCode(_ content: SharedContent) async throws {
         try await background.complete { [self] in
-            try await codes.share(content.outgoing(origin: settings.deviceName, now: clock.now))
+            try await meetings.share(content.outgoing(origin: settings.deviceName, now: clock.now))
             background.launch { [self] in try await finish(content) }
         }
     }
@@ -421,7 +377,7 @@ public final class RelaySession {
         try? await settingsWriter.save()
     }
 
-    private func attach(_ server: String) async throws {
+    private func attach(_ server: String, reset: Bool = false) async throws {
         guard let address = RelayAddress.normalize(server) else { throw SessionError("Enter a relay address with https://.") }
         relay = address
         await detach()
@@ -431,23 +387,19 @@ public final class RelaySession {
         func mustContinue() throws { if current != connection { throw SessionError("The connection was interrupted.") } }
         do {
             let name = settings.deviceName
-            try await core.connect(server: RelayAddress.toConnect(address), identity: identity, deviceName: name)
+            try await core.connect(ConnectionSettings(server: address, folder: stateFolder, seed: seed, deviceName: name, reset: reset))
             try mustContinue()
-            let (saved, asked) = try await inBackground { [secrets] in
-                let saved = try secrets.read(Self.groupSecret(address))
-                return (saved, saved == nil ? try secrets.read(Self.joinSecret(address)) : nil)
-            }
-            try mustContinue()
-            joining = asked.map { String(decoding: $0, as: UTF8.self) }
             // Without this step the device would look connected but miss its group.
-            if let saved { try await reattach(String(decoding: saved, as: UTF8.self)) }
+            show(try await core.call(.request("devices"), on: .local))
             try mustContinue()
-            announcedName = name
+            if name != settings.deviceName { background.launch { [self] in try await tellName() } }
         } catch {
             nextConnect = clock.now + Self.connectPause
+            if current == connection, (error as? CoreFailure)?.error.reason == "state_damaged" { isStateDamaged = true }
             await detach()
             throw error
         }
+        isStateDamaged = false
         connectProblem = nil
         state = .online
         settings.server = address
@@ -462,23 +414,25 @@ public final class RelaySession {
     /// Reports a problem once, not at each attempt.
     private func retryConnect(_ server: String) async throws {
         do { try await exclusive { try await self.attach(server) } } catch {
-            if !hasBackgroundTime || relay == nil || error.localizedDescription == connectProblem { return }
+            // The user gets a question about damaged keys.
+            if !hasBackgroundTime || relay == nil || isStateDamaged || error.localizedDescription == connectProblem { return }
             connectProblem = error.localizedDescription
             throw error
         }
     }
 
     private func detach() async {
+        closing += 1
+        defer { closing -= 1 }
         connection += 1
-        announcedName = nil
-        codes.cancel()
-        loseGroupState()
+        meetings.offline()
         goOffline(.disconnected)
-        // On its own thread, because the command thread may wait for the relay.
-        _ = try? await core.call(.request("disconnect"), on: .own)
+        show(.null)
+        // The command thread may wait for the relay.
+        _ = try? await core.call(.request("disconnect"), on: .local)
     }
 
-    /// Waits for relay events. The core reconnects while this waits.
+    /// Waits for events. The core reconnects while this waits.
     private func listen(_ current: Int) async throws {
         while current == connection {
             do {
@@ -488,6 +442,7 @@ public final class RelaySession {
                 if failure.error.code == "timeout" { continue }
                 if current != connection { return }
                 goOffline(.reconnecting)
+                await refreshDevices()
                 try await Task.sleep(for: Self.listenPause)
             } catch { background.notify(error.localizedDescription) }
         }
@@ -495,100 +450,75 @@ public final class RelaySession {
 
     private func handle(_ name: String, _ data: JSON) async throws {
         switch name {
-        case "core-offline": goOffline(.reconnecting)
+        case "core-offline":
+            goOffline(.reconnecting)
+            await refreshDevices()
         case "core-resync":
             state = .online
-            if data["membership"].text == "lost" { try await loseGroup() }
-            // Events got lost. The relay sends the device list again after this.
-            else if data["cause"].text == "overflow", let group = pairingCode { background.launch { [self] in await recover(group) } }
             refresh()
-        case "transfer-v2-offers": background.launch { [self] in await transfers.refreshOffers() }
-        case "devices-updated":
-            peers = (data["devices"].array ?? []).compactMap(Peer.init(parsing:)).filter { $0.id != identity.id }
-            background.launch { [self] in try await sendCopiedText() }
-        case "join-requests-changed": background.launch { [self] in await refreshJoinRequests() }
-        case "join-answered": background.launch { [self] in try await checkJoin() }
-        case "known-devices-changed": background.launch { [self] in await known.refresh() }
-        case "relay-usage-warning": traffic.warn(data)
-        case "device-removed":
-            // The message can be about a group that this device already left.
-            guard let group = pairingCode, data["pairingCode"].text ?? group == group else { return }
-            try await loseGroup()
+        case "devices-changed": await refreshDevices()
+        case "offers-changed": background.launch { [self] in await transfers.refreshOffers() }
+        case "requests-changed": await meetings.refreshRequests()
+        case "meeting": try await meetings.handle(data)
+        case "member-added":
+            guard let id = data["deviceId"].text else { return }
+            added.removeAll { $0.id == id }
+            added.append(Newcomer(id: id, name: data["deviceName"].text ?? "A new device", addedBy: data["addedBy"].text))
+            await refreshDevices()
+        case "removed-from-group":
+            await refreshDevices()
+            background.notify(data["by"].text.map { "\($0) removed this device from the group." } ?? "This device is no longer in the group.")
             background.launch { [self] in await transfers.refreshOffers() }
-        case "clipboard-update":
+        case "relay-usage-warning": traffic.warn(data)
+        case "text":
             guard let text = data["text"].text, !text.isEmpty else { return }
             let sender = Self.senderName(data)
-            let entry = ClipEntry(text: text, origin: sender, now: clock.now)
-            history.add(entry)
-            received.accept(entry)
+            receive(text, from: sender)
             background.notify("Received text from \(sender). \(received.hint)")
-        case "clipboard-incoming":
-            guard let id = data["clipboardTransferId"].text else { return }
-            textOffer = TextOffer(id: id, text: data["text"].text ?? "", senderName: Self.senderName(data))
-            textOfferEnd = clock.now + Self.textOfferTime
-        case "one-time-file-ready-to-send": background.launch { [self] in try await codes.claimed(data) }
+        case "text-waiting":
+            guard let id = data["messageId"].text else { return }
+            textOffers = textOffers.suffix(Self.maxTextOffers - 1) + [TextOffer(id: id, text: data["text"].text ?? "", senderName: Self.senderName(data))]
         default: break
         }
     }
 
-    /// Events are only hints, so everything the relay knows is read again after a gap.
+    private func receive(_ text: String, from sender: String) {
+        let entry = ClipEntry(text: text, origin: sender, now: clock.now)
+        history.add(entry)
+        received.accept(entry)
+    }
+
+    /// Events are only hints, so everything is read again after a gap.
     private func refresh() {
         guard let relay else { return }
         transfers.online(relay)
-        nextJoinCheck = .distantPast
-        nextRequestCheck = .distantPast
-        background.launch { [self] in try await announceName() }
-        background.launch { [self] in try await codes.check() }
-        background.launch { [self] in await known.refresh() }
+        meetings.refresh()
+        traffic.refresh()
+        background.launch { [self] in await refreshDevices() }
+    }
+
+    private func refreshDevices() async {
+        let current = connection
+        guard let devices = try? await core.call(.request("devices"), on: .local), current == connection else { return }
+        show(devices)
+    }
+
+    /// Takes over the answer of `devices`. Without a connection there is none.
+    private func show(_ devices: JSON) {
+        let new = DeviceGroup(parsing: devices["group"])
+        if new != group { group = new }
+        if state != .disconnected {
+            meetings.groupChanged(group)
+            if group == nil { added = [] }
+        }
+        known.show(devices)
+        if copiedText != nil { background.launch { [self] in try await sendCopiedText() } }
     }
 
     private func goOffline(_ state: ConnectionState) {
         transfers.offline()
-        known.offline()
         traffic.offline()
-        peers = []
-        joinRequests = []
-        textOffer = nil
         self.state = state
-    }
-
-    private func pair(_ code: String) async throws {
-        guard let relay else { throw SessionError("SendCopy is not connected.") }
-        try await core.call(.request("pair", ["pairingCode": .string(code)]))
-        try await inBackground { [secrets] in try secrets.write(Self.groupSecret(relay), Data(code.utf8)) }
-        if state == .online { pairingCode = code }
-        if joining != nil { try await waitForApproval(nil) }
-    }
-
-    /// Joins when a member accepted this phone.
-    private func checkJoin() async throws {
-        guard let wanted = joining else { return }
-        let current = connection
-        nextJoinCheck = clock.now + Self.joinPause
-        // Without an answer, the next check asks again.
-        guard let answer = try? await core.call(.request("join_state", ["pairingCode": .string(wanted)])), joining == wanted, current == connection else { return }
-        switch answer["state"].text {
-        // Another action can run now. The next check then joins.
-        case "approved" where isBusy: nextJoinCheck = .distantPast
-        case "approved":
-            do { try await exclusive { try await self.pair(wanted) } } catch let failure as CoreFailure where failure.error.reason == Self.rejected {
-                // For example, the group is full now. Another attempt would get the same answer.
-                background.launch { [self] in try await cancelJoin() }
-                throw failure
-            }
-            background.notify("This device joined the group.")
-        case "none":
-            try await waitForApproval(nil)
-            background.notify("The group did not accept this device, or the request is too old. You can ask again.")
-        default: break
-        }
-    }
-
-    private func refreshJoinRequests() async {
-        guard let group = pairingCode else { return }
-        nextRequestCheck = clock.now + Self.requestPause
-        guard let list = try? await core.call(.request("join_requests")), pairingCode == group, state == .online else { return }
-        joinRequests = (list.array ?? []).compactMap(JoinRequest.init(parsing:))
     }
 
     /// Sends copied text to the group when the user wants that. The phone may still be connecting.
@@ -607,47 +537,23 @@ public final class RelaySession {
         if clock.now >= copiedTextEnd || !settings.sharesCopies {
             copiedText = nil
             received.groupText.failed(text)
-        } else if state == .online, pairingCode != nil, peers.contains(where: \.isOnline) {
+        } else if state == .online, group?.isUsable == true, peers.contains(where: \.isOnline) {
             copiedText = nil
-            do { try await core.call(.request("send_text_to_group", ["text": .string(text)])) } catch {
+            do {
+                let answers = try await core.call(.request("send_text_to_group", ["text": .string(text)]), on: .own).array ?? []
+                // A device that is offline is no problem. When all are, the user can copy the text again.
+                let reached = answers.filter { $0["state"].text != "offline" }
+                if reached.isEmpty { return received.groupText.failed(text) }
+                let unsure = reached.filter { $0["state"].text != "received" }.map { answer in peers.first { $0.id == answer["deviceId"].text }?.name ?? "Another device" }
+                background.notify(unsure.isEmpty ? "Copied text sent to your group." : "\(unsure.joined(separator: " and ")) may not have received the text.")
+            } catch {
                 received.groupText.failed(text)
                 throw error
             }
-            background.notify("Copied text sent to your group.")
         }
     }
 
-    private func reattach(_ code: String) async throws {
-        do {
-            try await core.call(.request("reattach", ["pairingCode": .string(code)]))
-            pairingCode = code
-        } catch let failure as CoreFailure where failure.error.reason == "membership_unavailable" { try await loseGroup() }
-    }
-
-    /// Without an answer the device list could stay wrong, so `tick` connects again.
-    private func recover(_ code: String) async {
-        let current = connection
-        do { try await reattach(code) } catch { if current == connection { await detach() } }
-    }
-
-    private func loseGroup() async throws {
-        try await forgetGroup()
-        background.notify("This device is no longer in the group. Enter the pairing code to ask to join again.")
-    }
-
-    private func forgetGroup() async throws {
-        loseGroupState()
-        guard let relay else { return }
-        try await inBackground { [secrets] in try secrets.remove(Self.groupSecret(relay)) }
-    }
-
-    private func loseGroupState() {
-        pairingCode = nil
-        peers = []
-        joinRequests = []
-    }
-
-    private var shouldConnect: Bool { !isBusy && relay != nil && need.isConnectionNeeded && state == .disconnected && clock.now >= nextConnect }
+    private var shouldConnect: Bool { !isBusy && relay != nil && !isStateDamaged && need.isConnectionNeeded && state == .disconnected && clock.now >= nextConnect }
 
     /// Nobody needs the connection, so the phone can save its battery.
     private var shouldRest: Bool { !isBusy && state != .disconnected && unneededSince.map { clock.now >= $0 + Self.idlePause } ?? false }
@@ -655,8 +561,8 @@ public final class RelaySession {
     private func updateNeed() {
         let now = clock.now
         var new = ConnectionNeed(
-            now: now, isAppVisible: isAppVisible, hasBackgroundTime: hasBackgroundTime, isPreparing: transfers.isPreparing, jobs: transfers.jobs.filter { $0.server == relay },
-            offers: transfers.offers, hasTextOffer: textOffer != nil, share: codes.share, consent: transfers.consent, isJoining: joining != nil
+            isAppVisible: isAppVisible, hasBackgroundTime: hasBackgroundTime, isPreparing: transfers.isPreparing, jobs: transfers.jobs.filter { $0.server == relay },
+            offers: transfers.offers, hasTextOffer: !textOffers.isEmpty, share: meetings.share, isMeeting: meetings.current != nil
         )
         // Without a relay there is nothing to stay connected to.
         if relay == nil { new = ConnectionNeed(isAppVisible: isAppVisible, hasBackgroundTime: hasBackgroundTime) }
@@ -682,20 +588,21 @@ public final class RelaySession {
     }
 
     private func applySettings(_ change: (inout SessionSettings) -> Void) async throws {
+        let before = settings
         change(&settings)
+        let new = settings
         settingsWriter.changed()
+        do { try await settingsWriter.save() } catch {
+            // The settings show what is on the disk.
+            if settings == new { settings = before }
+            throw error
+        }
         expireHistory()
-        try await settingsWriter.save()
     }
 
     private func expireHistory() {
         nextExpiry = clock.now + Self.expiryPause
         if settings.keepDays > 0 { history.removeOlder(than: settings.keepDays) }
-    }
-
-    private func requireGroup(_ isMember: Bool) throws {
-        guard state == .online else { throw SessionError("SendCopy is not connected.") }
-        if (pairingCode != nil) != isMember { throw SessionError(isMember ? "This device is not in a group." : "Leave the current group first.") }
     }
 
     /// Actions that change the connection or the group do not overlap.
@@ -706,19 +613,18 @@ public final class RelaySession {
         try await action()
     }
 
-    nonisolated private static func groupSecret(_ server: String) -> String { "pairing:\(server)" }
-    nonisolated private static func joinSecret(_ server: String) -> String { "joining:\(server)" }
-
     private static func senderName(_ data: JSON) -> String {
-        let name = data["from"]["deviceName"].text ?? ""
+        let name = data["deviceName"].text ?? ""
         return name.isEmpty ? "another device" : name
     }
 }
 
-extension JoinRequest {
-    init?(parsing device: JSON) {
-        guard let id = device["deviceId"].text else { return nil }
-        self.init(deviceId: id, name: device["deviceName"].text ?? "Device", platform: device["platform"].text ?? "")
+extension DeviceGroup {
+    /// Nil when this device is in no group.
+    init?(parsing group: JSON) {
+        guard let members = group["members"].array else { return nil }
+        let conflict: Conflict? = group["warning"] == .null ? nil : group["warning"]["deviceName"].text.map { .with(name: $0) } ?? .unclear
+        self.init(words: group["pairingCode"].text, isStopped: group["isStopped"].flag == true, conflict: conflict, peers: members.compactMap(Peer.init(parsing:)))
     }
 }
 

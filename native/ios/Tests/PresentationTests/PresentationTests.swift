@@ -53,29 +53,32 @@ final class PresentationTests {
 
     /// A phone in a group with a Mac that is online and a PC that is offline.
     private func pair() async throws -> AppModel {
+        core.show(group: group)
         let model = try await connect()
-        type("one two three four", model)
-        model.devices.joinGroup()
-        core.emit("devices-updated", #"{"devices":[\#(device("mac", "Mac", "macos", true)),\#(device("pc", "PC", "windows", false))]}"#)
-        try await until("devices") { self.peers(model).count == 2 && model.activity.current == nil }
+        #expect(peers(model).count == 2)
         return model
     }
 
-    private func type(_ code: String, _ model: AppModel) { _ = model.devices.typeWord(code, in: 0) }
-    private func isMember(_ model: AppModel) -> Bool { if case .member = model.devices.group { true } else { false } }
-    private func peers(_ model: AppModel) -> [PeerRow] { if case .member(let peers) = model.devices.group { peers } else { [] } }
-    private func device(_ id: String, _ name: String, _ platform: String, _ isOnline: Bool) -> String {
-        #"{"deviceId":"\#(id)","deviceName":"\#(name)","platform":"\#(platform)","isConnected":\#(isOnline)}"#
+    private let group = FakeCore.group(FakeCore.device("mac", "Mac", "macos"), FakeCore.device("pc", "PC", "windows", false))
+
+    /// The event of the core, and its answer to `meeting`.
+    private func meet(_ stage: String, _ purpose: String = "join", _ role: String = "guest", _ more: String = "") {
+        let data = #"{"stage":"\#(stage)","purpose":"\#(purpose)","role":"\#(role)"\#(more)}"#
+        core.answer("meeting", ["done", "failed"].contains(stage) ? "null" : data)
+        core.emit("meeting", data)
     }
 
+    private func type(_ code: String, _ model: AppModel) { _ = model.meetings.typeWord(code, in: 0) }
+    private func peers(_ model: AppModel) -> [PeerRow] { if case .member(let peers) = model.devices.group { peers } else { [] } }
+
     private func uuid(_ id: Int) -> String { "00000000-0000-0000-0000-00000000000\(id)" }
-    private func offer(_ id: Int, _ name: String = "a.txt", route: String = "paired") -> String {
-        #"{"transferId":"\#(uuid(id))","fileName":"\#(name)","fileSize":1536,"senderDeviceId":"mac","senderDeviceName":"Mac","route":"\#(route)"}"#
+    private func offer(_ id: Int, _ name: String = "a.txt", content: String = "file") -> String {
+        #"{"transferId":"\#(uuid(id))","fileName":"\#(name)","fileSize":1536,"senderDeviceId":"mac","senderDeviceName":"Mac","content":"\#(content)","needsApproval":true}"#
     }
 
     private func listOffers(_ offers: String...) {
         core.answer("pending_offers", "[\(offers.joined(separator: ","))]")
-        core.emit("transfer-v2-offers")
+        core.emit("offers-changed")
     }
 
     private func shared(_ name: String, _ text: String = "abc") -> SharedFile { SharedFile(url: folder.write("in/\(name)", Data(text.utf8)), name: name, isImage: false) }
@@ -93,7 +96,7 @@ final class PresentationTests {
 
     // Start and connection
 
-    @Test func firstStartAsksOnlyForTheRelayAndLeadsToPairing() async throws {
+    @Test func firstStartAsksOnlyForTheRelayAndLeadsToTheGroup() async throws {
         let model = try await open()
         #expect(model.isNew && model.section == .history && !model.devices.usesOwnRelay)
         model.devices.usesOwnRelay = true
@@ -166,8 +169,7 @@ final class PresentationTests {
         let model = try await pair()
         model.devices.disconnect()
         try await until("disconnected") { model.devices.connection == ConnectionUi(text: "Not connected", isOnline: false, isWanted: false) && model.activity.current == nil }
-        // Without its group the phone must not look connected.
-        core.fail("reattach", "timeout")
+        core.fail("connect", "timeout")
         model.devices.connect()
         try await until("next attempts") { model.activity.message?.text == "why" && model.activity.current == nil }
         #expect(model.devices.connection == ConnectionUi(text: "Offline. SendCopy tries again.", isOnline: false, isWanted: true))
@@ -176,136 +178,291 @@ final class PresentationTests {
     }
 
     @Test func groupAndDevicesFollowTheSession() async throws {
-        core.answer("generate_pairing_code", #"{"pairingCode":"one two"}"#)
         let model = try await connect()
-        #expect(model.devices.group == .none)
+        #expect(model.devices.group == .none && model.devices.groupProblem == nil)
+        core.answer("create_group") { [core] _ in
+            core.show(group: FakeCore.group(isStopped: true))
+            return .null
+        }
         model.devices.createGroup()
         try await until("group") { model.devices.group == .member(peers: []) && model.activity.current == nil }
-        // The code is shown only when the user asks for it.
-        #expect(model.devices.shownCode == nil)
-        model.devices.showCode()
-        #expect(model.devices.shownCode == "one two")
-        model.history.copyCode("one two")
-        #expect(clipboard.privateText == "one two" && clipboard.content == nil && titles(model).isEmpty)
+        // The core still reads it.
+        #expect(model.devices.isCheckingGroup && model.devices.groupProblem == nil && !model.devices.canAddDevice && !model.meetings.isShowingGroup)
+        core.show(group: FakeCore.group(warning: #"{"deviceName":"Mac"}"#))
+        try await until("conflict") { model.devices.groupProblem?.hasPrefix("Mac knows a different version of this group") == true }
+        core.show(group: FakeCore.group(isStopped: true, warning: "{}"))
+        try await until("other conflict") { model.devices.groupProblem?.hasPrefix("The devices of this group do not agree") == true }
+        #expect(!model.devices.isCheckingGroup && !model.devices.canAddDevice)
+        core.show(group: group)
+        try await until("members") { self.peers(model).map(\.detail) == ["macOS", "Windows · offline"] && model.devices.groupProblem == nil && model.devices.canAddDevice }
+        core.answer("leave_group") { [core] _ in
+            core.show()
+            return .null
+        }
         model.devices.leaveGroup()
-        try await until("left") { model.devices.group == .none && model.devices.shownCode == nil && model.activity.current == nil }
-        // The code of the next group does not open by itself.
-        model.devices.createGroup()
-        try await until("next group") { self.isMember(model) && model.activity.current == nil }
-        #expect(model.devices.shownCode == nil)
-        model.devices.showCode()
-        model.devices.hideCode()
-        #expect(model.devices.shownCode == nil)
+        try await until("left") { model.devices.group == .none && model.activity.message?.text == "This device left the group." }
         core.emit("core-offline")
         try await until("unknown") { model.devices.group == .unknown }
     }
 
-    @Test func phoneWaitsForAMemberAndJoins() async throws {
-        core.fail("pair", "rejected", "approval_required")
+    @Test func groupCanBeForgottenWhenTheRelayDoesNotAnswer() async throws {
+        core.fail("leave_group", "timeout")
+        let model = try await pair()
+        model.devices.leaveGroup()
+        try await until("question") { model.devices.decision?.title == "The relay did not answer" && model.activity.current == nil }
+        model.devices.decide(false)
+        #expect(model.devices.decision == nil && core.callsTo("forget_group").isEmpty)
+        core.fail("leave_group", "rejected", "not_changed")
+        model.devices.leaveGroup()
+        try await until("other question") { model.devices.decision?.title == "This device could not leave the group" && model.activity.current == nil }
+        core.answer("forget_group") { [core] _ in
+            core.show()
+            return .null
+        }
+        model.devices.decide(true)
+        try await until("forgotten") { model.devices.group == .none && model.devices.decision == nil && model.activity.current == nil }
+    }
+
+    @Test func groupCanBeForgottenWhileTheRelayIsAway() async throws {
+        let model = try await pair()
+        #expect(!model.devices.canForgetGroup)
+        core.emit("core-offline")
+        try await until("outage") { model.devices.canForgetGroup }
+        #expect(model.devices.group == .unknown && model.devices.decision == nil)
+        model.devices.forgetGroup()
+        #expect(model.devices.decision?.title == "This works without the relay")
+        core.answer("forget_group") { [core] _ in
+            core.show()
+            return .null
+        }
+        model.devices.decide(true)
+        try await until("forgotten") { !model.devices.canForgetGroup && model.activity.message?.text == "This device has forgotten the group." }
+        #expect(core.callsTo("leave_group").isEmpty)
+    }
+
+    @Test func damagedKeysLeadToAQuestion() async throws {
+        core.fail("connect", "rejected", "state_damaged")
+        let model = try await open()
+        model.devices.connect()
+        try await until("question") { model.devices.decision?.button == "Start Again" && model.activity.current == nil }
+        #expect(model.devices.decision?.title == "SendCopy cannot open the keys of this device" && model.activity.message == nil && !model.devices.connection.isWanted)
+        model.devices.decide(false)
+        try await until("no") { model.devices.decision == nil && !model.devices.connection.isWanted && model.activity.current == nil }
+        model.devices.connect()
+        try await until("question again") { model.devices.decision != nil && model.activity.current == nil }
+        core.answer("connect")
+        model.devices.decide(true)
+        try await until("new device") { model.devices.connection.isOnline && model.activity.message?.text == "Connected as a new device." }
+        #expect(model.devices.decision == nil && core.resets == [false, false, true])
+    }
+
+    @Test func groupCodeIsShownOnlyOnRequest() async throws {
+        core.answer("show_group_code", #"{"qr":"SENDCOPY1:x","code":"river-stone-cloud-lamp","validitySeconds":120}"#)
+        let model = try await pair()
+        #expect(!model.meetings.isShowingGroup && !model.needsScreen)
+        model.meetings.showGroup()
+        try await until("code") { model.meetings.groupCode?.words == "river-stone-cloud-lamp" }
+        #expect(model.meetings.isShowingGroup && model.needsScreen)
+        model.history.copyCode("river-stone-cloud-lamp")
+        #expect(clipboard.privateText == "river-stone-cloud-lamp" && clipboard.content == nil && titles(model).isEmpty)
+        // The user may have gone away.
+        clock.advance(5 * 60)
+        #expect(!model.needsScreen)
+        model.meetings.hideGroup()
+        #expect(!model.meetings.isShowingGroup && model.meetings.groupCode == nil)
+    }
+
+    private func current(_ model: AppModel, _ purpose: Meeting.Purpose = .join) -> MeetingUi? { model.meetings.current(purpose) }
+
+    @Test func phoneJoinsStepByStep() async throws {
+        let model = try await connect()
+        model.section = .history
+        #expect(!model.meetings.canJoin)
+        type("one two three four", model)
+        #expect(model.meetings.canJoin)
+        core.answer("meeting", #"{"stage":"waiting","purpose":"join","role":"guest"}"#)
+        model.meetings.join()
+        try await until("waiting") { self.current(model)?.title == "Waiting for the other device…" && model.activity.current == nil }
+        #expect(core.callsTo("enter_code").map { $0["code"].text } == ["one-two-three-four"])
+        // The page with the next step opens by itself, and a second request is not possible.
+        #expect(model.section == .devices && !model.meetings.canJoin && current(model, .transfer) == nil && model.needsScreen)
+        meet("show-number", "join", "guest", #","number":"012345""#)
+        try await until("number") { self.current(model)?.task == .read("012 345") }
+        meet("confirm")
+        try await until("question") { self.current(model)?.task == .confirm && self.current(model)?.title == "Did the other device accept the number?" }
+        model.meetings.confirmNumber()
+        meet("finishing")
+        try await until("end") { self.current(model)?.title == "Connecting the devices…" && self.current(model)?.canCancel == false }
+        #expect(model.meetings.words.isComplete)
+        core.show(group: group)
+        meet("done", "join", "guest", #","deviceId":"mac","deviceName":"Mac","platform":"macos""#)
+        try await until("group") { self.peers(model).count == 2 && self.current(model) == nil && model.activity.message?.text == "This device is now in a group with Mac." }
+        #expect(model.meetings.words == PairingWords() && core.callsTo("confirm_number").count == 1)
+    }
+
+    @Test func memberTypesTheNumberOfTheNewDevice() async throws {
+        let model = try await pair()
+        core.answer("join_requests", #"[{"meetingId":"m1"},{"meetingId":"m2"}]"#)
+        core.emit("requests-changed")
+        try await until("requests") { model.meetings.requests.count == 2 }
+        core.answer("join_requests", #"[{"meetingId":"m2"}]"#)
+        model.meetings.decline("m1")
+        try await until("declined") { model.activity.message?.text == "Request declined." && model.meetings.requests.map(\.id) == ["m2"] }
+        model.meetings.open("m1")
+        #expect(model.activity.message?.text == "This request is no longer waiting.")
+        model.meetings.open("m2")
+        meet("enter-number", "join", "host", #","deviceName":"Tablet""#)
+        try await until("question") { self.current(model)?.title == "Type the number that Tablet shows" && self.current(model)?.task == .type }
+        // One meeting at a time.
+        #expect(model.meetings.requests.isEmpty && core.callsTo("open_request").map { $0["meetingId"].text } == ["m2"])
+        model.meetings.numberInput = "123 45"
+        #expect(!model.meetings.canContinue)
+        model.meetings.numberInput = "123 456"
+        #expect(model.meetings.canContinue)
+        model.meetings.enterNumber()
+        meet("finishing", "join", "host")
+        try await until("right number") { self.current(model)?.title == "The number is right. Confirm it on the other device now." && model.meetings.numberInput.isEmpty }
+        #expect(core.callsTo("enter_number").map { $0["number"].text } == ["123456"] && current(model)?.canCancel == true)
+        model.meetings.cancel()
+        try await until("cancelled") { self.core.callsTo("cancel_meeting").count == 1 }
+        // Without a number, for example after a QR code, there is nothing to confirm.
+        meet("failed", "join", "host", #","reason":"cancelled","message":"Cancelled.""#)
+        meet("finishing", "join", "host")
+        try await until("other meeting") { self.current(model)?.title == "Connecting the devices…" }
+    }
+
+    @Test func newDeviceCanBeTakenBack() async throws {
+        let model = try await pair()
+        core.emit("member-added", #"{"deviceId":"mac","deviceName":"Mac","addedBy":null}"#)
+        core.emit("member-added", #"{"deviceId":"pc","deviceName":"PC","addedBy":"Mac"}"#)
+        try await until("new devices") { model.devices.newcomers.map(\.title) == ["Mac joined your group.", "PC joined your group."] }
+        #expect(model.devices.newcomers.map(\.detail) == [nil, "Mac added it."] && model.devices.newcomers.map(\.canUndo) == [true, false])
+        model.devices.dismiss("pc")
+        #expect(model.devices.newcomers.count == 1)
+        core.answer("undo_join") { [core] _ in
+            core.show(group: FakeCore.group())
+            return .null
+        }
+        model.devices.undoJoin("mac")
+        try await until("undone") { self.peers(model).isEmpty && model.devices.newcomers.isEmpty && model.activity.message?.text == "Mac was removed." }
+    }
+
+    @Test func userReadsThatTheRequestEndedWithThePause() async throws {
         let model = try await connect()
         type("one two three four", model)
-        model.devices.joinGroup()
-        try await until("waiting") { model.devices.group == .waiting && model.activity.current == nil }
-        #expect(model.activity.message?.text == "Accept this device on another device of the group.")
+        meet("waiting")
+        try await until("waiting") { self.current(model) != nil }
         model.setVisible(false)
         #expect(model.needsBackgroundTime)
         await model.pause()
-        #expect(model.alerts.current.map(\.text) == ["Accept this device on another device of your group, and then open SendCopy again."])
+        let ended = "Your request to join ended, because iOS paused SendCopy. Ask again, and keep SendCopy open."
+        #expect(model.alerts.current.map(\.text) == [ended])
+        core.answer("meeting")
         model.setVisible(true)
-        try await until("return") { model.devices.group == .waiting }
-        core.answer("pair")
-        core.answer("join_state", #"{"state":"approved"}"#)
-        core.emit("join-answered")
-        try await until("group") { self.isMember(model) }
+        #expect(model.activity.message?.text == ended && model.alerts.current.isEmpty)
+        try await until("return") { model.devices.connection.isOnline }
+        // The words are still there.
+        #expect(current(model) == nil && model.meetings.canJoin)
     }
 
-    @Test func requestCanBeCancelled() async throws {
-        core.fail("pair", "rejected", "approval_required")
+    @Test func backgroundTimeLastsUntilTheCoreHasClosedItsFolder() async throws {
         let model = try await connect()
-        type("one two three four", model)
-        model.devices.joinGroup()
-        try await until("waiting") { model.devices.group == .waiting && model.activity.current == nil }
-        model.devices.cancelJoin()
-        try await until("cancelled") { model.devices.group == .none && model.activity.message?.text == "Request cancelled." }
+        let answer = Later()
+        core.answer("disconnect") { _ in try await answer.wait() }
+        model.setVisible(false)
+        clock.advance(10)
+        model.tick()
+        try await until("rest") { !model.devices.connection.isOnline }
+        try await settle()
+        #expect(model.needsBackgroundTime)
+        answer.give()
+        try await until("end") { !model.needsBackgroundTime }
     }
 
-    @Test func joinRequestIsAnsweredInTheAppAndANotificationLeadsThere() async throws {
+    @Test func notificationsAboutDevicesLeadToTheirPage() async throws {
         let model = try await pair()
-        core.answer("join_requests", #"[{"deviceId":"tab","deviceName":"Tablet","platform":"android"},{"deviceId":"pc2","deviceName":"PC 2","platform":"windows"}]"#)
-        core.emit("join-requests-changed")
-        try await until("requests") { model.devices.requests.map { "\($0.name) \($0.detail)" } == ["Tablet Android", "PC 2 Windows"] }
-        core.answer("join_requests", #"[{"deviceId":"pc2","deviceName":"PC 2","platform":"windows"}]"#)
-        model.devices.answer("tab", accept: true)
-        try await until("accepted") { model.activity.message?.text == "Tablet can join now." }
-
         model.setVisible(false)
-        let alert = try #require(model.alerts.current.first)
-        #expect(model.alerts.current.count == 1 && alert.text == "PC 2 wants to join your group.")
-        model.section = .history
-        model.open(alert: alert.id)
-        #expect(model.section == .devices)
+        core.answer("join_requests", #"[{"meetingId":"m1"}]"#)
+        core.emit("requests-changed")
+        core.emit("member-added", #"{"deviceId":"mac","deviceName":"Mac","addedBy":"PC"}"#)
+        try await until("alerts") { model.alerts.current.map(\.text) == ["A new device wants to join your group.", "Mac joined your group. PC added it."] }
+        for alert in model.alerts.current {
+            model.section = .history
+            model.open(alert: alert.id)
+            #expect(model.section == .devices)
+        }
         model.open(alert: "news")
         #expect(model.section == .transfers)
-        model.setVisible(true)
-        core.answer("join_requests", "[]")
-        model.devices.answer("pc2", accept: false)
-        try await until("declined") { model.activity.message?.text == "PC 2 was declined." && model.devices.requests.isEmpty }
-        #expect(core.callsTo("answer_join").map { $0["accept"].flag } == [true, false])
-        model.devices.answer("pc2", accept: true)
-        #expect(model.activity.message?.text == "This request is no longer waiting.")
+        // The number is not on the lock screen.
+        meet("show-number", "transfer", "guest", #","number":"012345""#)
+        try await until("meeting") { model.alerts.current.last?.text == "Open SendCopy to continue." }
+        model.open(alert: model.alerts.current.last!.id)
+        #expect(model.section == .transfers)
     }
 
-    @Test func knownDeviceIsSavedTaggedSyncedAndChosen() async throws {
-        core.answer("contacts", #"[{"deviceId":"pc2","deviceName":"Office","platform":"windows","fingerprint":"f","metAt":"1"},{"deviceId":"x","deviceName":"Other","platform":"linux","fingerprint":"g","metAt":"1"}]"#)
+    @Test func knownDeviceIsSavedTaggedAndChosen() async throws {
         let model = try await pair()
+        func show(_ rule: String, _ tag: String = "", isOnline: Bool = true, others: [String] = []) {
+            // The Mac is in the group, so it is not in this list.
+            let mac = FakeCore.device("mac", "Mac", "macos", true, #","rule":"ask","tag":"""#)
+            core.show(group: group, saved: [mac, FakeCore.device("pc2", "Office", "windows", isOnline, #","rule":"\#(rule)","tag":"\#(tag)""#)], contacts: others)
+        }
+        core.show(group: group, contacts: [FakeCore.device("pc2", "Office", "windows"), FakeCore.device("x", "Other", "linux")])
         try await until("suggestions") { model.known.suggestions.map(\.name) == ["Office", "Other"] }
-        model.known.dismiss("x|1")
+        model.known.dismiss("x")
         try await until("dismissed") { model.known.suggestions.count == 1 }
 
-        func office(_ more: String) -> String { #"{"knownDeviceId":"pc2","knownDeviceName":"Office","knownDevicePlatform":"windows","isConnected":true,\#(more)}"# }
-        // The Mac is in the group, so it is not in this list.
-        let mac = #"{"knownDeviceId":"mac","knownDeviceName":"Mac","knownDevicePlatform":"macos","action":"ask"}"#
-        core.answer("known_devices", "[\(mac),\(office(#""action":"ask","remoteAction":"ask""#))]")
-        core.answer("contacts", "[]")
-        model.known.save("pc2|1")
+        core.answer("save_device") { _ in
+            show("ask", isOnline: false)
+            return .null
+        }
+        model.known.save("pc2")
         try await until("saved") { model.known.rows.count == 1 && model.activity.current == nil }
         let row = model.known.rows[0]
-        #expect(row.peer.detail == "Windows · asks before it receives" && row.canReceive)
+        #expect(row.peer.detail == "Windows · offline, or it has not saved this device" && !row.peer.isOnline && model.known.suggestions.isEmpty)
 
         model.known.open("pc2")
         #expect(model.known.opened == row)
-        core.answer("known_devices", "[\(office(#""action":"allow","remoteAction":"oneTimeCode","tag":"Studio""#))]")
+        core.answer("update_device") { _ in
+            show("deny", "Studio")
+            return .null
+        }
         model.known.saveTag("Studio")
         try await until("tag") { model.known.opened?.tag == "Studio" && model.activity.current == nil }
         #expect(model.known.tags == ["Studio", "Family", "Work", "Friends"] && model.known.tagInput == "Studio")
-        #expect(model.known.opened?.rule == .allow && model.known.opened?.peer.detail == "Windows · receives only with a one-time code")
+        #expect(model.known.opened?.rule == .deny && model.known.opened?.peer.detail == "Windows" && KnownModel.label(.deny) == "One-Time Code Only")
         model.known.tagInput = String(repeating: "x", count: 50)
         #expect(model.known.tagInput.count == 40)
 
-        // A device that needs a code is no choice for sending.
+        // The own rule is not about sending.
         model.send.begin(SharedContent(text: "look"))
-        #expect(model.send.state?.peers.map(\.name) == ["Mac", "PC"])
-        core.answer("known_devices", "[]")
+        #expect(model.send.state?.peers.map(\.name) == ["Mac", "PC", "Office"])
+        // This phone cannot send to it now, and does not know why.
+        show("deny", "Studio", isOnline: false)
+        try await until("offline") { model.send.state?.peers.map(\.name) == ["Mac", "PC"] }
+        core.answer("forget_device") { [core, group] _ in
+            core.show(group: group)
+            return .null
+        }
         model.known.forget()
         try await until("forgotten") { model.known.rows.isEmpty && model.known.opened == nil && model.activity.message?.text == "Office was deleted." }
     }
 
     @Test func knownDeviceCanBeChosenWithoutAGroup() async throws {
-        core.answer("known_devices", #"[{"knownDeviceId":"pc2","knownDeviceName":"Office","knownDevicePlatform":"windows","isConnected":true,"action":"ask","remoteAction":"ask"}]"#)
+        core.show(saved: [FakeCore.device("pc2", "Office", "windows", true, #","rule":"ask","tag":"""#)])
         let model = try await connect()
-        try await until("list") { model.known.rows.count == 1 }
+        #expect(model.known.rows.count == 1)
         model.send.begin(SharedContent(files: [shared("a.txt")]))
         #expect(model.send.state?.peers.map(\.id) == ["pc2"] && model.send.state?.hint == nil)
         model.send.send(to: "pc2")
-        try await until("sent") { self.core.callsTo("send_resumable_file").count == 1 }
-        #expect(core.callsTo("send_resumable_file")[0]["route"].text == "known")
+        try await until("sent") { self.core.callsTo("send_file").map { $0["deviceId"].text } == ["pc2"] }
     }
 
     @Test func settingsChangeTheLookAndTheClipboard() async throws {
         let model = try await pair()
         model.settings.appearance = .dark
         try await until("dark") { model.settings.appearance == .dark }
-        core.emit("clipboard-update", #"{"text":"from Mac","from":{"deviceName":"Mac"}}"#)
+        core.emit("text", #"{"messageId":"1","deviceName":"Mac","text":"from Mac"}"#)
         try await until("copied") { self.clipboard.content?.title == "from Mac" }
 
         clipboard.shared = SharedContent(text: "private")
@@ -328,7 +485,7 @@ final class PresentationTests {
         try await until("setting") { model.settings.sharesCopies }
         func receiveWhileHidden(_ text: String) async throws {
             model.setVisible(false)
-            core.emit("clipboard-update", #"{"text":"\#(text)","from":{"deviceName":"Mac"}}"#)
+            core.emit("text", #"{"messageId":"1","deviceName":"Mac","text":"\#(text)"}"#)
             try await until("received") { model.alerts.current.map(\.text) == ["Received text from Mac. Open SendCopy, and it is ready to paste."] }
             model.setVisible(true)
         }
@@ -344,32 +501,33 @@ final class PresentationTests {
         #expect(clipboard.content?.title == "one")
     }
 
-    @Test func failedActionShowsItsMessageAndKeepsTheInput() async throws {
+    @Test func failedRequestShowsItsMessageAndKeepsTheWords() async throws {
         let model = try await connect()
-        core.fail("pair", "rejected")
-        #expect(!model.devices.canJoin)
+        core.fail("enter_code", "rejected", "unknown_code")
         type("wrong code of nobody", model)
-        #expect(model.devices.canJoin)
-        model.devices.joinGroup()
+        model.meetings.join()
         try await until("message") { model.activity.message?.text == "why" && model.activity.current == nil }
-        #expect(model.devices.pairingInput.words == ["wrong", "code", "of", "nobody"])
-        core.answer("pair")
-        model.devices.joinGroup()
-        try await until("joined") { self.isMember(model) && model.devices.pairingInput == PairingWords() }
+        #expect(model.meetings.words.words == ["wrong", "code", "of", "nobody"] && model.meetings.canJoin)
     }
 
     @Test func codeIsTypedIntoFourBoxesOrScanned() async throws {
         let model = try await connect()
-        #expect(model.devices.typeWord("River ", in: 0) == 1)
-        #expect(model.devices.typeWord("stone", in: 1) == nil)
-        #expect(!model.devices.canJoin)
-        model.devices.joinGroup()
-        model.devices.scanned("https://example.com")
-        #expect(model.activity.message?.text == "This is not a pairing code of SendCopy.")
-        #expect(model.devices.pairingInput.words == ["river", "stone", "", ""] && core.callsTo("pair").isEmpty)
-        model.devices.scanned("cloud-lamp-river-stone")
-        try await until("joined") { self.isMember(model) }
-        #expect(core.callsTo("pair").map { $0["pairingCode"].text } == ["cloud-lamp-river-stone"])
+        #expect(model.meetings.typeWord("River ", in: 0) == 1)
+        #expect(model.meetings.typeWord("stone", in: 1) == nil)
+        #expect(!model.meetings.canJoin)
+        model.meetings.join()
+        for other in ["https://example.com", "cloud-lamp-river-stone"] {
+            model.activity.note("")
+            model.meetings.isScanning = true
+            model.meetings.scanned(other)
+            #expect(model.activity.message?.text == "This is not a QR code of SendCopy." && !model.meetings.isScanning)
+        }
+        #expect(core.callsTo("enter_code").isEmpty)
+        // It can be for a group or for a file, and the core knows which.
+        model.meetings.scanned("SENDCOPY1:abc")
+        try await until("request") { self.core.callsTo("enter_code").map { $0["code"].text } == ["SENDCOPY1:abc"] }
+        meet("finishing", "transfer", "guest")
+        try await until("page") { model.section == .transfers && self.current(model, .transfer)?.title == "Connecting the devices…" }
     }
 
     @Test func nameCanBeChangedButNotEmptied() async throws {
@@ -380,7 +538,7 @@ final class PresentationTests {
         model.settings.nameInput = " "
         model.settings.rename()
         try await until("old name") { model.settings.nameInput == "Old iPhone" }
-        #expect(core.callsTo("update_device_info").count == 1)
+        #expect(core.callsTo("rename").count == 1)
     }
 
     @Test func equalMessagesAreShownTwiceAndANewOneIsNotLost() async throws {
@@ -465,10 +623,10 @@ final class PresentationTests {
     }
 
     @Test func damagedImageFromAnotherDeviceIsNotDecoded() async throws {
-        core.answer("receive_resumable_file", #"{"confirmation":"confirmed"}"#)
+        core.answer("receive_file", #"{"confirmation":"confirmed"}"#)
         core.answer("unpack_clipboard_bundle", #"[{"format":"png","path":"\#(folder.write("image", Data(count: 24)).path)"}]"#)
         let model = try await connect()
-        listOffers(offer(1, TransferJob.bundleName))
+        listOffers(offer(1, content: "clipboard"))
         try await until("offer") { model.transfers.offers.count == 1 }
         model.transfers.accept(uuid(1))
         try await until("item") { self.titles(model) == ["Clipboard image"] }
@@ -487,7 +645,7 @@ final class PresentationTests {
         #expect(model.send.state != nil)
         model.send.send(to: "mac")
         #expect(model.send.state == nil)
-        try await until("sent") { self.core.callsTo("send_resumable_file").count == 2 }
+        try await until("sent") { self.core.callsTo("send_file").count == 2 }
         try await until("text in the history") { self.titles(model) == ["look"] }
     }
 
@@ -500,7 +658,7 @@ final class PresentationTests {
         model.send.cancel()
         #expect(model.send.state == nil)
         try await until("deleted") { !FileManager.default.fileExists(atPath: self.folder["in"].path) }
-        #expect(core.callsTo("send_resumable_file").isEmpty)
+        #expect(core.callsTo("send_file").isEmpty)
     }
 
     @Test func questionExplainsWhyThereIsNoDevice() async throws {
@@ -516,49 +674,59 @@ final class PresentationTests {
 
     // Codes and transfers
 
+    private let code = #"{"code":"123456","qr":"SENDCOPY1:x","validitySeconds":60}"#
+
     @Test func oneTimeCodeShowsTheTimeThatIsLeft() async throws {
-        core.answer("create_one_time_file", #"{"code":"123456","validitySeconds":60}"#)
+        core.answer("create_one_time_code", code)
         let model = try await connect()
         try await add("hello", to: model)
         model.send.begin(try #require(model.history.entry(id("hello", model))))
         model.send.sendByCode()
-        try await until("code") { model.transfers.share == ShareUi(code: "123 456", title: "hello", countdown: "Expires in 60 s") }
+        try await until("code") { model.meetings.share == ShareUi(code: "123 456", qr: "SENDCOPY1:x", title: "hello", countdown: "Expires in 60 s") }
+        #expect(model.needsScreen)
         clock.advance(18.5)
         model.tick()
-        #expect(model.transfers.share?.countdown == "Expires in 42 s")
-        model.transfers.cancelShare()
-        #expect(model.transfers.share == nil)
+        #expect(model.meetings.share?.countdown == "Expires in 42 s")
+        // The meeting takes its place.
+        model.section = .history
+        meet("enter-number", "transfer", "host", #","code":"123456","deviceName":"Laptop""#)
+        try await until("meeting") { self.current(model, .transfer)?.title == "Type the number that Laptop shows" && model.meetings.share == nil }
+        #expect(model.section == .transfers && current(model) == nil)
+        meet("failed", "transfer", "host", #","code":"123456","reason":"cancelled","message":"Cancelled.""#)
+        try await until("end") { self.current(model, .transfer) == nil && model.meetings.share == nil }
     }
 
     @Test func enteredCodeNeedsSixDigits() async throws {
-        core.answer("claim_one_time_transfer", #"{"senderDeviceName":"Mac","creatorDeviceId":"mac"}"#)
         let model = try await connect()
-        model.transfers.codeInput = "123 45"
-        #expect(!model.transfers.canClaim)
-        model.transfers.codeInput = "123 456"
-        #expect(model.transfers.canClaim)
-        model.transfers.claim()
-        try await until("code") { model.transfers.codeInput.isEmpty }
-        #expect(model.activity.message?.text == "Code accepted. Waiting for Mac…")
+        model.meetings.codeInput = "123 45"
+        #expect(!model.meetings.canReceive)
+        model.meetings.codeInput = "123 456"
+        #expect(model.meetings.canReceive)
+        core.answer("meeting", #"{"stage":"waiting","purpose":"transfer","role":"guest"}"#)
+        model.meetings.receive()
+        try await until("code") { model.meetings.codeInput.isEmpty && self.current(model, .transfer)?.title == "Connecting to the other device…" }
+        #expect(core.callsTo("enter_code").map { $0["code"].text } == ["123456"])
+        meet("done", "transfer", "guest", #","deviceId":"mac","deviceName":"Mac","platform":"macos""#)
+        try await until("end") { model.activity.message?.text == "Connected to Mac. The content arrives now." && self.current(model, .transfer) == nil }
     }
 
     @Test func offerBecomesATransferThatCanBeDiscarded() async throws {
         let receiving = Later()
-        core.answer("receive_resumable_file") { _ in try await receiving.wait() }
+        core.answer("receive_file") { _ in try await receiving.wait() }
         let model = try await connect()
         // The name is made to look like a PDF.
-        listOffers(offer(1, "invoice\\u202Efdp.app"), offer(2, TransferJob.bundleName), offer(3, route: "one-time"))
+        listOffers(offer(1, "invoice\\u202Efdp.app"), offer(2, content: "clipboard"), offer(3))
         try await until("offers") { model.transfers.incomingCount == 3 }
         #expect(model.transfers.offers.map(\.title) == ["invoicefdp.app", "Incoming clipboard", "a.txt"])
-        #expect(model.transfers.offers.map(\.canReceiveAll) == [true, false, false] && model.transfers.offers[0].detail == "Mac · 1.5 KB")
+        #expect(model.transfers.offers.map(\.canReceiveAll) == [true, false, true] && model.transfers.offers[0].detail == "Mac · 1.5 KB")
 
         model.transfers.accept(uuid(1))
         try await until("running") { model.transfers.rows.first?.phase == .running }
         #expect(model.transfers.rows[0].detail == "From Mac · Starting" && model.transfers.incomingCount == 2)
         receiving.fail("io")
-        try await until("stopped") { model.transfers.stoppedCount == 1 }
+        try await until("stopped") { model.transfers.stopped.count == 1 }
         #expect(model.transfers.rows[0].detail == "From Mac · why")
-        model.transfers.discardStopped()
+        model.transfers.discard(model.transfers.stopped)
         #expect(model.transfers.rows.isEmpty && model.activity.message?.text == "1 transfer discarded.")
         let time = clock.now.formatted(date: .omitted, time: .shortened)
         let recent = model.transfers.recent
@@ -574,8 +742,8 @@ final class PresentationTests {
 
     @Test func notificationsAskOnlyWhileTheAppIsHidden() async throws {
         let model = try await connect()
-        listOffers(offer(1), offer(2, TransferJob.bundleName))
-        core.emit("clipboard-incoming", #"{"clipboardTransferId":"7","text":"my secret","from":{"deviceName":"Mac"}}"#)
+        listOffers(offer(1), offer(2, content: "clipboard"))
+        core.emit("text-waiting", #"{"messageId":"7","deviceId":"mac","deviceName":"Mac","text":"my secret"}"#)
         try await until("incoming") { model.transfers.incomingCount == 3 }
         #expect(model.alerts.current.isEmpty)
         model.setVisible(false)
@@ -583,32 +751,32 @@ final class PresentationTests {
         // The connection ends, but the relay still has the offers.
         let alerts = model.alerts.current
         await model.pause()
-        #expect(model.transfers.incomingCount == 0 && model.alerts.current == alerts && !model.needsBackgroundTime)
+        #expect(model.transfers.offers.isEmpty && model.alerts.current == alerts && !model.needsBackgroundTime)
         model.setVisible(true)
         #expect(model.alerts.current.isEmpty)
-        try await until("offers again") { model.transfers.incomingCount == 2 }
+        try await until("offers again") { model.transfers.incomingCount == 3 }
+        model.transfers.answerText("7", accept: true)
+        try await until("text") { self.titles(model) == ["my secret"] && model.transfers.incomingCount == 2 }
     }
 
     @Test func userReadsWhatThePauseInterrupted() async throws {
         let sending = Later()
-        core.answer("send_resumable_file") { _ in try await sending.wait() }
-        core.answer("create_one_time_file", #"{"code":"123456","validitySeconds":60}"#)
+        core.answer("send_file") { _ in try await sending.wait() }
+        core.answer("create_one_time_code", code)
         let model = try await pair()
         model.send.begin(ClipEntry(text: "a", origin: "", now: clock.now))
         model.send.sendByCode()
-        try await until("code") { model.transfers.share != nil }
+        try await until("code") { model.meetings.share != nil }
         model.setVisible(false)
         #expect(model.needsBackgroundTime)
         await model.pause()
-        #expect(model.alerts.current.map(\.text) == ["The one-time code ended. Keep SendCopy open until the other device has entered it."])
+        #expect(model.alerts.current.map(\.text) == ["The one-time code ended. Keep SendCopy open until the other device has used it."])
         model.setVisible(true)
         try await until("return") { model.devices.connection.isOnline }
-        core.emit("devices-updated", #"{"devices":[\#(device("mac", "Mac", "macos", true))]}"#)
-        try await until("device") { self.peers(model).count == 1 }
 
         model.send.begin(SharedContent(files: [shared("a.txt")]))
         model.send.send(to: "mac")
-        try await until("transfer") { !self.core.callsTo("send_resumable_file").isEmpty }
+        try await until("transfer") { !self.core.callsTo("send_file").isEmpty }
         model.setVisible(false)
         sending.fail("disconnected")
         await model.pause()
@@ -617,7 +785,7 @@ final class PresentationTests {
 
     @Test func newsWaitsUntilTheUserReturns() async throws {
         let sending = Later()
-        core.answer("send_resumable_file") { _ in try await sending.wait() }
+        core.answer("send_file") { _ in try await sending.wait() }
         let model = try await pair()
         model.send.begin(SharedContent(files: [shared("a.txt")]))
         model.send.send(to: "mac")
@@ -632,7 +800,7 @@ final class PresentationTests {
 
     @Test func relayTrafficAndAFileThatWaitsForTheNetworkAreExplained() async throws {
         let sending = Later()
-        core.answer("send_resumable_file") { _ in try await sending.wait() }
+        core.answer("send_file") { _ in try await sending.wait() }
         core.answer("relay_usage", #"{"groupBytes":1288490189,"groupLimit":5368709120,"resetsAt":1800144000000}"#)
         let model = try await pair()
         model.settings.refreshTraffic()
@@ -641,8 +809,8 @@ final class PresentationTests {
         #expect(traffic.group == "1.2 GB of 5 GB" && traffic.help.hasPrefix("Resets on January 17."))
         model.send.begin(SharedContent(files: [shared("a.txt")]))
         model.send.send(to: "mac")
-        try await until("transfer") { !self.core.callsTo("send_resumable_file").isEmpty }
-        let id = try #require(core.callsTo("send_resumable_file")[0]["transferId"].text)
+        try await until("transfer") { !self.core.callsTo("send_file").isEmpty }
+        let id = try #require(core.callsTo("send_file")[0]["transferId"].text)
         core.move([id: RunProgress(share: 0.4, waitingFor: "Both devices must be on the same network.")])
         model.tick()
         #expect(model.transfers.rows[0].detail == "To Mac · Both devices must be on the same network." && model.transfers.rows[0].percent == nil)

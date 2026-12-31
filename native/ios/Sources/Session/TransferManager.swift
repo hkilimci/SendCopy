@@ -2,13 +2,21 @@ import Domain
 import Foundation
 import Observation
 
+/// A transfer that has left the list although its relay still has it.
+struct ClosingTransfer: Codable, Equatable, Sendable {
+    let id: String
+    let server: String
+}
+
 /// Sends and receives files and clipboard content. All transfers are in one saved list. They run in
 /// parallel, and a transfer that stopped does not block the others.
 @MainActor
 @Observable
 public final class TransferManager {
-    nonisolated static let store = "transfers"
+    nonisolated static let store = "open-transfers"
     nonisolated static let recentStore = "recent-transfers"
+    nonisolated static let closingStore = "closing-transfers"
+    private static let maxClosing = 200
     private static let saveProblem = "The transfer list could not be saved: "
     private static let retryPause: TimeInterval = 5
 
@@ -16,7 +24,7 @@ public final class TransferManager {
     public private(set) var running: Set<String> = []
     /// Finished share of each running transfer, from 0 to 1.
     public private(set) var progress: [String: RunProgress] = [:]
-    /// Offers that wait for an answer, exactly as the relay lists them.
+    /// Offers that wait for an answer, exactly as the core lists them.
     public private(set) var offers: [IncomingOffer] = []
     /// Transfers that are over. The newest one is first.
     public private(set) var recent: [RecentTransfer]
@@ -34,6 +42,11 @@ public final class TransferManager {
     @ObservationIgnored private let received: ReceivedClips
     @ObservationIgnored private var writer: StateWriter<[TransferJob]>!
     @ObservationIgnored private var recentWriter: StateWriter<[RecentTransfer]>!
+    @ObservationIgnored private var closingWriter: StateWriter<[ClosingTransfer]>!
+    /// The user gave them up, and their relay has not heard of it yet. The other device still waits for them.
+    @ObservationIgnored private var closing: [ClosingTransfer]
+    /// The user gave them up before the core has started them.
+    @ObservationIgnored private var cancelled: Set<String> = []
     /// Nothing may reach the relay under an ID that is not on disk.
     @ObservationIgnored private var unsaved: Set<String> = []
     /// Offers whose jobs are not in the list yet.
@@ -45,7 +58,7 @@ public final class TransferManager {
 
     init(
         core: any Core, vault: Vault, history: HistoryLibrary, files: any PhoneFiles, clock: any Clock, background: Background, received: ReceivedClips, saved: [TransferJob],
-        recent: [RecentTransfer]
+        closing: [ClosingTransfer], recent: [RecentTransfer]
     ) {
         self.core = core
         self.vault = vault
@@ -57,8 +70,10 @@ public final class TransferManager {
         outbox = Outbox(core: core, vault: vault, files: files)
         jobs = saved.map { $0.restored(now: clock.now) }
         self.recent = recent
+        self.closing = closing
         writer = StateWriter(read: { [weak self] in self?.jobs }) { [vault] in try vault.save(Self.store, value: $0) }
         recentWriter = StateWriter(read: { [weak self] in self?.recent }) { [vault] in try vault.save(Self.recentStore, value: $0) }
+        closingWriter = StateWriter(read: { [weak self] in self?.closing }) { [vault] in try vault.save(Self.closingStore, value: $0) }
     }
 
     /// Sends all items, or none of them when one cannot be sent.
@@ -67,7 +82,7 @@ public final class TransferManager {
             let server = try requireServer()
             let prepared = try await outbox.prepare(items)
             do {
-                try await enqueue(prepared.map { TransferJob(sending: $0.path, name: $0.name, to: peer, server: server, now: clock.now) })
+                try await enqueue(prepared.map { TransferJob(sending: $0.path, name: $0.name, isClipboard: $0.isClipboard, to: peer, server: server, now: clock.now) })
             } catch {
                 for item in prepared { removeWorkFolder(item.path) }
                 throw error
@@ -86,7 +101,7 @@ public final class TransferManager {
     public func reject(_ offer: IncomingOffer) async throws {
         try await background.complete { [self] in
             offers.removeAll { $0.id == offer.id }
-            do { try await core.call(.request("reject_resumable", ["transferId": .string(offer.id)])) } catch {
+            do { try await core.call(.request("reject_transfer", ["transferId": .string(offer.id)])) } catch {
                 background.launch { [self] in await refreshOffers() }
                 throw error
             }
@@ -95,7 +110,7 @@ public final class TransferManager {
 
     /// Stops a running transfer. A waiting one is discarded.
     public func cancel(_ id: String) {
-        if running.contains(id) { core.cancel(id) } else { discard([id]) }
+        if !running.contains(id) { discard([id]) } else if !core.cancel(id) { cancelled.insert(id) }
     }
 
     /// Continues stopped transfers. Without IDs it continues all of them.
@@ -124,12 +139,16 @@ public final class TransferManager {
         for job in gone {
             remember(job, job.discarded)
             consent.ended(job.id, now: clock.now)
-            // A saved transfer is complete, so there is nothing to end.
-            if !job.isSaved { background.launch { [self] in await tellRelay(job) } }
         }
+        // A saved transfer is complete, so there is nothing to end.
+        close(gone.filter { !$0.isSaved })
         background.launch(Self.saveProblem) { [self] in
             try await writer.save()
-            for job in gone { removeWorkFolder(job.path) }
+            for job in gone {
+                // The user gives up the transfer, and not the content that is already here.
+                if !job.isSaved, isDownloaded(job), let entry = try? await unpack(job) { try? await history.keep(entry) }
+                removeWorkFolder(job.path)
+            }
             try await recentWriter.save()
         }
     }
@@ -142,6 +161,7 @@ public final class TransferManager {
     func online(_ server: String) {
         self.server = server
         resumeAt = .distantPast
+        for transfer in closing where transfer.server == server { tellRelay(transfer) }
         background.launch { [self] in await refreshOffers() }
         pump()
     }
@@ -163,10 +183,11 @@ public final class TransferManager {
     func tick() {
         let current = running.isEmpty ? [:] : core.progress()
         if current != progress { progress = current }
+        for id in cancelled where core.cancel(id) { cancelled.remove(id) }
         pump()
     }
 
-    /// Reads the offer list again. The relay's list is the truth, and events are only hints.
+    /// Reads the offer list again. This list is the truth, and events are only hints.
     func refreshOffers() async {
         refreshAgain = true
         guard !isRefreshing else { return }
@@ -201,6 +222,7 @@ public final class TransferManager {
     func flush() async throws {
         try await writer.save()
         try await recentWriter.save()
+        try await closingWriter.save()
     }
 
     func requireServer() throws -> String {
@@ -228,7 +250,8 @@ public final class TransferManager {
         let known = Set(offers.map(\.id))
         var agreed: [IncomingOffer] = []
         var asked: [IncomingOffer] = []
-        for offer in list where !accepting.contains(offer.id) && !jobs.contains(where: { $0.id == offer.id }) {
+        // One that the user has discarded is on the list until the relay has closed it.
+        for offer in list where !closing.contains(where: { $0.id == offer.id }) && !accepting.contains(offer.id) && !jobs.contains(where: { $0.id == offer.id }) {
             if !known.contains(offer.id), consent.covers(offer, now: clock.now) { agreed.append(offer) } else { asked.append(offer) }
         }
         if offers != asked { offers = asked }
@@ -260,6 +283,13 @@ public final class TransferManager {
     }
 
     private func settle(_ job: TransferJob, _ outcome: TransferOutcome) async throws {
+        if cancelled.remove(job.id) != nil, latest(job).id == job.id {
+            // The connection ended before the core heard of it. The user has decided nevertheless.
+            if case .drop = outcome {} else {
+                running.remove(job.id)
+                return discard([job.id])
+            }
+        }
         switch outcome {
         case .wait:
             resumeAt = clock.now + Self.retryPause
@@ -281,31 +311,52 @@ public final class TransferManager {
         try await recentWriter.save()
     }
 
+    /// Call this just before the core gets the transfer.
+    private func check(_ job: TransferJob) throws {
+        // The user has just chosen another relay, or the connection is gone.
+        guard job.server == server else { throw CoreFailure(CoreError(code: "disconnected", message: "SendCopy is not connected.")) }
+        guard cancelled.contains(job.id), !isDownloaded(job) else { return }
+        if !job.isSaved { close([job]) }
+        throw CoreFailure(CoreError(code: "rejected", message: "Cancelled.", reason: "cancelled"))
+    }
+
     private func performSend(_ job: TransferJob) async throws -> TransferOutcome {
-        var fields: [String: JSON] = [
-            "transferId": .string(job.id), "targetDeviceId": .string(job.peerId), "name": .string(job.name),
-            "path": .string(vault.workFile(job.path).path), "route": .string(job.route.rawValue),
-        ]
-        if let code = job.oneTimeCode { fields["oneTimeCode"] = .string(code) }
-        try await core.call(.request("send_resumable_file", fields), on: .own)
+        try check(job)
+        try await core.call(.request("send_file", [
+            "transferId": .string(job.id), "deviceId": .string(job.peerId), "path": .string(vault.workFile(job.path).path), "name": .string(job.name),
+            "content": job.isClipboard ? "clipboard" : "file",
+        ]), on: .own)
         return .drop("\(job.peerName) received \(job.title).", TransferEnd(.done))
     }
 
     private func performReceive(_ job: TransferJob) async throws -> TransferOutcome {
-        guard let raw = job.offer, let offer = try? JSON(parsing: raw) else { throw SessionError("The saved offer is not valid.") }
-        let receipt = try await core.call(.request("receive_resumable_file", ["offer": offer, "destination": .string(vault.workFile(job.path).path)]), on: .own)
+        try check(job)
+        var receipt = JSON.null
+        var failure: (any Error)?
+        do { receipt = try await core.call(.request("receive_file", ["transferId": .string(job.id), "destination": .string(vault.workFile(job.path).path)]), on: .own) } catch {
+            // Content that is already here is kept in any case.
+            guard !latest(job).isSaved, isDownloaded(job) else { throw error }
+            failure = error
+        }
         if !latest(job).isSaved {
             // The private copy stays until its content is in the saved history.
-            let entry = job.isBundle ? try await unpack(job) : ClipEntry(created: clock.now, origin: job.peerName, parts: [], files: [try await publish(job)])!
+            let entry = job.isClipboard ? try await unpack(job) : ClipEntry(created: clock.now, origin: job.peerName, parts: [], files: [try await publish(job)])!
             try await history.keep(entry)
-            if job.isBundle { received.accept(entry) }
+            if job.isClipboard { received.accept(entry) }
             change([job.id]) { $0.isSaved = true }
             try await writer.save()
         }
+        if let failure { throw failure }
         let name = latest(job).stored?.name ?? job.title
         if receipt["confirmation"].text == "saved_closed" { return job.savedOnly(as: name) }
         guard receipt["confirmation"].text == "confirmed" else { throw CoreFailure(CoreError(code: "delivery_unknown", message: "The sender has not been told yet.")) }
-        return .drop(job.isBundle ? "Clipboard from \(job.peerName) received. \(received.hint)" : "\(name) saved in Files.", TransferEnd(.done))
+        return .drop(job.isClipboard ? "Clipboard from \(job.peerName) received. \(received.hint)" : "\(name) saved in Files.", TransferEnd(.done))
+    }
+
+    /// The core gives a file its name when it is complete. Until clipboard content is in the history, this file is the only copy.
+    private func isDownloaded(_ job: TransferJob) -> Bool {
+        guard job.isClipboard, job.direction == .receive else { return false }
+        return (try? vault.workFile(job.path).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 > 0
     }
 
     /// Copies the file to the folder of the user once, also when a later step fails and the user tries again.
@@ -332,9 +383,29 @@ public final class TransferManager {
         return entry
     }
 
-    private func tellRelay(_ job: TransferJob) async {
-        // Without an answer, the relay ends the transfer after its time limit.
-        _ = try? await core.call(.request("discard_resumable", ["transferId": .string(job.id)]))
+    /// Ends transfers for the other device too. Without an answer of their relay, the next connection to it tries it again.
+    private func close(_ jobs: [TransferJob]) {
+        guard !jobs.isEmpty else { return }
+        let new = jobs.map { ClosingTransfer(id: $0.id, server: $0.server) }
+        setClosing(closing.filter { !new.contains($0) } + new)
+        for transfer in new where transfer.server == server { tellRelay(transfer) }
+        background.launch(Self.saveProblem) { [self] in try await closingWriter.save() }
+    }
+
+    private func tellRelay(_ transfer: ClosingTransfer) {
+        background.launch(Self.saveProblem) { [self] in
+            do { try await core.call(.request("discard_transfer", ["transferId": .string(transfer.id)]), on: .own) }
+            catch let failure as CoreFailure where failure.error.isTemporary || ["delivery_unknown", "io"].contains(failure.error.code) { return }
+            // Every other answer means that the relay has nothing left to end.
+            catch {}
+            setClosing(closing.filter { $0 != transfer })
+            try await closingWriter.save()
+        }
+    }
+
+    private func setClosing(_ new: [ClosingTransfer]) {
+        closing = Array(new.suffix(Self.maxClosing))
+        closingWriter.changed()
     }
 
     private func latest(_ job: TransferJob) -> TransferJob { jobs.first { $0.id == job.id } ?? job }
@@ -365,10 +436,10 @@ extension IncomingOffer {
     /// Nil for an offer that this version does not understand, so that it does not hide the others.
     init?(parsing offer: JSON) {
         guard let id = offer["transferId"].text, let name = offer["fileName"].text, let size = offer["fileSize"].number, let sender = offer["senderDeviceId"].text,
-              let route = offer["route"].text.flatMap(TransferRoute.init)
+              let content = offer["content"].text, ["file", "clipboard"].contains(content)
         else { return nil }
         self.init(
-            id: id, fileName: name, fileSize: Int64(size), senderId: sender, senderName: offer["senderDeviceName"].text ?? "Device", route: route, raw: offer.encoded,
+            id: id, fileName: name, fileSize: Int64(size), senderId: sender, senderName: offer["senderDeviceName"].text ?? "Device", isClipboard: content == "clipboard",
             needsApproval: offer["needsApproval"].flag != false
         )
     }

@@ -1,19 +1,12 @@
 import Foundation
 
-/// The four words of a pairing code, one for each box.
+/// The four words of a group, one for each box.
 public struct PairingWords: Equatable, Sendable {
     public static let count = 4
 
     public private(set) var words: [String]
 
     public init(_ words: [String] = Array(repeating: "", count: count)) { self.words = words }
-
-    /// Nil when `text` is not a pairing code.
-    public init?(parsing text: String) {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split { $0.isWhitespace || $0 == "-" }
-        guard words.count == Self.count, words.allSatisfy({ $0.allSatisfy(\.isLetter) }) else { return nil }
-        self.words = words.map(String.init)
-    }
 
     public var code: String { words.joined(separator: "-") }
     public var isComplete: Bool { !words.contains("") }

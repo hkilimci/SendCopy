@@ -12,15 +12,16 @@ struct TransfersView: View {
         let transfers = model.transfers
         NavigationStack {
             List {
-                if let offer = transfers.textOffer { textOffer(offer) }
+                if let meeting { SwiftUI.Section { MeetingCard(meeting: meeting, model: model.meetings) } }
+                ForEach(transfers.textOffers) { textOffer($0) }
                 ForEach(transfers.offers) { offer($0) }
                 ForEach(model.known.suggestions) { Suggestion(contact: $0, known: model.known) }
-                if let share = transfers.share { code(share) }
+                if let share = model.meetings.share { code(share) }
                 if transfers.isPreparing { HStack(spacing: 12) { ProgressView(); Text("Preparing files…") } }
                 if !transfers.rows.isEmpty { list }
                 SwiftUI.Section { PickMenu(model: model) { WideLabel("Send Photos or Files") }.buttonStyle(.borderedProminent).tint(Color("Fill", bundle: .module)) }
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                EnterCode(transfers: transfers)
+                if meeting == nil { EnterCode(model: model.meetings) }
                 // It can be long, so it is below everything that the user does here.
                 if !transfers.recent.isEmpty { Recent(transfers: transfers) }
             }
@@ -28,6 +29,8 @@ struct TransfersView: View {
         }
         .question($question)
     }
+
+    private var meeting: MeetingUi? { model.meetings.current(.transfer) }
 
     private func textOffer(_ offer: TextOffer) -> some View {
         SwiftUI.Section {
@@ -37,8 +40,8 @@ struct TransfersView: View {
                     UserText(offer.text, lines: 5).font(.title3.weight(.semibold))
                 }
                 Pair {
-                    MainButton("Decline", id: "declineText", isQuiet: true) { model.transfers.answerText(accept: false) }
-                    MainButton("Accept", id: "acceptText") { model.transfers.answerText(accept: true) }
+                    MainButton("Decline", id: "declineText", isQuiet: true) { model.transfers.answerText(offer.id, accept: false) }
+                    MainButton("Accept", id: "acceptText") { model.transfers.answerText(offer.id, accept: true) }
                 }
             }
         }
@@ -64,25 +67,25 @@ struct TransfersView: View {
 
     private func code(_ share: ShareUi) -> some View {
         SwiftUI.Section {
-            VStack(spacing: 4) {
+            VStack(spacing: 12) {
                 UserText(share.title).font(.subheadline).foregroundStyle(.secondary)
-                Text(verbatim: share.code).font(.largeTitle.weight(.light)).monospacedDigit().textSelection(.enabled).minimumScaleFactor(0.5).lineLimit(1).accessibilityIdentifier("oneTimeCode")
+                QRCode(text: share.qr)
+                Digits(share.code).accessibilityIdentifier("oneTimeCode")
                 Text(share.countdown).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
             }
             .frame(maxWidth: .infinity).padding(.vertical, 8)
-            Button("Cancel the Code", role: .destructive, action: model.transfers.cancelShare).accessibilityIdentifier("cancelCode")
-        } header: { Text("One-Time Code") } footer: { Text("Enter it on the other device. Keep SendCopy open until then.") }
+            Button("Cancel the Code", role: .destructive, action: model.meetings.cancelShare).accessibilityIdentifier("cancelCode")
+        } header: { Text("One-Time Code") } footer: { Text("Scan this with SendCopy on the other device, or enter the code there and type its number here. Keep SendCopy open until then.") }
     }
 
     private var list: some View {
         SwiftUI.Section {
             ForEach(model.transfers.rows) { TransferItem(row: $0, transfers: model.transfers, question: $question) }
-            if model.transfers.stoppedCount > 1 {
+            let stopped = model.transfers.stopped
+            if stopped.count > 1 {
                 Button("Retry All") { model.transfers.retry() }.accessibilityIdentifier("retryAll")
                 Button("Discard All", role: .destructive) {
-                    question = Question(
-                        title: "Discard \(model.transfers.stoppedCount) transfers?", text: "They also end on the other devices.", button: "Discard", action: model.transfers.discardStopped
-                    )
+                    question = Question(title: "Discard \(stopped.count) transfers?", text: "They also end on the other devices.", button: "Discard") { model.transfers.discard(stopped) }
                 }
                 .accessibilityIdentifier("discardAll")
             }
@@ -147,12 +150,13 @@ private struct Recent: View {
 }
 
 private struct EnterCode: View {
-    @Bindable var transfers: TransfersModel
+    @Bindable var model: MeetingModel
 
     var body: some View {
         SwiftUI.Section {
-            TextField("Six digits", text: $transfers.codeInput).keyboardType(.numberPad).textContentType(.oneTimeCode).monospacedDigit().frame(minHeight: 44).accessibilityIdentifier("codeInput")
-            Button("Receive", action: transfers.claim).disabled(!transfers.canClaim).accessibilityIdentifier("claim")
+            TextField("Six digits", text: $model.codeInput).keyboardType(.numberPad).textContentType(.oneTimeCode).monospacedDigit().frame(minHeight: 44).accessibilityIdentifier("codeInput")
+            Button("Receive", action: model.receive).disabled(!model.canReceive).accessibilityIdentifier("receive")
+            Button("Scan QR Code") { model.isScanning = true }.disabled(!model.canStart).accessibilityIdentifier("scanCode")
         } header: { Text("Received a Code?") } footer: { Text("For a device outside your group, on the same relay.") }
     }
 }

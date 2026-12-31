@@ -1,16 +1,28 @@
 import Domain
 import Foundation
 
-/// `command` keeps short commands in order, `events` waits for relay events, and `own` gives a transfer its own thread.
-public enum CoreLane: Sendable { case command, events, own }
+/// `command` keeps short commands in order, and `local` does the same for those that never wait for the network. `events` waits
+/// for events. `own` gives a command its own thread: a transfer, or a text, whose receipt can take 15 seconds.
+public enum CoreLane: Sendable { case command, local, events, own }
+
+/// Everything that the core needs for a connection.
+public struct ConnectionSettings: Sendable {
+    public let server: String
+    /// The core keeps its state here, and nobody else writes there.
+    public let folder: URL
+    public let seed: Seed
+    public let deviceName: String
+    /// Starts again as a new device when the state cannot be read.
+    public let reset: Bool
+}
 
 /// The Rust core. Its commands are in docs/native-apps.md.
 public protocol Core: Sendable {
-    func connect(server: String, identity: DeviceIdentity, deviceName: String) async throws
+    func connect(_ settings: ConnectionSettings) async throws
     /// Throws `CoreFailure`.
     @discardableResult func call(_ request: JSON, on lane: CoreLane) async throws -> JSON
-    /// Asks a running transfer to stop. Its own command then reports the outcome.
-    func cancel(_ transferId: String)
+    /// Asks a running transfer to stop. Its own command then reports the outcome. False when the core does not run it.
+    @discardableResult func cancel(_ transferId: String) -> Bool
     func progress() -> [String: RunProgress]
     /// Commands that still wait return `disconnected`.
     func close()
@@ -50,6 +62,7 @@ public struct SessionError: LocalizedError, Equatable, Sendable {
 public final class CoreClient: Core, @unchecked Sendable {
     private let native: SendCopyCore
     private let commands = Worker(name: "sendcopy.command")
+    private let local = Worker(name: "sendcopy.local")
     private let events = Worker(name: "sendcopy.events")
 
     public init() throws {
@@ -66,11 +79,12 @@ public final class CoreClient: Core, @unchecked Sendable {
         return seed
     }
 
-    public func connect(server: String, identity: DeviceIdentity, deviceName: String) async throws {
+    public func connect(_ settings: ConnectionSettings) async throws {
         let configuration = JSON.object([
-            "server": .string(server), "deviceId": .string(identity.id), "deviceName": .string(deviceName), "platform": "ios",
+            "server": .string(settings.server), "stateDirectory": .string(settings.folder.path), "deviceName": .string(settings.deviceName), "platform": "ios",
+            "reset": .bool(settings.reset),
         ]).encoded
-        _ = try await run(.command) { $0.connect(configurationJSON: configuration, seed: identity.seed) }
+        _ = try await run(.command) { $0.connect(configurationJSON: configuration, seed: settings.seed.bytes) }
     }
 
     @discardableResult public func call(_ request: JSON, on lane: CoreLane) async throws -> JSON {
@@ -78,7 +92,7 @@ public final class CoreClient: Core, @unchecked Sendable {
         return try await run(lane) { $0.call(text) }
     }
 
-    public func cancel(_ transferId: String) { _ = native.cancel(transferId) }
+    public func cancel(_ transferId: String) -> Bool { native.cancel(transferId) }
 
     public func progress() -> [String: RunProgress] {
         guard case .object(let transfers)? = try? Self.decode(native.progress()) else { return [:] }
@@ -93,6 +107,7 @@ public final class CoreClient: Core, @unchecked Sendable {
     public func close() {
         native.close()
         commands.finish()
+        local.finish()
         events.finish()
     }
 
@@ -101,6 +116,7 @@ public final class CoreClient: Core, @unchecked Sendable {
             let job: @Sendable () -> Void = { [native] in done.resume(with: Result { try Self.decode(call(native)) }) }
             switch lane {
             case .command: commands.add(job)
+            case .local: local.add(job)
             case .events: events.add(job)
             case .own: Worker.thread("sendcopy.transfer", job).start()
             }

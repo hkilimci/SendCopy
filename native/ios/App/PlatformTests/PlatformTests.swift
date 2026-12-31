@@ -126,7 +126,7 @@ final class PlatformTests {
         #expect(await clipboard.readNew() == nil)
     }
 
-    @Test func pairingCodeOnTheClipboardIsPrivate() async throws {
+    @Test func wordsOfTheGroupOnTheClipboardArePrivate() async throws {
         let pasteboard = UIPasteboard.withUniqueName()
         defer { UIPasteboard.remove(withName: pasteboard.name) }
         let intake = Intake(folder["picked"])
@@ -256,18 +256,20 @@ final class HostTests {
         try await connect(a)
         try await connect(b)
         a.devices.createGroup()
-        try await until("code", seconds: 20) { a.devices.group != .none && a.activity.current == nil }
-        a.devices.showCode()
-        b.devices.scanned(try #require(a.devices.shownCode))
-        try await until("request", seconds: 20) { b.devices.group == .waiting && a.devices.requests.count == 1 }
-        a.devices.answer(a.devices.requests[0].id, accept: true)
+        try await until("group", seconds: 20) { a.devices.group != .none && a.activity.current == nil }
+        a.meetings.showGroup()
+        try await until("code", seconds: 20) { a.meetings.groupCode != nil }
+        // The lock would end the meeting.
+        try await until("screen on", seconds: 5) { UIApplication.shared.isIdleTimerDisabled }
+        b.meetings.scanned(try #require(a.meetings.groupCode).qr)
         try await until("devices", seconds: 20) { self.peers(a).contains(where: \.isOnline) && self.peers(b).contains(where: \.isOnline) }
+        try await until("window closed", seconds: 20) { !a.meetings.isShowingGroup }
         return (a, b)
     }
 
     @Test func screenStaysOnOnlyWhileAFileMoves() async throws {
         let (a, b) = try await pair()
-        #expect(!UIApplication.shared.isIdleTimerDisabled)
+        try await until("screen off", seconds: 5) { !UIApplication.shared.isIdleTimerDisabled }
         // Large enough to move for some seconds.
         let intake = Intake(folder["own/picked"])
         a.send.begin(try await intake.picked([folder.write("long.bin", Data(count: 700_000_000))]))
@@ -294,6 +296,28 @@ final class HostTests {
         #expect(!a.devices.connection.isOnline && a.devices.connection.isWanted)
         post(UIApplication.willEnterForegroundNotification)
         try await until("return", seconds: 20) { self.peers(a).contains(where: \.isOnline) && self.peers(b).contains(where: \.isOnline) }
+    }
+
+    /// iOS ends a hidden app that holds a lock in the folder that it shares with the extension.
+    @Test func stateOfTheCoreIsInThePrivateFolderAndOutOfBackups() async throws {
+        let (_, model) = try await open("a")
+        try await connect(model)
+        #expect(folder.list("a/core").contains("state.sealed"))
+        #expect(try folder["a"].resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        let group = try #require(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.azrapps.sendcopy"))
+        #expect(!URL.applicationSupportDirectory.path.hasPrefix(group.path))
+        // The lock is open while the app is hidden, and a second program could use the folder.
+        func isLocked() -> Bool {
+            let file = Darwin.open(folder["a/core/lock"].path, O_RDWR)
+            defer { Darwin.close(file) }
+            return flock(file, LOCK_EX | LOCK_NB) != 0
+        }
+        #expect(isLocked())
+        post(UIApplication.didEnterBackgroundNotification)
+        try await until("rest", seconds: 25) { !model.needsBackgroundTime }
+        #expect(!isLocked())
+        post(UIApplication.willEnterForegroundNotification)
+        try await until("return", seconds: 20) { model.devices.connection.isOnline }
     }
 
     @Test func sharedContentIsOfferedOneAfterAnother() async throws {

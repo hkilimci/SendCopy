@@ -2,26 +2,18 @@ import Foundation
 
 public enum TransferDirection: String, Codable, Sendable { case send, receive }
 
-/// How the two devices are allowed to exchange a file. The raw value is the name in the core.
-public enum TransferRoute: String, Codable, Sendable {
-    case paired, known
-    case oneTime = "one-time"
-}
-
 /// Another device that this phone can send to.
 public struct Peer: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let platform: String
     public let isOnline: Bool
-    public let route: TransferRoute
 
-    public init(id: String, name: String, platform: String, isOnline: Bool, route: TransferRoute = .paired) {
+    public init(id: String, name: String, platform: String, isOnline: Bool) {
         self.id = id
         self.name = name
         self.platform = platform
         self.isOnline = isOnline
-        self.route = route
     }
 }
 
@@ -36,42 +28,42 @@ public struct CoreError: Equatable, Sendable {
         self.message = message
         self.reason = reason
     }
+
+    /// Trouble with the connection. The same command works later.
+    public var isTemporary: Bool { ["transport", "disconnected", "timeout", "retry_later", "busy"].contains(code) }
 }
 
-/// A file from another device. `raw` is the offer as the core returned it.
+/// A file or clipboard content from another device.
 public struct IncomingOffer: Identifiable, Equatable, Sendable {
     public let id: String
+    /// Only a text for people.
     public let fileName: String
     public let fileSize: Int64
     public let senderId: String
     public let senderName: String
-    public let route: TransferRoute
-    public let raw: String
-    /// False for devices of the group, and for known devices that may always send.
+    public let isClipboard: Bool
+    /// False when the user has already agreed: for devices of the group, for known devices that may always send, and for an entered code.
     public let needsApproval: Bool
 
-    public init(id: String, fileName: String, fileSize: Int64, senderId: String, senderName: String, route: TransferRoute, raw: String, needsApproval: Bool = true) {
+    public init(id: String, fileName: String, fileSize: Int64, senderId: String, senderName: String, isClipboard: Bool = false, needsApproval: Bool = true) {
         self.id = id
         self.fileName = fileName
         self.fileSize = fileSize
         self.senderId = senderId
         self.senderName = senderName
-        self.route = route
-        self.raw = raw
+        self.isClipboard = isClipboard
         self.needsApproval = needsApproval
     }
-
-    public var isBundle: Bool { fileName == TransferJob.bundleName }
 }
 
 /// One transfer that is running, waiting, or stopped with a problem. The session saves it before it
 /// starts, because its ID is what lets both devices continue after an interruption.
 public struct TransferJob: Identifiable, Equatable, Codable, Sendable {
-    /// Clipboard content travels as a file with this name.
-    public static let bundleName = "sendcopy-clipboard.scclip"
     static let resumeWindow: TimeInterval = 60 * 60
-    /// The relay has ended a transfer for good.
-    private static let closed: Set = ["declined", "peer_cancelled", "not_accepted", "expired", "unavailable"]
+    /// The transfer is over for good, and its ID cannot be used again.
+    private static let closed: Set = ["declined", "peer_cancelled", "not_accepted", "expired", "unavailable", "removed"]
+    /// The one-time code ended before the other device heard of the file.
+    private static let codeEnded: Set = ["claim_unavailable", "not_authorized", "unknown_device"]
 
     public private(set) var id: String
     public let server: String
@@ -85,10 +77,10 @@ public struct TransferJob: Identifiable, Equatable, Codable, Sendable {
     public let peerName: String
     /// When the user started or last retried it.
     public private(set) var started: Date
-    public let route: TransferRoute
-    public let oneTimeCode: String?
-    /// Raw offer of a received transfer.
-    public let offer: String?
+    /// Clipboard content travels as one file with all its formats.
+    public let isClipboard: Bool
+    /// It goes to a device that has entered a one-time code.
+    public let isOneTime: Bool
     /// The received file in the folder that the user sees.
     public var stored: StoredFile?
     /// The content reached its place on this phone. Only the confirmation to the sender is missing.
@@ -98,7 +90,7 @@ public struct TransferJob: Identifiable, Equatable, Codable, Sendable {
 
     public init(
         id: String = newId(), server: String, direction: TransferDirection, path: String, name: String, peerId: String, peerName: String, started: Date,
-        route: TransferRoute = .paired, oneTimeCode: String? = nil, offer: String? = nil
+        isClipboard: Bool = false, isOneTime: Bool = false
     ) {
         self.id = id
         self.server = server
@@ -108,26 +100,24 @@ public struct TransferJob: Identifiable, Equatable, Codable, Sendable {
         self.peerId = peerId
         self.peerName = peerName
         self.started = started
-        self.route = route
-        self.oneTimeCode = oneTimeCode
-        self.offer = offer
+        self.isClipboard = isClipboard
+        self.isOneTime = isOneTime
     }
 
-    public init(sending path: String, name: String, to peer: Peer, server: String, now: Date) {
-        self.init(server: server, direction: .send, path: path, name: name, peerId: peer.id, peerName: peer.name, started: now, route: peer.route)
+    public init(sending path: String, name: String, isClipboard: Bool = false, to peer: Peer, server: String, now: Date) {
+        self.init(server: server, direction: .send, path: path, name: name, peerId: peer.id, peerName: peer.name, started: now, isClipboard: isClipboard)
     }
 
     public init(receiving offer: IncomingOffer, server: String, path: String, now: Date) {
         self.init(
             id: offer.id, server: server, direction: .receive, path: path, name: offer.fileName, peerId: offer.senderId, peerName: offer.senderName,
-            started: now, route: offer.route, offer: offer.raw
+            started: now, isClipboard: offer.isClipboard
         )
     }
 
     public static func newId() -> String { UUID().uuidString.lowercased() }
 
-    public var isBundle: Bool { name == Self.bundleName }
-    public var title: String { isBundle ? "Clipboard" : name }
+    public var title: String { isClipboard ? "Clipboard" : name }
     private var unconfirmed: String { "\(peerName) may not know that it arrived." }
 
     /// How it ends when the user removes it from the list.
@@ -155,21 +145,23 @@ public struct TransferJob: Identifiable, Equatable, Codable, Sendable {
 
     /// Decides what happens to this transfer after an error, so that one failure never blocks the others.
     public func after(_ error: CoreError) -> TransferOutcome {
-        if ["transport", "disconnected", "timeout", "retry_later", "busy"].contains(error.code) { return .wait }
+        if error.isTemporary { return .wait }
         if error.code == "delivery_unknown" { return .hold(stopped("No answer from \(peerName). Retry continues where it stopped.")) }
         // Nothing is left to do here. For example, the relay no longer knows the transfer.
         if isSaved { return savedOnly(as: title) }
-        if error.reason == "cancelled" { return .drop("\(title): transfer cancelled.", TransferEnd(.cancelled)) }
-        // The relay accepts a code for one transfer only, so a one-time transfer cannot start again.
-        if direction == .send, oneTimeCode != nil, let reason = error.reason, Self.closed.contains(reason) || reason == "claim_unavailable" {
-            return failed("\(reason == "claim_unavailable" ? "The code has ended." : error.message) Create a new code to send it again.")
+        let reason = error.reason ?? ""
+        if reason == "cancelled" { return .drop("\(title): transfer cancelled.", TransferEnd(.cancelled)) }
+        // A code is valid for one transfer, so this one cannot start again.
+        if isOneTime, Self.codeEnded.contains(reason) { return failed("The code has ended. Create a new code to send it again.") }
+        // The core also gives up a file that is no longer the one that was offered.
+        guard Self.closed.contains(reason) || direction == .send && (error.code == "integrity" || reason == "conflict") else {
+            // This includes "destination_exists": every transfer has a folder of its own, so a new name would not help.
+            return .hold(stopped(error.message))
         }
-        if let reason = error.reason, Self.closed.contains(reason) {
-            // The relay has closed this ID. Sending again needs a new one.
-            return direction == .send ? .hold(stopped(error.message).changed { $0.id = Self.newId() }) : failed(error.message)
-        }
-        // This includes "destination_exists": every transfer has a folder of its own, so a new name would not help.
-        return .hold(stopped(error.message))
+        if direction == .receive { return failed(error.message) }
+        if isOneTime { return failed("\(error.message) Create a new code to send it again.") }
+        // Sending again needs a new ID.
+        return .hold(stopped(error.message).changed { $0.id = Self.newId() })
     }
 
     /// The content is safe, but the sender did not get the confirmation. `name` is the one on this phone.

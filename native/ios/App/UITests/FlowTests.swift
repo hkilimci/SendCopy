@@ -26,7 +26,7 @@ final class FlowTests: XCTestCase {
         XCTAssert(exists ? element.waitForExistence(timeout: 10) : element.waitForNonExistence(timeout: 10), "\(element)", file: file, line: line)
     }
 
-    func testFirstStartConnectsAndPairs() {
+    func testFirstStartConnectsAndJoins() {
         let app = launch("welcome")
         // The relay of SendCopy needs no address.
         expect(element(app, "connect"))
@@ -42,6 +42,12 @@ final class FlowTests: XCTestCase {
         app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
         XCTAssertEqual(words(app), ["one", "tw", "Word 3", "Word 4"])
         app.typeText("o\nthree\nfour\n")
+        // The number is for the other device, and VoiceOver reads its digits.
+        expect(element(app, "meetingNumber"))
+        XCTAssertEqual(element(app, "meetingNumber").label, "1 2 3 4 5 6")
+        XCTAssertFalse(element(app, "join").exists)
+        tap(app, "confirmNumber")
+        expect(app.staticTexts["This device is now in a group with MacBook Pro."])
         expect(element(app, "leaveGroup"))
         tap(app, "leaveGroup")
         app.alerts.buttons["Cancel"].firstMatch.tap()
@@ -53,15 +59,15 @@ final class FlowTests: XCTestCase {
 
     func testCodeIsShownOnlyOnRequest() {
         let app = launch("devices")
-        expect(element(app, "acceptJoin"))
-        tap(app, "showCode")
+        expect(element(app, "openJoin"))
+        tap(app, "addDevice")
         expect(element(app, "qrCode"))
-        XCTAssertEqual(element(app, "pairingCode").label, "river-stone-cloud-lamp")
+        XCTAssertEqual(element(app, "groupWords").label, "river-stone-cloud-lamp")
         XCTAssertLessThan(element(app, "copyCode").frame.minX, element(app, "closeCode").frame.minX)
         tap(app, "copyCode")
         expect(app.buttons["Copied"])
         tap(app, "closeCode")
-        expect(element(app, "pairingCode"), exists: false)
+        expect(element(app, "groupWords"), exists: false)
         // Removing a device asks first.
         let pixel = app.staticTexts["Pixel"]
         for _ in 0..<6 where !(pixel.exists && pixel.isHittable) { app.swipeDown(velocity: .slow) }
@@ -73,12 +79,58 @@ final class FlowTests: XCTestCase {
         expect(pixel)
     }
 
-    func testJoinRequestAndSuggestionAreAnswered() {
+    /// The other device typed the words, and everything happens in the open window with the code.
+    func testNewDeviceIsAddedWithItsNumberAndTakenBack() {
+        let app = launch("code-request")
+        tap(app, "openJoin")
+        expect(app.staticTexts["Type the number that Tablet shows"])
+        XCTAssertFalse(element(app, "qrCode").exists)
+        XCTAssertFalse(element(app, "enterNumber").isEnabled)
+        tap(app, "numberInput")
+        app.typeText("654321")
+        // The simulator puts its keyboard away with the next touch, wherever that is, and on an iPad this moves the sheet.
+        tap(app, "meetingTitle")
+        Thread.sleep(forTimeInterval: 1)
+        tap(app, "enterNumber")
+        // The window stays, and says what happened.
+        expect(app.staticTexts["The numbers are not the same."])
+        expect(element(app, "qrCode"))
+        tap(app, "closeCode")
+        expect(element(app, "groupWords"), exists: false)
+    }
+
+    func testJoinRequestNewDeviceAndSuggestionAreAnswered() {
         let app = launch("devices")
-        tap(app, "acceptJoin")
-        expect(app.staticTexts["Tablet of a person with a long name can join now."])
+        tap(app, "openJoin")
+        tap(app, "numberInput")
+        app.typeText("123456")
+        tap(app, "enterNumber")
+        let card = app.staticTexts["Tablet joined your group."]
+        for _ in 0..<6 where !(card.exists && card.isHittable) { app.swipeUp(velocity: .slow) }
+        expect(card)
+        app.buttons.matching(identifier: "undoJoin").allElementsBoundByIndex.last!.tap()
+        expect(card, exists: false)
         tap(app, "dismissContact")
         expect(element(app, "saveContact"), exists: false)
+    }
+
+    func testGroupCanBeForgottenWithoutTheRelay() {
+        let app = launch("devices-lost")
+        tap(app, "forgetGroup")
+        app.alerts.buttons["Cancel"].firstMatch.tap()
+        tap(app, "forgetGroup")
+        app.alerts.buttons["Forget"].firstMatch.tap()
+        expect(app.staticTexts["This device has forgotten the group."])
+        expect(element(app, "forgetGroup"), exists: false)
+    }
+
+    func testDamagedKeysAskBeforeANewStart() {
+        let app = launch("damaged")
+        expect(app.alerts.firstMatch)
+        XCTAssert(app.alerts.staticTexts["SendCopy cannot open the keys of this device"].exists)
+        app.alerts.buttons["Cancel"].firstMatch.tap()
+        expect(app.alerts.firstMatch, exists: false)
+        expect(element(app, "setUp"))
     }
 
     func testKnownDeviceGetsARuleAndATag() {
@@ -196,7 +248,7 @@ final class RealAppTests: XCTestCase {
         app.typeText("http://127.0.0.1:\(port)\n")
         XCTAssert(element("createGroup").waitForExistence(timeout: 20))
         element("createGroup").tap()
-        XCTAssert(element("showCode").waitForExistence(timeout: 20))
+        XCTAssert(element("addDevice").waitForExistence(timeout: 20))
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allow = springboard.buttons["Allow"]
         if allow.waitForExistence(timeout: 5) { allow.tap() }
@@ -221,13 +273,13 @@ final class RealAppTests: XCTestCase {
         // It is not offered again.
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssert(element("showCode").waitForExistence(timeout: 20))
+        XCTAssert(element("addDevice").waitForExistence(timeout: 20))
         XCTAssertFalse(app.staticTexts["Hello from another app"].exists)
 
-        // The copied pairing code stays out of the history.
-        element("showCode").tap()
+        // The copied words of the group stay out of the history.
+        element("addDevice").tap()
         XCTAssert(element("copyCode").waitForExistence(timeout: 20))
-        let code = element("pairingCode").label
+        let code = element("groupWords").label
         element("copyCode").tap()
         element("closeCode").tap()
         // An iPad has its tabs at the top, and they are no tab bar for the test.

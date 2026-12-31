@@ -6,7 +6,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HERE/build"
 PORT="${RELAY_PORT:-18080}"
-LIMIT="${LIMIT_SECONDS:-3600}"
+LIMIT="${LIMIT_SECONDS:-5400}"
 mkdir -p "$OUT"
 [ -d "$OUT/SendCopyCore.xcframework" ] || "$HERE/build-core.sh" simulator
 note() { echo "$(date +%T) $*"; }

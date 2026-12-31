@@ -63,10 +63,10 @@ public final class SendModel {
     }
 
     public func sendByCode() {
-        finish(done: "Enter the code on the other device.") { [session] in
+        finish(done: "Scan or enter the code on the other device.") { [session] in
             switch $0 {
             case .shared(let shared): try await session.shareByCode(shared)
-            case .item(let entry): try await session.codes.share(entry.outgoing)
+            case .item(let entry): try await session.meetings.share(entry.outgoing)
             }
         }
     }
@@ -101,7 +101,7 @@ public final class SendModel {
         case .item(let entry): entry.outgoing.count
         case .shared(let shared): shared.itemCount
         }
-        return items == 1 && session.state == .online && session.codes.share == nil
+        return items == 1 && session.state == .online && session.meetings.share == nil && session.meetings.current == nil
     }
 
     private var hint: String? {
@@ -109,9 +109,9 @@ public final class SendModel {
         if session.state != .online { return "Connecting…" }
         if targets.contains(where: \.isOnline) { return nil }
         if !targets.isEmpty { return "No other device is online. Open SendCopy there." }
-        return session.pairingCode == nil ? "This device is not in a group. Pair it in Devices, or use a one-time code." : "There are no other devices in your group yet."
+        return session.group == nil ? "This device is not in a group. Add it in Devices, or use a one-time code." : "There are no other devices in your group yet."
     }
 
-    /// The group, and known devices that take something without a code.
-    private var targets: [Peer] { session.peers + session.outside.filter(\.isReachable).map(\.peer) }
+    /// The group, and known devices that take something without a code now.
+    private var targets: [Peer] { session.peers + session.outside.filter(\.isOnline).map(\.peer) }
 }
