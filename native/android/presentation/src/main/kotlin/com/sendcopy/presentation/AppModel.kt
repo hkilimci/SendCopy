@@ -86,7 +86,7 @@ class AppModel(
     }
 
     /** A notification of the messages app. Returns when its code is sent or given up, or when it has none. */
-    suspend fun sendCode(notice: PhoneNotice, apps: Set<String>, appName: String) = notifications.reportCode(hasArrived = session.autoSend.take(notice, apps, appName))
+    suspend fun sendCode(notice: PhoneNotice, apps: Set<String>, appName: String) = notifications.reportCode(session.autoSend.take(notice, apps, appName))
 
     suspend fun close() {
         session.close()

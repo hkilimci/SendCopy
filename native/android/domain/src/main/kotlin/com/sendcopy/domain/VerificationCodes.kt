@@ -34,18 +34,19 @@ class NoticeContent(
     val source: String = if (messages.isEmpty()) title else messages.last().sender.orEmpty()
 
     /**
-     * Where the code can be, in this order. The earlier messages of a conversation hold only old codes. The title is not
-     * here, because the number of a sender can look like a code.
+     * Where the code can be, the newest first. The text is what the app shows of a closed notification, and it adds new lines
+     * below the old ones. The earlier messages of a conversation hold only old codes. The title is not here, because the
+     * number of a sender can look like a code.
      */
     val texts: List<String> =
-        (if (messages.isNotEmpty()) listOf(messages.last().text) else listOfNotNull(text, longText) + lines).filter { it.isNotBlank() }.distinct()
+        (if (messages.isNotEmpty()) listOf(messages.last().text) else listOfNotNull(text, longText) + lines.asReversed()).filter { it.isNotBlank() }.distinct()
 }
 
 /** Knows which code came from which notification, because an app shows the same notification again and again. Only in the memory. */
 class SeenCodes {
     private val seen = LinkedHashSet<Pair<String, String>>()
 
-    /** The code of [codes] that this notification did not have before. The others are old from now on, also those that nobody sent. */
+    /** The first of [codes] that this notification did not have before. The others are old from now on, also those that nobody sent. */
     fun newest(key: String, codes: List<String>): String? {
         val new = codes.filter { seen.add(key to it) }
         while (seen.size > LIMIT) seen.remove(seen.first())
@@ -62,6 +63,9 @@ class CodeOrder(val key: String, val code: String, val source: String, val app: 
     private val end = now + PATIENCE
     private val waiting = receivers.associateWith { Instant.MIN }.toMutableMap()
     private val running = mutableSetOf<String>()
+
+    /** Android did not let the service run for it. The code can arrive nevertheless. */
+    var isRefused = false
 
     /** A computer that should have the code did not get it. */
     val isLost get() = waiting.isNotEmpty()
@@ -94,6 +98,8 @@ class CodeOrder(val key: String, val code: String, val source: String, val app: 
 /** A newer code of the same notification takes the place of one that did not arrive yet. */
 fun List<CodeOrder>.adding(order: CodeOrder): List<CodeOrder> {
     for (old in this) if (old.key == order.key) old.keep(emptySet())
+    // The service is not started again while another code needs it.
+    order.isRefused = any { it.isRefused }
     return this + order
 }
 

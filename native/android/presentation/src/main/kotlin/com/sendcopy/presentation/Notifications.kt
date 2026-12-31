@@ -1,6 +1,7 @@
 package com.sendcopy.presentation
 
 import com.sendcopy.domain.BackgroundWork
+import com.sendcopy.domain.CodeOrder
 import com.sendcopy.domain.MeetingStage
 import com.sendcopy.session.ConnectionState
 import com.sendcopy.session.RelaySession
@@ -39,8 +40,6 @@ class Notifications internal constructor(
 ) {
     /** The last thing that happened while the app was not visible. */
     private val news = MutableStateFlow<String?>(null)
-    /** Android did not let the service run for a verification code. The code can arrive nevertheless. */
-    private var isCodeRefused = false
 
     /** Empty while the user sees the app, because the app shows the same. */
     val alerts: StateFlow<List<Alert>> = scope.derive(isVisible, transfers.state, meetings.requests, meetings.state, devices.newcomers, news) {
@@ -76,16 +75,15 @@ class Notifications internal constructor(
     /** Android ended the app and refused to run its service again. Without a message nobody would notice. */
     fun reportRefusedService() {
         val work = session.need.value.work
-        if (BackgroundWork.AutoSend in work) isCodeRefused = true
+        session.autoSend.reportRefusal()
         if (isVisible.value) return
         if (BackgroundWork.StayReachable in work) tell("Android stopped SendCopy in the background. Open it, so that your devices can send to this phone again.")
         else if (BackgroundWork.Transfer in work) tell("Android stopped SendCopy during a transfer. Open it to continue.")
     }
 
     /** Only the refusal is told. A computer that is switched off is no problem of the phone. */
-    internal fun reportCode(hasArrived: Boolean) {
-        if (!hasArrived && isCodeRefused) tell("A verification code did not reach your computer, because Android does not let SendCopy work in the background. Allow it in the battery settings of SendCopy.")
-        isCodeRefused = false
+    internal fun reportCode(order: CodeOrder?) {
+        if (order != null && order.isLost && order.isRefused) tell("A verification code did not reach your computer, because Android does not let SendCopy work in the background. Allow it in the battery settings of SendCopy.")
     }
 
     internal fun tell(text: String) {

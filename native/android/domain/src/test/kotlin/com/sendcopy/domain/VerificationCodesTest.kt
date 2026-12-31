@@ -29,8 +29,8 @@ class VerificationCodesTest {
 
     @Test
     fun `Code comes from the text and never from the title`() {
-        val content = NoticeContent("5554321", "short", "short and long", listOf("short", " ", "line"))
-        assertEquals(listOf("short", "short and long", "line") to "5554321", content.texts to content.source)
+        val content = NoticeContent("5554321", "short", "short and long", listOf("old line", " ", "short", "new line"))
+        assertEquals(listOf("short", "short and long", "new line", "old line") to "5554321", content.texts to content.source)
     }
 
     @Test
@@ -110,6 +110,15 @@ class VerificationCodesTest {
         assertEquals(emptyList(), orders.sent(4))
         old.answered("mac", gotNothing = false, after(4))
         assertEquals(listOf("2222" to "mac"), orders.sent(4))
+    }
+
+    @Test
+    fun `Refusal belongs to the codes that wait then`() {
+        val old = order("1111").apply { isRefused = true }
+        val next = order("2222", key = "2")
+        listOf(old).adding(next)
+        assertTrue(next.isRefused, "Nobody starts the service again for it.")
+        assertFalse(order("3333", key = "3").also { emptyList<CodeOrder>().adding(it) }.isRefused)
     }
 
     @Test

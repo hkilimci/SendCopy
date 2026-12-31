@@ -15,6 +15,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.put
 
 /** What one computer answered to a test code. */
@@ -37,6 +39,7 @@ class AutoSend internal constructor(
 ) {
     private val seen = SeenCodes()
     private val orders = MutableStateFlow(emptyList<CodeOrder>())
+    private val recognizing = Mutex()
 
     private var tests = 0
 
@@ -47,20 +50,31 @@ class AutoSend internal constructor(
     private val wanted get() = settings.value.run { if (sendsCodes && relay.value != null) codeReceivers else emptySet() }
 
     /**
-     * Returns when the code of this notification is sent or given up, or when there is none. False when a computer did not get it.
+     * Returns when the code of this notification is sent or given up. Null when there is none that the user wants to send.
      * @param apps the apps whose messages the user wants.
      * @param appName for the computer.
      */
-    suspend fun take(notice: PhoneNotice, apps: Set<String>, appName: String): Boolean = background.complete {
-        if (wanted.isEmpty() || !notice.counts(apps)) return@complete true
-        val content = notice.read()
-        val code = seen.newest(notice.key, content.texts.mapNotNull { find(it) }) ?: return@complete true
-        val order = CodeOrder(notice.key, code, content.source, appName, wanted, clock.instant())
-        orders.value = orders.value.adding(order)
+    suspend fun take(notice: PhoneNotice, apps: Set<String>, appName: String): CodeOrder? = background.complete {
+        // A computer that the user chooses later does not get the codes of earlier messages.
+        val receivers = wanted
+        if (receivers.isEmpty() || !notice.counts(apps)) return@complete null
+        // One after another, because a newer code must not come before an older one.
+        val order = recognizing.withLock {
+            val content = notice.read()
+            val code = seen.newest(notice.key, content.texts.mapNotNull { find(it) }) ?: return@complete null
+            val left = receivers.intersect(wanted)
+            if (left.isEmpty()) return@complete null
+            CodeOrder(notice.key, code, content.source, appName, left, clock.instant()).also { orders.value = orders.value.adding(it) }
+        }
         whenNeeded()
         tick()
         orders.first { order !in it }
-        !order.isLost
+        order
+    }
+
+    /** Android did not let the service run, so the codes that wait now can get lost. */
+    fun reportRefusal() {
+        for (order in orders.value) order.isRefused = true
     }
 
     /** Asks each chosen computer whether it takes codes from this phone. */

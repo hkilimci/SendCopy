@@ -1166,6 +1166,49 @@ class SessionTest {
     }
 
     @Test
+    fun `Discarded clipboard stays in the list until it is stored`() = test {
+        val session = connect()
+        session.downloadClipboard()
+        val list = folder["data/open-transfers.enc"]
+        val before = list.readBytes()
+        val unpacking = CompletableDeferred<JsonElement>()
+        core.answer("unpack_clipboard_bundle") { unpacking.await() }
+        session.transfers.discard(setOf(uuid(1)))
+        until("start") { core.callsTo("unpack_clipboard_bundle").size == 2 }
+        session.tick()
+        delay(20)
+        // The app can end now, and the next start needs the job to find the file.
+        assertTrue(before.contentEquals(list.readBytes()) && core.callsTo("discard_transfer").isEmpty() && workFolders().isNotEmpty())
+        unpacking.complete(json("""[{"format":"text","path":"${folder["part"].path}"}]"""))
+        until("stored") { session.titles == listOf("only copy") && session.transfers.jobs.value.isEmpty() && workFolders().isEmpty() }
+        until("relay informed") { core.callsTo("discard_transfer").size == 1 }
+    }
+
+    @Test
+    fun `Discarded clipboard is stored after a crash`() = test {
+        var session = connect()
+        session.downloadClipboard()
+        val list = folder["data/open-transfers.enc"].readBytes()
+        val content = File(session.transfers.jobs.value.single().path)
+        core.fail("discard_transfer", "disconnected")
+        session.transfers.discard(setOf(uuid(1)))
+        until("attempt") { core.callsTo("discard_transfer").isNotEmpty() && workFolders().isEmpty() }
+        session.history.clear()
+        session.quit()
+        // The app had ended before it stored the content.
+        folder["data/open-transfers.enc"].writeBytes(list)
+        content.parentFile!!.mkdirs()
+        content.writeText("abc")
+        folder["part"].writeText("only copy")
+
+        core = FakeCore()
+        core.answer("unpack_clipboard_bundle", """[{"format":"text","path":"${folder["part"].path}"}]""")
+        session = open()
+        until("stored") { session.titles == listOf("only copy") && session.transfers.jobs.value.isEmpty() && workFolders().isEmpty() }
+        assertTrue(core.callsTo("receive_file").isEmpty())
+    }
+
+    @Test
     fun `Normal file is not stored after a failure`() = test {
         files.publishProblem = IOException("No space left")
         receiveFiles()
@@ -1339,9 +1382,9 @@ class SessionTest {
         endMeeting("transfer", "host", "123456")
         until("start") { core.callsTo("send_file").isNotEmpty() }
         assertFailsWith<SessionException> { session.codes.share(clip("next").outgoing()) }
-        for (code in listOf("654321", "SENDCOPY1:abc")) assertFailsWith<SessionException> { session.meetings.enter(code) }
-        // The words are for a group.
-        session.meetings.enter(FakeCore.WORDS)
+        assertFailsWith<SessionException> { session.meetings.enter("654 321") }
+        // The words are for a group, and only the core knows what a QR code is for.
+        for (code in listOf(FakeCore.WORDS, "SENDCOPY1:123456")) session.meetings.enter(code)
         core.running = mapOf(session.transfers.jobs.value.single().id to RunProgress(0.0))
         session.tick()
         session.meetings.enter("654321")
@@ -1532,7 +1575,7 @@ class SessionTest {
         session.autoSend.take(notice(key = "2", app = "chat"), messages, "Messages")
         session.changeSettings { it.copy(sendsCodes = false) }
         // Without the wish of the user nobody even reads the text.
-        assertTrue(session.autoSend.take(PhoneNotice("3", "sms") { error("It was read.") }, messages, "Messages"))
+        assertNull(session.autoSend.take(PhoneNotice("3", "sms") { error("It was read.") }, messages, "Messages"))
         assertEquals(1, core.callsTo("find_code").size)
         session.changeSettings { it.copy(sendsCodes = true) }
         session.disconnect()
@@ -1556,10 +1599,45 @@ class SessionTest {
         assertTrue(sending.isActive)
         clock.now += Duration.ofSeconds(57)
         session.tick()
-        assertFalse(sending.await())
+        assertEquals(true, sending.await()?.isLost)
         assertEquals(2 to emptyList<String>(), core.callsTo("send_code").size to notices.toList())
         session.tick()
         assertFalse(session.need.value.isConnectionNeeded)
+    }
+
+    @Test
+    fun `Computer that is chosen during the recognition gets no earlier code`() = test {
+        core.answer("send_code", """{"state":"received"}""")
+        val session = openForCodes(macDevice, device("pc", "PC", "windows"))
+        val recognition = CompletableDeferred<JsonElement>()
+        core.answer("find_code") { recognition.await() }
+        val sending = async { session.autoSend.take(notice(), messages, "Messages") }
+        until("recognition") { core.callsTo("find_code").isNotEmpty() }
+        session.changeSettings { it.copy(codeReceivers = setOf("pc")) }
+        recognition.complete(json("""{"code":"482913"}"""))
+        session.tick()
+        sending.await()
+        assertTrue(core.callsTo("send_code").isEmpty())
+    }
+
+    @Test
+    fun `Notifications are recognized in the order of their arrival`() = test {
+        core.answer("send_code", """{"state":"received"}""")
+        val session = openForCodes()
+        val slow = CompletableDeferred<Unit>()
+        core.answer("find_code") { request ->
+            val text = request.text("text")!!
+            if (text == "long 1111") slow.await()
+            json("""{"code":"${text.takeLast(4)}"}""")
+        }
+        val old = launch { session.autoSend.take(PhoneNotice("1", "sms") { NoticeContent("Bank", "short 1111", "long 1111") }, messages, "Messages") }
+        until("first one") { core.callsTo("find_code").size == 2 }
+        val new = launch { session.autoSend.take(notice("now 2222"), messages, "Messages") }
+        delay(20)
+        assertTrue(core.callsTo("send_code").isEmpty())
+        slow.complete(Unit)
+        until("both") { session.tick(); old.isCompleted && new.isCompleted }
+        assertEquals("2222", core.callsTo("send_code").last().text("code"))
     }
 
     @Test
@@ -1575,7 +1653,7 @@ class SessionTest {
             assertTrue(sending.isActive)
             change(session)
             session.tick()
-            assertTrue(sending.await(), "Nothing got lost, because nobody wants it.")
+            assertEquals(false, sending.await()?.isLost, "Nobody wants it any more.")
             core.changeDevices(listOf(macDevice))
             delay(20)
             session.tick()

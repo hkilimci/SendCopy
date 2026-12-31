@@ -57,7 +57,12 @@ class TransferManager internal constructor(
 ) {
     /** The app ended before it had saved that the user gave these up. */
     private val givenUp = saved.filter { job -> savedClosing.any { it.id == job.id } }
-    private val jobList = MutableStateFlow((saved - givenUp.toSet()).map { it.restored(clock.instant()) })
+    /**
+     * Clipboard content that the user gave up, but that can have arrived. It stays in the list until it is in the history,
+     * because the next start deletes every file that the list does not have.
+     */
+    private val leaving = givenUp.filter { it.isUnsavedClipboard }.map { it.id }.toMutableSet()
+    private val jobList = MutableStateFlow(saved.filter { it !in givenUp || it.id in leaving }.map { it.restored(clock.instant()) })
     private val runningIds = MutableStateFlow(emptySet<String>())
     private val savingIds = MutableStateFlow(emptySet<String>())
     private val shares = MutableStateFlow(emptyMap<String, RunProgress>())
@@ -104,7 +109,9 @@ class TransferManager internal constructor(
     val isPreparing: StateFlow<Boolean> = outbox.isPreparing.asStateFlow()
 
     init {
-        if (givenUp.isNotEmpty()) background.launch(SAVE_PROBLEM) { cleanUp(givenUp) }
+        for (job in jobList.value) if (job.id in leaving) leave(job)
+        val others = givenUp.filter { it.id !in leaving }
+        if (others.isNotEmpty()) background.launch(SAVE_PROBLEM) { cleanUp(others) }
     }
 
     /** Sends all items, or none of them when one cannot be sent. */
@@ -161,8 +168,27 @@ class TransferManager internal constructor(
 
     /** Ends transfers for both devices and deletes what they left behind. Running ones are not touched. */
     fun discard(ids: Set<String>) {
-        val gone = jobList.value.filter { it.id in ids && it.id !in runningIds.value }
-        jobList.update { it - gone.toSet() }
+        val (clipboards, others) = jobList.value.filter { it.id in ids && it.id !in runningIds.value && it.id !in leaving }.partition { it.isUnsavedClipboard }
+        drop(others)
+        for (job in clipboards) {
+            leaving += job.id
+            leave(job)
+        }
+    }
+
+    /** Stores the content if it is here, and then forgets the transfer. */
+    private fun leave(job: TransferJob) = background.launch {
+        try {
+            if (holdsOnlyCopy(job)) rescue(job)
+        } finally {
+            leaving -= job.id
+            drop(listOf(job))
+        }
+    }
+
+    private fun drop(gone: List<TransferJob>) {
+        val ids = gone.map { it.id }.toSet()
+        jobList.update { jobs -> jobs.filter { it.id !in ids } }
         remember(gone.map { it to it.discarded() })
         for (job in gone) {
             consent.ended(job.id, clock.instant())
@@ -174,7 +200,6 @@ class TransferManager internal constructor(
 
     /** Deletes what discarded transfers left behind. */
     private suspend fun cleanUp(gone: List<TransferJob>) {
-        for (job in gone) if (holdsOnlyCopy(job)) rescue(job)
         writer.save()
         for (job in gone) removeWorkFolder(job.path)
     }
@@ -315,7 +340,7 @@ class TransferManager internal constructor(
     private fun pump() {
         val server = server ?: return
         if (clock.instant() < resumeAt) return
-        for (job in jobList.value.filter { it.id !in unsaved && (hasOffers || it.direction == TransferDirection.Send) }.startable(runningIds.value, server)) {
+        for (job in jobList.value.filter { it.id !in unsaved && it.id !in leaving && (hasOffers || it.direction == TransferDirection.Send) }.startable(runningIds.value, server)) {
             runningIds.update { it + job.id }
             background.launch(SAVE_PROBLEM) { run(job) }
         }
@@ -432,9 +457,11 @@ class TransferManager internal constructor(
         return TransferEnd(TransferResult.Done, if (job.isClipboard) "Clipboard from ${job.peerName} received. ${received.hint}" else "$name saved in Downloads/SendCopy.")
     }
 
+    private val TransferJob.isUnsavedClipboard get() = isClipboard && direction == TransferDirection.Receive && !isSaved
+
     /** The core gives a file its name when it is complete. Clipboard content that is not in the history may exist nowhere else then. */
     private suspend fun holdsOnlyCopy(job: TransferJob) =
-        job.isClipboard && job.direction == TransferDirection.Receive && !job.isSaved && withContext(io) { File(job.path).length() > 0 }
+        job.isUnsavedClipboard && withContext(io) { File(job.path).length() > 0 }
 
     /** Copies the file to the shared storage once, also when a later step fails and the user tries again. */
     private suspend fun publish(job: TransferJob) = latest(job).stored ?: withContext(io) {

@@ -868,6 +868,10 @@ class PresentationTest {
             val sending = launch { model.sendCode(notice("$isRefused"), setOf("sms"), "Messages") }
             until("service") { model.notifications.service.value?.title == "Sending a verification code" }
             if (isRefused) model.notifications.reportRefusedService()
+            // A message without a code says nothing about the one that waits.
+            core.answer("find_code", """{"code":null}""")
+            model.sendCode(notice("other"), setOf("sms"), "Messages")
+            core.answer("find_code", """{"code":"482913"}""")
             clock.now += Duration.ofMinutes(1)
             until("end") { model.tick(); sending.isCompleted && model.notifications.service.value == null }
             // A computer that is switched off is no problem of the phone.

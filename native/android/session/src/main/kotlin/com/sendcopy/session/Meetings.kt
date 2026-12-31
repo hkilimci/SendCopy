@@ -57,8 +57,8 @@ class Meetings internal constructor(
 
     /** Takes the words or the QR code of a group, or the digits or the QR code of one item. [current] tells what follows. */
     suspend fun enter(code: String) {
-        // The words are always for a group. Of a QR code only the core knows what it is for.
-        if (isCodeStarting() && (Meeting.isQrCode(code) || SixDigits.isComplete(code))) throw SessionException(OneTimeCodes.STARTING)
+        // Six digits are always for one item. Of a QR code only the core knows what it is for, and it refuses it then.
+        if (isCodeStarting() && !Meeting.isQrCode(code) && SixDigits.isComplete(code)) throw SessionException(OneTimeCodes.STARTING)
         call("enter_code") { put("code", code) }
     }
 
