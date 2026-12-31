@@ -55,13 +55,15 @@ class TransferManager internal constructor(
     savedRecent: List<PastTransfer>,
     savedClosing: List<ClosedTransfer>,
 ) {
-    private val jobList = MutableStateFlow(saved.map { it.restored(clock.instant()) })
+    /** The app ended before it had saved that the user gave these up. */
+    private val givenUp = saved.filter { job -> savedClosing.any { it.id == job.id } }
+    private val jobList = MutableStateFlow((saved - givenUp.toSet()).map { it.restored(clock.instant()) })
     private val runningIds = MutableStateFlow(emptySet<String>())
     private val savingIds = MutableStateFlow(emptySet<String>())
     private val shares = MutableStateFlow(emptyMap<String, RunProgress>())
     private val offerList = MutableStateFlow(emptyList<IncomingOffer>())
     private val recentList = MutableStateFlow(savedRecent)
-    private val writer = StateWriter(jobList, io) { vault.saveJson(STORE, it) }
+    private val writer = StateWriter(jobList, io, isSaved = givenUp.isEmpty()) { vault.saveJson(STORE, it) }
     private val recentWriter = StateWriter(recentList, io) { vault.saveJson(RECENT, it) }
     private val closing = MutableStateFlow(savedClosing)
     private val closingWriter = StateWriter(closing, io) { vault.saveJson(CLOSING, it) }
@@ -74,6 +76,12 @@ class TransferManager internal constructor(
     private val cancelled = mutableSetOf<String>()
     private var server: String? = null
     private var resumeAt = Instant.MIN
+    /** The core knows the offers only after it has read them, and it cannot receive a file before. */
+    private var hasOffers = false
+    private var nextOffers = Instant.MIN
+    /** Received transfers of the last start, and how long their offers can take. */
+    private var restored = jobList.value.filter { it.direction == TransferDirection.Receive }.map { it.id }.toSet()
+    private var restoredEnd: Instant? = null
     private var refreshing = false
     private var refreshAgain = false
     /** The device whose one-time code the user entered, and how long its content is expected. */
@@ -94,6 +102,10 @@ class TransferManager internal constructor(
     val offers: StateFlow<List<IncomingOffer>> = offerList.asStateFlow()
     /** True while files are copied before they can be sent. */
     val isPreparing: StateFlow<Boolean> = outbox.isPreparing.asStateFlow()
+
+    init {
+        if (givenUp.isNotEmpty()) background.launch(SAVE_PROBLEM) { cleanUp(givenUp) }
+    }
 
     /** Sends all items, or none of them when one cannot be sent. */
     suspend fun send(items: List<Outgoing>, peer: Peer) = background.complete {
@@ -157,11 +169,14 @@ class TransferManager internal constructor(
             // A saved transfer is complete, so there is nothing to end.
             if (!job.isSaved) close(job)
         }
-        background.launch(SAVE_PROBLEM) {
-            for (job in gone) if (holdsOnlyCopy(job)) rescue(job)
-            writer.save()
-            for (job in gone) removeWorkFolder(job.path)
-        }
+        background.launch(SAVE_PROBLEM) { cleanUp(gone) }
+    }
+
+    /** Deletes what discarded transfers left behind. */
+    private suspend fun cleanUp(gone: List<TransferJob>) {
+        for (job in gone) if (holdsOnlyCopy(job)) rescue(job)
+        writer.save()
+        for (job in gone) removeWorkFolder(job.path)
     }
 
     /** The content of an entered code arrives in a moment. */
@@ -180,6 +195,8 @@ class TransferManager internal constructor(
     internal fun online(server: String) {
         this.server = server
         resumeAt = Instant.MIN
+        hasOffers = false
+        if (restoredEnd == null) restoredEnd = clock.instant() + OFFER_PATIENCE
         background.launch { refreshOffers() }
         for (transfer in closing.value) if (transfer.server == server) background.launch { close(transfer) }
         pump()
@@ -194,6 +211,7 @@ class TransferManager internal constructor(
     internal fun tick() {
         cancelled.removeAll(core::cancel)
         shares.value = if (runningIds.value.isEmpty()) emptyMap() else core.progress()
+        if (server != null && !hasOffers && !refreshing && clock.instant() >= nextOffers) background.launch { refreshOffers() }
         pump()
     }
 
@@ -207,10 +225,14 @@ class TransferManager internal constructor(
                 val server = server ?: break
                 refreshAgain = false
                 val list = core.call(request("pending_offers"))
-                if (this.server == server) show((list as JsonArray).mapNotNull(::parseOffer))
+                if (this.server != server) continue
+                hasOffers = true
+                show((list as JsonArray).mapNotNull(::parseOffer))
+                pump()
             }
         } catch (_: CoreFailure) {
-            // The next connection or event reads the list again.
+            // The next connection, event or attempt reads the list again.
+            nextOffers = clock.instant() + RETRY_PAUSE
         } finally {
             refreshing = false
         }
@@ -243,20 +265,25 @@ class TransferManager internal constructor(
     /** The content of a one-time code waits here, but the core has not begun to send it. */
     val isStartingByCode get() = jobList.value.any { it.isOneTime && it.problem == null && it.id !in shares.value }
 
+    /** The core knows the device of only one code at a time, also while the content of an entered code is on its way. */
+    internal val isCodeBusy get() = isStartingByCode || awaitsContent
+
     internal fun isOnline(server: String) = this.server == server
     internal fun requireServer() = server ?: throw SessionException("SendCopy is not connected.")
 
     private suspend fun take(offer: IncomingOffer, all: Boolean) {
         val server = requireServer()
         dropOffer(offer)
-        if (offer.senderId == expected?.first) expected = null
         accepting += offer.transferId
         try {
             val folder = withContext(io) { vault.createWorkFolder(offer.transferId) }
+            // Before the user can cancel the transfer, because that has to end the permission.
+            if (all) consent.receiveAll(offer)
             // The name of the other device is used only when the file leaves this folder.
             enqueue(listOf(TransferJob.receive(offer, server, File(folder, "content").path, clock.instant())))
-            if (all) consent.receiveAll(offer)
+            if (offer.senderId == expected?.first) expected = null
         } catch (error: Exception) {
+            if (all) consent.withdraw()
             if (this.server == server) offerList.update { it + offer }
             throw error
         } finally {
@@ -288,7 +315,7 @@ class TransferManager internal constructor(
     private fun pump() {
         val server = server ?: return
         if (clock.instant() < resumeAt) return
-        for (job in jobList.value.filter { it.id !in unsaved }.startable(runningIds.value, server)) {
+        for (job in jobList.value.filter { it.id !in unsaved && (hasOffers || it.direction == TransferDirection.Send) }.startable(runningIds.value, server)) {
             runningIds.update { it + job.id }
             background.launch(SAVE_PROBLEM) { run(job) }
         }
@@ -301,12 +328,16 @@ class TransferManager internal constructor(
             throw cancelled
         } catch (failure: CoreFailure) {
             // performReceive may have changed the job meanwhile.
-            latest(job).after(failure.error)
+            latest(job).after(failure.error, isRestored = job.id in restored && restoredEnd?.let { clock.instant() < it } == true)
         } catch (error: Exception) {
             TransferOutcome.Hold(latest(job).stopped(error.text))
         }
         try {
-            settle(job, outcome)
+            // The user cancelled when the core had just stopped by itself.
+            if (job.id in cancelled && outcome !is TransferOutcome.Drop) {
+                if (!latest(job).isSaved) close(job)
+                settle(job, TransferOutcome.Drop(latest(job).discarded()))
+            } else settle(job, outcome)
         } finally {
             pump()
         }
@@ -446,8 +477,11 @@ class TransferManager internal constructor(
         val transfer = ClosedTransfer(job.id, job.server)
         closing.update { (it - transfer + transfer).takeLast(MAX_CLOSING) }
         background.launch {
-            closingWriter.save()
-            if (job.server == server) close(transfer, job.path.takeIf { job.direction == TransferDirection.Receive })
+            try {
+                closingWriter.save()
+            } finally {
+                if (job.server == server) close(transfer, job.path.takeIf { job.direction == TransferDirection.Receive })
+            }
         }
     }
 
@@ -461,6 +495,8 @@ class TransferManager internal constructor(
             // The next connection tries again. Every other answer means that the relay has closed it.
             if (failure.error.isConnectionTrouble || failure.error.code == "delivery_unknown") return
         }
+        // Otherwise the next start would find the transfer in its list again, and nothing would stop it.
+        writer.save()
         closing.update { it - transfer }
         closingWriter.save()
     }
@@ -477,6 +513,7 @@ class TransferManager internal constructor(
         private const val SAVE_PROBLEM = "The transfer list could not be saved: "
         private val RETRY_PAUSE: Duration = Duration.ofSeconds(5)
         private val CODE_PATIENCE: Duration = Duration.ofMinutes(2)
+        private val OFFER_PATIENCE: Duration = Duration.ofMinutes(2)
 
         private const val CLIPBOARD = "clipboard"
 

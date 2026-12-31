@@ -9,6 +9,7 @@ import com.sendcopy.domain.DeviceRule
 import com.sendcopy.domain.IncomingOffer
 import com.sendcopy.domain.MeetingStage
 import com.sendcopy.domain.Peer
+import com.sendcopy.domain.NoticeContent
 import com.sendcopy.domain.PhoneNotice
 import com.sendcopy.domain.SharedContent
 import com.sendcopy.domain.TransferDirection
@@ -417,7 +418,7 @@ class LiveTest {
             }
             assertEquals(ConnectionState.Disconnected, phone.session.state.value)
             val text = "Doğrulama kodunuz: 571946. Kimseyle paylaşmayın."
-            phone.session.autoSend.take(PhoneNotice("1", "sms", "Banka", text), setOf("sms"), "Mesajlar")
+            phone.session.autoSend.take(PhoneNotice("1", "sms") { NoticeContent("Banka", text) }, setOf("sms"), "Mesajlar")
             val code = withContext(Dispatchers.IO) { mac.event("code") }
             assertEquals(listOf("571946", "Banka", "Mesajlar", "a"), listOf("code", "source", "app", "deviceName").map(code::text))
             assertEquals(listOf(TestAnswer("Mac", Delivery.Received)), phone.session.autoSend.test())

@@ -17,6 +17,8 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import com.sendcopy.domain.NoticeContent
+import com.sendcopy.domain.NoticeMessage
 import com.sendcopy.domain.PhoneNotice
 import com.sendcopy.presentation.CodeAccess
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,19 +38,20 @@ class CodeListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(notification: StatusBarNotification) {
-        // Nothing of another app is read.
         val app = Telephony.Sms.getDefaultSmsPackage(this)
-        if (notification.packageName == app) Host.get(this).sendCode(read(notification), setOf(app), nameOf(app))
+        if (notification.packageName != app) return
+        val isSummary = notification.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+        // Its text is read later, when it is clear that the user wants that.
+        Host.get(this).sendCode(PhoneNotice(notification.key, app, notification.isOngoing, isSummary) { read(notification.notification) }, setOf(app), nameOf(app))
     }
 
-    private fun read(shown: StatusBarNotification): PhoneNotice {
-        val notification = shown.notification
+    private fun read(notification: Notification): NoticeContent {
         fun text(key: String) = notification.extras.getCharSequence(key)?.toString()
-        return PhoneNotice(
-            shown.key, shown.packageName, text(Notification.EXTRA_TITLE).orEmpty(), text(Notification.EXTRA_TEXT), text(Notification.EXTRA_BIG_TEXT),
+        return NoticeContent(
+            text(Notification.EXTRA_TITLE).orEmpty(), text(Notification.EXTRA_TEXT), text(Notification.EXTRA_BIG_TEXT),
             notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty().map { it?.toString().orEmpty() },
-            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)?.messages.orEmpty().map { it.text?.toString().orEmpty() },
-            shown.isOngoing, notification.flags and Notification.FLAG_GROUP_SUMMARY != 0,
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)?.messages.orEmpty()
+                .map { NoticeMessage(it.text?.toString().orEmpty(), it.person?.name?.toString()) },
         )
     }
 

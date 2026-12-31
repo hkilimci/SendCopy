@@ -97,7 +97,7 @@ class Host private constructor(private val context: Application, private val upd
         wakeLock.acquire(CODE_LIMIT)
         scope.launch {
             try {
-                model()?.autoSend?.take(notice, apps, appName)
+                model()?.sendCode(notice, apps, appName)
             } finally {
                 if (wakeLock.isHeld) wakeLock.release()
             }

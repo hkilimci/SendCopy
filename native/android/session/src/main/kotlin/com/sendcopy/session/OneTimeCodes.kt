@@ -27,8 +27,8 @@ class OneTimeCodes internal constructor(
     private var usedEnd: Instant? = null
 
     init {
-        meetings.hasOneTimeCode = { creating || shared.value != null }
-        meetings.isCodeStarting = { transfers.isStartingByCode }
+        meetings.hasOneTimeCode = { creating || claiming || shared.value != null }
+        meetings.isCodeStarting = { transfers.isCodeBusy }
         meetings.whenCodeUsed = { if (it == shared.value?.code?.code && usedEnd == null) usedEnd = clock.instant() + MEETING_PATIENCE }
     }
 
@@ -37,9 +37,9 @@ class OneTimeCodes internal constructor(
 
     /** Creates a code. It carries one file or one clipboard item. */
     suspend fun share(items: List<Outgoing>) = background.complete {
-        if (shared.value != null || creating) throw SessionException("Cancel the current one-time code first.")
+        if (meetings.hasOneTimeCode()) throw SessionException("Cancel the current one-time code first.")
         if (meetings.hasGroupCode) throw SessionException("Close the code of your group first.")
-        if (transfers.isStartingByCode) throw SessionException(STARTING)
+        if (transfers.isCodeBusy) throw SessionException(STARTING)
         if (items.size != 1) throw SessionException("A one-time code can carry one item.")
         val server = transfers.requireServer()
         creating = true
@@ -104,13 +104,17 @@ class OneTimeCodes internal constructor(
     private suspend fun claim() {
         val share = shared.value ?: return
         val receiver = receiver ?: return
-        if (claiming) return
         claiming = true
+        // From now on the content belongs to the transfer, and only that can be cancelled.
+        shared.value = null
+        this.receiver = null
         try {
             transfers.enqueue(listOf(share.claimedBy(receiver, clock.instant())))
-            shared.value = null
             usedEnd = null
-            this.receiver = null
+        } catch (error: Exception) {
+            shared.value = share
+            this.receiver = receiver
+            throw error
         } finally {
             claiming = false
         }

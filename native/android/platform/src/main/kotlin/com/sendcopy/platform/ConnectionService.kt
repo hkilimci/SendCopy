@@ -80,6 +80,7 @@ class ConnectionService : Service() {
                 ContextCompat.startForegroundService(context, Intent(context, ConnectionService::class.java))
             } catch (_: IllegalStateException) {
                 // Not allowed from the background. The host tries again when the user returns.
+                Host.get(context).reportRefusedService()
             }
         }
     }

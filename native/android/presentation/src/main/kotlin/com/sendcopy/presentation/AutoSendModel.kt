@@ -2,7 +2,6 @@ package com.sendcopy.presentation
 
 import com.sendcopy.domain.Delivery
 import com.sendcopy.domain.Peer
-import com.sendcopy.domain.PhoneNotice
 import com.sendcopy.session.ConnectionState
 import com.sendcopy.session.RelaySession
 import com.sendcopy.session.TestAnswer
@@ -89,9 +88,6 @@ class AutoSendModel internal constructor(private val session: RelaySession, priv
         testAnswers.value = emptyList()
         activity.run("Sending a test code…") { testAnswers.value = session.autoSend.test().map(::describe) }
     }
-
-    /** Returns when the code of a notification is sent or given up, or when there is none. */
-    suspend fun take(notice: PhoneNotice, apps: Set<String>, appName: String) = session.autoSend.take(notice, apps, appName)
 
     private fun change(isOn: Boolean) = activity.attempt { session.changeSettings { it.copy(sendsCodes = isOn) } }
 

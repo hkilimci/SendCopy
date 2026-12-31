@@ -81,9 +81,13 @@ data class TransferJob(
     fun restored(now: Instant) =
         if (problem == null && now >= started + RESUME_WINDOW) stopped("Interrupted when SendCopy was closed.") else this
 
-    /** Decides what happens to this transfer after an error, so that one failure never blocks the others. */
-    fun after(error: CoreError): TransferOutcome = when {
+    /**
+     * Decides what happens to this transfer after an error, so that one failure never blocks the others.
+     * @param isRestored the app has just started again. The core may not know the offer yet, because its sender has to send it again.
+     */
+    fun after(error: CoreError, isRestored: Boolean = false): TransferOutcome = when {
         error.isConnectionTrouble -> TransferOutcome.Wait
+        isRestored && direction == TransferDirection.Receive && !isSaved && error.reason == "unavailable" -> TransferOutcome.Wait
         error.code == "delivery_unknown" -> TransferOutcome.Hold(stopped("No answer from $peerName. Retry continues where it stopped."))
         // Nothing is left to do here. For example, the relay no longer knows the transfer.
         isSaved -> TransferOutcome.Drop(unconfirmed())

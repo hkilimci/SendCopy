@@ -111,6 +111,7 @@ class HistoryModel internal constructor(
         activity.note(
             when {
                 content == null || content.isEmpty -> "The clipboard is empty."
+                content.isSensitive -> "This content is marked as private, so it stays out of the history."
                 session.remember(content) > 0 -> "Added to the history."
                 else -> "Only text and images up to the size limit can be added. Use the share menu to send files."
             }

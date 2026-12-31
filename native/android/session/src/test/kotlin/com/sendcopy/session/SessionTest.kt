@@ -17,6 +17,7 @@ import com.sendcopy.domain.MeetingRole
 import com.sendcopy.domain.MeetingStage
 import com.sendcopy.domain.Newcomer
 import com.sendcopy.domain.Peer
+import com.sendcopy.domain.NoticeContent
 import com.sendcopy.domain.PhoneNotice
 import com.sendcopy.domain.RelayUsage
 import com.sendcopy.domain.SharedContent
@@ -944,6 +945,23 @@ class SessionTest {
     }
 
     @Test
+    fun `Receive all ends when its first file is cancelled at once`() = test {
+        val answer = CompletableDeferred<JsonElement>()
+        core.answer("receive_file") { answer.await() }
+        val session = connect()
+        listOffers(offer(1))
+        until("offer") { session.transfers.offers.value.size == 1 }
+        // The transfer is in the list before it is saved, and the user can cancel it then.
+        val cancelling = launch(start = CoroutineStart.UNDISPATCHED) { session.transfers.discard(session.transfers.jobs.first { it.isNotEmpty() }.map { it.id }.toSet()) }
+        session.transfers.accept(session.transfers.offers.value[0], all = true)
+        cancelling.join()
+        assertTrue(core.callsTo("receive_file").isEmpty() && session.transfers.jobs.value.isEmpty())
+        clock.now += Duration.ofMinutes(2)
+        listOffers(offer(2, "b.txt"))
+        until("question for the next file") { session.transfers.offers.value.map { it.transferId } == listOf(uuid(2)) }
+    }
+
+    @Test
     fun `Receive all ends when its file cannot be accepted`() = test {
         receiveFiles()
         val session = connect()
@@ -1011,6 +1029,95 @@ class SessionTest {
         assertEquals(1, core.cancelled.size)
         answer.completeExceptionally(FakeCore.failure("rejected", "cancelled"))
         until("end") { session.transfers.jobs.value.isEmpty() }
+    }
+
+    @Test
+    fun `Cancelled transfer does not continue after a lost connection`() = test {
+        for (code in listOf("disconnected", "io")) {
+            val answer = CompletableDeferred<JsonElement>()
+            core.answer("send_file") { answer.await() }
+            val session = sessions.firstOrNull() ?: connect()
+            core.calls.clear()
+            session.transfers.send(listOf(outgoing(file("a.txt"))), mac)
+            until("start") { core.callsTo("send_file").isNotEmpty() }
+            // The core has just stopped, and the app does not know it yet.
+            core.canCancel = false
+            session.transfers.cancel(session.transfers.jobs.value.single().id)
+            answer.completeExceptionally(FakeCore.failure(code))
+            until("end after $code") { session.transfers.jobs.value.isEmpty() && core.callsTo("discard_transfer").size == 1 }
+            assertEquals(TransferResult.Cancelled, session.transfers.recent.value.first().result)
+            clock.now += Duration.ofSeconds(5)
+            session.tick()
+            delay(20)
+            assertEquals(1, core.callsTo("send_file").size)
+        }
+    }
+
+    @Test
+    fun `Discarded transfer does not come back after a crash`() = test {
+        core.fail("send_file", "disconnected")
+        var session = connect()
+        session.transfers.send(listOf(outgoing(file("a.txt"))), mac)
+        until("interruption") { session.transfers.running.value.isEmpty() && session.transfers.jobs.value.size == 1 }
+        val id = session.transfers.jobs.value.single().id
+        // The list of transfers was not saved any more.
+        val list = folder["data/open-transfers.enc"].readBytes()
+        core.fail("discard_transfer", "disconnected")
+        session.transfers.discard(setOf(id))
+        until("attempt") { core.callsTo("discard_transfer").isNotEmpty() }
+        session.quit()
+        folder["data/open-transfers.enc"].writeBytes(list)
+
+        core = FakeCore()
+        session = open()
+        until("relay informed") { core.callsTo("discard_transfer").map { it.text("transferId") } == listOf(id) }
+        until("cleaned up") { workFolders().isEmpty() }
+        assertTrue(session.transfers.jobs.value.isEmpty() && core.callsTo("send_file").isEmpty())
+        session.quit()
+        // Now the list is saved without it.
+        core = FakeCore()
+        session = open()
+        until("connection") { session.state.value == ConnectionState.Online }
+        delay(20)
+        assertTrue(session.transfers.jobs.value.isEmpty() && core.callsTo("send_file").isEmpty())
+    }
+
+    @Test
+    fun `Accepted file waits for its offer after a restart`() = test {
+        core.fail("receive_file", "disconnected")
+        var session = connect()
+        session.receive(offer(1))
+        until("interruption") { core.callsTo("receive_file").isNotEmpty() && session.transfers.running.value.isEmpty() }
+        session.quit()
+
+        core = FakeCore()
+        val offers = CompletableDeferred<JsonElement>()
+        core.answer("pending_offers") { offers.await() }
+        core.fail("receive_file", "rejected", "unavailable")
+        session = open()
+        until("question") { core.callsTo("pending_offers").isNotEmpty() }
+        delay(20)
+        assertTrue(core.callsTo("receive_file").isEmpty(), "The core does not know the offer yet.")
+        offers.complete(json("[]"))
+        until("first attempt") { core.callsTo("receive_file").size == 1 && session.transfers.running.value.isEmpty() }
+        assertNull(session.transfers.jobs.value.single().problem)
+        // The sender had to send its offer again.
+        receiveFiles()
+        clock.now += Duration.ofSeconds(5)
+        session.tick()
+        until("file") { session.titles == listOf("a.txt") }
+    }
+
+    @Test
+    fun `Offers are read again after a failure`() = test {
+        core.fail("pending_offers", "timeout")
+        val session = connect()
+        until("failure") { core.callsTo("pending_offers").size == 1 }
+        delay(20)
+        core.answer("pending_offers", "[${offer(1)}]")
+        clock.now += Duration.ofSeconds(5)
+        session.tick()
+        until("offer") { session.transfers.offers.value.size == 1 }
     }
 
     @Test
@@ -1187,6 +1294,42 @@ class SessionTest {
     }
 
     @Test
+    fun `Content of a used code belongs to its transfer`() = test {
+        answerCode()
+        val answer = CompletableDeferred<JsonElement>()
+        core.answer("send_file") { answer.await() }
+        val session = connect()
+        session.codes.share(listOf(outgoing(file("a.txt"))))
+        // The transfer is in the list before it is saved.
+        val cancelling = launch(start = CoroutineStart.UNDISPATCHED) {
+            session.transfers.jobs.first { it.isNotEmpty() }
+            assertNull(session.codes.share.value)
+            session.codes.cancel()
+        }
+        endMeeting("transfer", "host", "123456")
+        cancelling.join()
+        until("start") { core.callsTo("send_file").isNotEmpty() }
+        delay(20)
+        assertEquals("abc", File(core.callsTo("send_file").single().text("path")!!).readText())
+        answer.complete(json("null"))
+    }
+
+    @Test
+    fun `Next code waits until the content of an entered one is here`() = test {
+        val answer = CompletableDeferred<JsonElement>()
+        core.answer("receive_file") { answer.await() }
+        val session = connect()
+        endMeeting("transfer", "guest")
+        until("notice") { notices.isNotEmpty() }
+        assertFailsWith<SessionException> { session.meetings.enter("654321") }
+        assertFailsWith<SessionException> { session.codes.share(clip("next").outgoing()) }
+        listOffers(offer(1, "a.txt", "laptop", needsApproval = false))
+        until("content") { session.transfers.running.value.isNotEmpty() }
+        session.meetings.enter("654321")
+        answer.completeExceptionally(FakeCore.failure("rejected", "expired"))
+    }
+
+    @Test
     fun `Next code waits until the last one has sent its content`() = test {
         answerCode()
         val answer = CompletableDeferred<JsonElement>()
@@ -1333,7 +1476,7 @@ class SessionTest {
     // Verification codes
 
     private val messages = setOf("sms")
-    private fun notice(text: String = "Your code is 482913", key: String = "1") = PhoneNotice(key, "sms", "Bank", text)
+    private fun notice(text: String = "Your code is 482913", key: String = "1", app: String = "sms") = PhoneNotice(key, app) { NoticeContent("Bank", text) }
 
     /** Finds a number at the end of a text. */
     private fun answerFindCode() = core.answer("find_code") { request ->
@@ -1386,10 +1529,10 @@ class SessionTest {
     fun `Nothing is sent without a code, a computer or the wish of the user`() = test {
         val session = openForCodes()
         session.autoSend.take(notice("See you tomorrow"), messages, "Messages")
-        session.autoSend.take(PhoneNotice("2", "chat", "Bank", "Your code is 482913"), messages, "Messages")
+        session.autoSend.take(notice(key = "2", app = "chat"), messages, "Messages")
         session.changeSettings { it.copy(sendsCodes = false) }
-        session.autoSend.take(notice(), messages, "Messages")
-        // Without a need SendCopy does not even look at the text.
+        // Without the wish of the user nobody even reads the text.
+        assertTrue(session.autoSend.take(PhoneNotice("3", "sms") { error("It was read.") }, messages, "Messages"))
         assertEquals(1, core.callsTo("find_code").size)
         session.changeSettings { it.copy(sendsCodes = true) }
         session.disconnect()
@@ -1403,7 +1546,7 @@ class SessionTest {
         core.fail("send_code", "rejected", "offline")
         val session = openForCodes()
         rest(session)
-        val sending = launch { session.autoSend.take(notice(), messages, "Messages") }
+        val sending = async { session.autoSend.take(notice(), messages, "Messages") }
         until("first attempt") { core.callsTo("send_code").size == 1 }
         delay(20)
         clock.now += Duration.ofSeconds(3)
@@ -1413,10 +1556,34 @@ class SessionTest {
         assertTrue(sending.isActive)
         clock.now += Duration.ofSeconds(57)
         session.tick()
-        sending.join()
+        assertFalse(sending.await())
         assertEquals(2 to emptyList<String>(), core.callsTo("send_code").size to notices.toList())
         session.tick()
         assertFalse(session.need.value.isConnectionNeeded)
+    }
+
+    @Test
+    fun `Waiting code goes nowhere when the user takes the permission back`() = test {
+        val changes = listOf<suspend (RelaySession) -> Unit>(
+            { session -> session.changeSettings { it.copy(sendsCodes = false) } }, { session -> session.changeSettings { it.copy(codeReceivers = emptySet()) } }, { it.disconnect() },
+        )
+        val offline = device("mac", "Mac", "macos", false)
+        val session = openForCodes(offline)
+        for ((i, change) in changes.withIndex()) {
+            val sending = async { session.autoSend.take(notice(key = "$i"), messages, "Messages") }
+            delay(20)
+            assertTrue(sending.isActive)
+            change(session)
+            session.tick()
+            assertTrue(sending.await(), "Nothing got lost, because nobody wants it.")
+            core.changeDevices(listOf(macDevice))
+            delay(20)
+            session.tick()
+            core.changeDevices(listOf(offline))
+            delay(20)
+            session.changeSettings { it.copy(sendsCodes = true, codeReceivers = setOf("mac")) }
+        }
+        assertTrue(core.callsTo("send_code").isEmpty())
     }
 
     @Test

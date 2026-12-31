@@ -1,6 +1,7 @@
 package com.sendcopy.presentation
 
 import com.sendcopy.domain.MeetingPurpose
+import com.sendcopy.domain.PhoneNotice
 import com.sendcopy.session.RelaySession
 import java.time.Clock
 import java.time.Duration
@@ -83,6 +84,9 @@ class AppModel(
         updates.tick()
         updateTime()
     }
+
+    /** A notification of the messages app. Returns when its code is sent or given up, or when it has none. */
+    suspend fun sendCode(notice: PhoneNotice, apps: Set<String>, appName: String) = notifications.reportCode(hasArrived = session.autoSend.take(notice, apps, appName))
 
     suspend fun close() {
         session.close()

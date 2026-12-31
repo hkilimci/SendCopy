@@ -35,6 +35,15 @@ class TransferTest {
     }
 
     @Test
+    fun `Offer can be missing after a restart`() {
+        fun TransferJob.afterRestart(reason: String) = after(CoreError("rejected", "why", reason), isRestored = true)
+        assertEquals(TransferOutcome.Wait, receive.afterRestart("unavailable"))
+        assertEquals(failed("why"), receive.afterRestart("declined"))
+        assertTrue(receive.copy(isSaved = true).afterRestart("unavailable") is TransferOutcome.Drop)
+        assertTrue(send.afterRestart("unavailable") is TransferOutcome.Hold)
+    }
+
+    @Test
     fun `Uncertain delivery keeps the ID`() = assertEquals(send.id, held(send.after("delivery_unknown")).id)
 
     @Test

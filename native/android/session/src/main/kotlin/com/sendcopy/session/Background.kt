@@ -43,9 +43,9 @@ internal class Background(private val scope: CoroutineScope) {
 internal val Exception.text get() = message ?: javaClass.simpleName
 
 /** Saves the newest value of [state], one write after another. */
-internal class StateWriter<T>(private val state: StateFlow<T>, private val io: CoroutineDispatcher, private val write: (T) -> Unit) {
+internal class StateWriter<T : Any>(private val state: StateFlow<T>, private val io: CoroutineDispatcher, isSaved: Boolean = true, private val write: (T) -> Unit) {
     private val lock = Mutex()
-    private var saved = state.value
+    private var saved: T? = state.value.takeIf { isSaved }
 
     /** Returns when the state of this moment, or a newer one, is on disk. A failed write is tried again by the next call. */
     suspend fun save(always: Boolean = false) = lock.withLock {

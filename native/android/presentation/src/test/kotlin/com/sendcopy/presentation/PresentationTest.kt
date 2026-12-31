@@ -7,6 +7,8 @@ import com.sendcopy.domain.ClipPart
 import com.sendcopy.domain.DeviceRule
 import com.sendcopy.domain.MeetingPurpose
 import com.sendcopy.domain.MeetingStage
+import com.sendcopy.domain.NoticeContent
+import com.sendcopy.domain.PhoneNotice
 import com.sendcopy.domain.SharedContent
 import com.sendcopy.domain.SharedFile
 import com.sendcopy.domain.TransferJob
@@ -40,6 +42,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonElement
@@ -207,6 +210,15 @@ class PresentationTest {
         until("copy") { clipboard.content != null }
         assertEquals("one-two-three-four", clipboard.content?.title)
         assertEquals(true, clipboard.content?.isSensitive)
+        assertTrue(model.titles.isEmpty())
+    }
+
+    @Test
+    fun `Private content stays out of the history also with the button`() = test {
+        val model = open()
+        clipboard.shared = SharedContent("one-two-three-four", isSensitive = true)
+        model.history.addFromClipboard()
+        until("refusal") { model.message == "This content is marked as private, so it stays out of the history." }
         assertTrue(model.titles.isEmpty())
     }
 
@@ -840,6 +852,27 @@ class PresentationTest {
         until("ready") { model.autoSend.state.value.summary == "On" }
         model.autoSend.turn(false)
         until("off") { model.autoSend.state.value.summary == "Off" }
+    }
+
+    @Test
+    fun `Lost code is told when Android refused the service`() = test {
+        fun notice(key: String) = PhoneNotice(key, "sms") { NoticeContent("Bank", "482913") }
+        core.answer("find_code", """{"code":"482913"}""")
+        core.fail("send_code", "rejected", "offline")
+        val model = pair()
+        model.autoSend.choose("mac", true)
+        model.autoSend.agree(true)
+        until("on") { model.autoSend.state.value.let { it.isOn && it.canTest } }
+        model.setVisible(false)
+        for (isRefused in listOf(false, true)) {
+            val sending = launch { model.sendCode(notice("$isRefused"), setOf("sms"), "Messages") }
+            until("service") { model.notifications.service.value?.title == "Sending a verification code" }
+            if (isRefused) model.notifications.reportRefusedService()
+            clock.now += Duration.ofMinutes(1)
+            until("end") { model.tick(); sending.isCompleted && model.notifications.service.value == null }
+            // A computer that is switched off is no problem of the phone.
+            until("news $isRefused") { model.notifications.alerts.value.any { "battery settings" in it.text } == isRefused }
+        }
     }
 
     @Test
