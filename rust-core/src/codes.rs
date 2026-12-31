@@ -15,6 +15,8 @@ static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(
 /// Codes that nobody enters to sign in. The number next to one is not wanted either.
 static OTHER_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
     r"\b(?:posta|alan|ulke|indirim|kampanya|kupon|promosyon|hediye|davet|referans|hata|urun|qr|promo|discount|coupon|voucher|gift|referral|invite|zip|postal|area|country|error|product)[ -](?:kod|code)\w*").expect("a valid pattern"));
+/// What stands between such a word and its number.
+static OWN_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\W{0,3}(?:(?:is|no|nr|number|numarasi|numaraniz|olan)\b\W{0,3})?$"#).expect("a valid pattern"));
 /// Three and three digits, or four to eight together.
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9]{3}[ -][0-9]{3}|[0-9]{4,8}").expect("a valid pattern"));
 /// What makes a number after it something else: money, a unit, a card, more digits.
@@ -24,7 +26,7 @@ static BEFORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
     r"(?:[0-9][.,:/ -]|[*#+€$£₺] ?|[./=]|",
     r"\b(?:sonu|ending|ending in|ends with|son 4 hanesi|last 4 digits|last four digits)[ :]*|",
     r"\b(?:ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik|january|february|march|april|may|june|july|august|september|october|november|december)[ ,]*|",
-    r"\b(?:siparis|takip|fatura|musteri|abone|hesap|kart|police|dosya|basvuru|order|invoice|tracking|customer|account|card|ticket|tel|telefon|phone|call)\w*(?: (?:no|nr|numara\w*|number|id))?[ .:#]*)$")).expect("a valid pattern"));
+    r"\b(?:siparis|takip|fatura|musteri|abone|hesap|kart|police|dosya|basvuru|order|invoice|tracking|customer|account|card|ticket|tel|telefon|phone|call|ref|islem|transaction)\w*(?: (?:no|nr|numara\w*|number|id))?[ .:#]*)$")).expect("a valid pattern"));
 /// More digits after a space: another part of a phone number, unless they are how long the code is valid.
 static MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ -][0-9]").expect("a valid pattern"));
 static VALIDITY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ -][0-9]{1,3} ?(?:dk|dakika|sn|saniye|saat|min|sec|hour)").expect("a valid pattern"));
@@ -51,9 +53,8 @@ pub fn find_code(text: &str) -> Option<String> {
         let is_google = before.ends_with("g-") && !is_part(before[..before.len() - 2].chars().next_back());
         !is_part(before.chars().next_back()) && !is_part(after.chars().next()) && !AFTER.is_match(after)
             && !others.iter().any(|other| {
-                let between = if other.end <= found.start() { &folded[other.end..found.start()] } else { folded.get(found.end()..other.start).unwrap_or("") };
-                between.trim_matches([' ', ':', '-', '#', '.', '(', ')', '"', '\'']).split_whitespace().all(|word| matches!(word, "is" | "no" | "olan" | "ile" | "the" | "your"))
-                    && between.len() <= 12
+                if other.end <= found.start() { OWN_NUMBER.is_match(&folded[other.end..found.start()]) }
+                    else { folded.get(found.end()..other.start).is_some_and(|between| between.trim_matches([' ', '(', ')', '"', '\'']).is_empty()) }
             })
             && (is_google || !BEFORE.is_match(before)) && (!MORE.is_match(after) || VALIDITY.is_match(after))
             // A number that every company in Turkey can have for its phone.
@@ -89,6 +90,7 @@ mod tests {
             ("<#> 5521 is your Uber code.\nqlRnn4A1sbt", "5521"),
             ("Sipariş no 7654321 için doğrulama kodu 112233", "112233"),
             ("Tek kullanımlık şifreniz:\n\n  906051", "906051"),
+            ("Your login code: 482913. ZIP code: 94016. Ref: 781234.", "482913"),
             ("Tu código de verificación es 730184", "730184"),
         ] { assert_eq!(find_code(text).as_deref(), Some(code), "{text}"); }
     }
@@ -102,7 +104,7 @@ mod tests {
             "1234 ile biten kartınızın şifresi değişti", "**** 1234 kartınız onaylandı", "Your card ending in 1234 was verified", "Siparişiniz onaylandı, sipariş no: 12345678",
             "Order #12345678 is verified", "İndirim kodu: 2026YAZ ile alışveriş", "Kampanya kodu 20262026", "Posta kodu 34000", "Your zip code 94016", "Error code 5021",
             "Kargonuz 123456789012 takip numarası ile onaylandı", "Barkod 86912345", "Decoder 4500", "Kod: 12", "Kod: 123456789", "Kod AB12345",
-            "Your password was changed. ZIP code 94016.", "Şifreniz değişti. Posta kodu: 34000", "Onaylandı, 34000 posta kodu", "Parolanız yenilendi, kampanya kodunuz 445566",
+            "Your password was changed. ZIP code 94016.", "Your password changed. ZIP code number 94016.", "Şifreniz değişti. Posta kodu: 34000", "Onaylandı, 34000 posta kodu", "Parolanız yenilendi, kampanya kodunuz 445566",
             "Şifre değişikliği için sendcopy.cc/r/123456 adresini açın",
         ] { assert_eq!(find_code(text), None, "{text}"); }
         assert_eq!(find_code(&format!("Kodunuz {} 482913", "uzun ".repeat(30))), None, "too far away");

@@ -385,7 +385,7 @@ async fn removing_undoing_and_leaving() {
 }
 
 #[tokio::test]
-async fn undo_takes_everybody_along_although_somebody_else_removes_the_device() {
+async fn undo_says_so_when_somebody_else_removes_the_device_and_others_are_left() {
     let Some(relay) = Backend::start().await else { return };
     let (a, b) = group(&relay).await;
     let (c, d) = (Device::new(&relay, "PC").await, Device::new(&relay, "Tablet").await);
@@ -394,9 +394,12 @@ async fn undo_takes_everybody_along_although_somebody_else_removes_the_device() 
     for device in [&a, &b] { device.sees(&d).await; }
     let bad = c.id();
     let (removed, undone) = tokio::join!(b.remove_device(&bad), a.undo_join(&bad));
-    undone.unwrap();
-    // The other one can come too late, because the device is gone already.
-    let _ = removed;
+    // One of the two comes first. If it was the removal, the user of the undo hears that somebody is left and decides again.
+    assert!(removed.is_ok() || undone.is_ok(), "{removed:?} {undone:?}");
+    if let Err(error) = undone {
+        assert_eq!(error.reason(), Some("not_changed"));
+        a.remove_device(&d.id()).await.unwrap();
+    }
     for device in [&a, &b] { device.until("alone", |devices| devices["group"]["members"].as_array().is_some_and(|members| members.len() == 1)).await; }
     for device in [&c, &d] { device.until("without a group", |devices| devices["group"].is_null()).await; }
 }

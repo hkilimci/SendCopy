@@ -173,7 +173,10 @@ impl Client {
         let arrival = self.trust().receive(bytes, false, std::time::Instant::now())?;
         if arrival != Arrival::ReadLog { return Ok(arrival); }
         self.follow_group(session).await?;
-        self.trust().receive(bytes, true, std::time::Instant::now())
+        let arrival = self.trust().receive(bytes, true, std::time::Instant::now());
+        // The sender can know a version of the group that nobody else knows. Then the group stops.
+        if self.trust().is_stopped() { self.changed(); }
+        arrival
     }
 
     /// Gives content to the host. None means that there is no receipt.

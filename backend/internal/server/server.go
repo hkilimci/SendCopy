@@ -605,7 +605,7 @@ func ackStorage(ack socket.Ack, err error) {
 func (s *Server) emitTo(sid, event string, data map[string]any) {
 	if sock := s.socketByID(sid); sock != nil {
 		if device := s.authenticatedSockets[sid]; device != nil {
-			device.meter.add(data)
+			device.meter.add([]any{event, data})
 		}
 		sock.Emit(event, data)
 	}

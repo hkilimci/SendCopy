@@ -412,6 +412,8 @@ impl Trust {
         self.is_changed |= has_grown;
         match &followed {
             Ok(Followed::Diverged) => { self.diverged.get_or_insert(now); }
+            // Whether the relay takes the rest shows when it has it.
+            Ok(Followed::RelayLacks(_)) => self.is_current = true,
             Ok(_) => (self.is_current, self.diverged) = (true, None),
             Err(_) => {}
         }

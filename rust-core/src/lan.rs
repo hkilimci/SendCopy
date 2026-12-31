@@ -235,6 +235,9 @@ async fn serve_request(request: Request<Incoming>, state: Arc<State>, sent: Arc<
         return empty_response(StatusCode::FORBIDDEN);
     }
 
+    if !state.file.metadata().is_ok_and(|file| file.len() == offer.size) {
+        return empty_response(StatusCode::CONFLICT);
+    }
     if !state.nonces.lock().unwrap_or_else(PoisonError::into_inner).insert(nonce) {
         return empty_response(StatusCode::CONFLICT);
     }

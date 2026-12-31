@@ -117,8 +117,9 @@ impl Client {
             // Another version cannot be continued, and a removed device has nothing to bring.
             let missing: Vec<Vec<u8>> = {
                 let trust = self.trust();
+                let is_part_of = |ours: &[Record]| (theirs as usize).checked_sub(1).is_none_or(|last| ours.get(last).is_some_and(|record| Some(record.bytes()) == page.records.last().map(Vec::as_slice)));
                 match trust.group() {
-                    Some(log) if theirs == 0 || !trust.is_diverged() => log.records().iter().skip(theirs as usize).map(|record| record.bytes().to_vec()).collect(),
+                    Some(log) if is_part_of(log.records()) => log.records().iter().skip(theirs as usize).map(|record| record.bytes().to_vec()).collect(),
                     _ => return Ok(()),
                 }
             };
@@ -127,15 +128,13 @@ impl Client {
                 // Another member was faster. If the relay still does not show its version, it has one that this device
                 // cannot see.
                 Err(error) if error.reason() == Some("conflict") => {
-                    let was_diverged = self.trust().is_diverged();
-                    if was_diverged { return Ok(()); }
-                    if round == 2 {
+                    if round == 2 && !self.trust().is_diverged() {
                         self.trust().diverge(Instant::now());
                         self.changed();
                     }
                 }
                 Err(error) => return Err(error),
-                Ok(()) if theirs > 0 => return Ok(()),
+                Ok(()) if theirs > 0 && !self.trust().is_diverged() => return Ok(()),
                 // Only reading shows that the relay really has the group now.
                 Ok(()) => {}
             }
@@ -308,16 +307,10 @@ impl Client {
             let key = member(&trust, device_id)?;
             (key, trust.group().and_then(|log| log.added_by(&key)).map(|(_, meeting)| meeting).ok_or_else(|| Error::Invalid("nobody added this device".into()))?)
         };
-        // Somebody else can remove the device meanwhile. Those that it brought are still there then.
-        for _ in 0..5 {
-            let record = {
-                let trust = self.trust();
-                if trust.group().is_none_or(|log| !log.has_brought(&meeting)) { return Ok(()); }
-                trust.change(Action::Undo(meeting), &key)?
-            };
-            if self.store_record(record, None).await? { return Ok(()); }
-        }
-        Err(not_changed())
+        let record = self.trust().change(Action::Undo(meeting), &key)?;
+        if self.store_record(record, None).await? { return Ok(()); }
+        // Somebody else can have removed the device meanwhile, but not those that it brought. The user decides again.
+        if self.trust().group().is_some_and(|log| !log.has_brought(&meeting)) { Ok(()) } else { Err(not_changed()) }
     }
 
     // ---- Saved devices

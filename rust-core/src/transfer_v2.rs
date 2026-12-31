@@ -424,6 +424,8 @@ async fn source_hash(path: &Path, file: &mut File, size: u64) -> Result<Hash> {
     Ok(hash)
 }
 
+fn group_stopped() -> Error { Error::rejected("group_stopped", "The devices do not agree on the members of the group. Retry when that is solved.") }
+
 /// Refuses a file that does not fit on the disk before any byte is sent.
 fn check_space(folder: &Path, needed: u64) -> Result<()> {
     let Some(free) = crate::disk::free_space(folder).filter(|free| *free < needed) else { return Ok(()) };
@@ -528,6 +530,19 @@ impl Client {
         self.0.store.remove(&Ticket::name(id)?)
     }
 
+    /// Nothing starts while nobody knows who is in the group. After a new
+    /// connection it takes a moment until this device has read that.
+    async fn usable(&self, ticket: &Ticket) -> Result<()> {
+        let mut changes = self.0.trusted.subscribe();
+        let until = Instant::now() + STOPPED_PATIENCE;
+        while ticket.way == Way::Group && self.trust().is_stopped() {
+            // Without a group the transfer is over, which is a matter for `removed`.
+            if self.trust().group().is_none() { return Ok(()); }
+            if time::timeout_at(until, changes.changed()).await.is_err() { return Err(group_stopped()); }
+        }
+        Ok(())
+    }
+
     /// Ends when the two devices may no longer exchange this file: one was
     /// removed from the group, or the receiver has deleted the sender. Also
     /// when nobody knows who is in the group; then the file can go on later.
@@ -543,8 +558,7 @@ impl Client {
             // The sender lives in the client, so it is still there.
             tokio::select! {
                 _ = changes.changed() => {}
-                _ = async { match stopped { Some(since) => time::sleep_until(since + STOPPED_PATIENCE).await, None => std::future::pending().await } } =>
-                    return Error::rejected("group_stopped", "The devices do not agree on the members of the group. Retry when that is solved."),
+                _ = async { match stopped { Some(since) => time::sleep_until(since + STOPPED_PATIENCE).await, None => std::future::pending().await } } => return group_stopped(),
             }
         }
     }
@@ -687,6 +701,7 @@ impl Client {
             return Ok(SentFile { transfer_id: id.into(), file_size: size, sha256: hex(&sha), transport: TransferTransport::Relay });
         }
         let ticket = self.ticket_to_send(&file, size, sha).await?;
+        self.usable(&ticket).await?;
         let result = tokio::select! {
             biased;
             _ = control.cancelled() => self.stop(id, options).await,
@@ -930,6 +945,7 @@ impl Client {
                 ticket
             }
         };
+        self.usable(&ticket).await?;
         // Kept until this run no longer needs the file.
         let mut running = None;
         let result = tokio::select! {
