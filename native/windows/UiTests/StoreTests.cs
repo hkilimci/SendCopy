@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Definitions;
+using FlaUI.Core.Input;
 using Microsoft.Win32;
 using Xunit;
 
@@ -60,6 +61,11 @@ public sealed class StoreTests : IDisposable
 
     private static async Task CheckAgentAlias(Window main)
     {
+        // The agent settings are below the fold on the Windows runner. Scroll
+        // inside Settings, keeping the same visibility checks as for other controls.
+        var start = main.Find("Start at sign-in", ControlType.Button).BoundingRectangle;
+        Mouse.Position = new(start.Left + start.Width / 2, start.Top + start.Height / 2);
+        Mouse.Scroll(-30);
         var toggle = main.Find("Let AI agents send to my devices", ControlType.Button).Patterns.Toggle.Pattern;
         Assert.Equal(ToggleState.Off, toggle.ToggleState.Value);
         var alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -83,6 +89,8 @@ public sealed class StoreTests : IDisposable
         {
             Assert.StartsWith("SendCopy does not answer.", await Ask(1));
             toggle.Toggle();
+            Ui.Until(() => toggle.ToggleState.Value == ToggleState.On, "agents switched on");
+            Mouse.Scroll(-10);
             main.Find("Copy Claude Desktop config", ControlType.Button);
             Assert.StartsWith("SendCopy does not know this transfer", await Ask(2));
             toggle.Toggle();
