@@ -6,6 +6,18 @@ Rust core over WebSockets and exposes an HTTP API. All content is
 cannot read or change it. The signed member logs of the groups, the cards of the
 devices, one-time codes and open transfers are stored in SQLite.
 
+## Upgrading from 1.x
+
+Finish pending transfers and stop the old relay before upgrading. Back up the
+SQLite database, the previous binary and the relay settings separately.
+The deployment script removes its temporary database backup after a successful
+health check. Set `RELAY_ORIGINS` to the public relay address before starting 2.0.
+
+The first start upgrades the database to schema 9 and clears the old groups,
+device registrations, pairing codes and pending transfers. Every device needs
+SendCopy 2 and must pair again. To roll back, stop the new relay and restore
+the matching database, settings and binary together.
+
 ## Requirements
 
 - Go 1.26 or newer

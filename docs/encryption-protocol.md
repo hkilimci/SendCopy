@@ -1,6 +1,6 @@
 # SendCopy end-to-end encryption
 
-Status: the Rust core and the relay implement all of it. The apps do not use it yet. They will show codes and numbers and ask the user; keys never leave the core. The plan with the steps is in [auto-send-plani.md](auto-send-plani.md).
+SendCopy 2.0.0 uses this protocol on macOS, Windows, iOS and Android. The apps display pairing codes and ask for confirmation. The Rust core handles the keys.
 
 ## Goals
 

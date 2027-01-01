@@ -97,6 +97,7 @@ public sealed class AppTests : IDisposable
         notepad.Copy("kept text");
         app.Main.Find("kept text");
         notepad.Clear();
+        Ui.Until(() => notepad.Text.Length == 0, "empty Notepad before the tray paste");
         app.Tray(Copy.Click);
         app.Panel.Find("Paste", ControlType.Button);
         app.Panel.Check("panel-tray");
@@ -108,7 +109,12 @@ public sealed class AppTests : IDisposable
         // The panel ignores a click right after it closed.
         Thread.Sleep(500);
         app.Tray(Copy.Click);
-        app.Panel.Push("Paste");
+        // UI Automation Invoke does not give the panel foreground rights. A physical
+        // click does, so the panel can return focus to the previous editor.
+        var panel = app.Panel;
+        panel.Find("kept text");
+        panel.Find("Paste", ControlType.Button).Click();
+        Ui.Until(() => !app.Shows("SendCopy panel"), "panel closed after Paste");
         Ui.Until(() => notepad.Text == "kept text", "the text pasted from the tray icon");
         app.Tray(Copy.RightClick);
         app.Choose("Quit SendCopy");
