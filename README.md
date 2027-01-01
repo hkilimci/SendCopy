@@ -2,7 +2,9 @@
 
 SendCopy shares the clipboard and files between macOS, Windows, Android and iOS. Files go directly over the local network when both devices reach each other, and otherwise through a relay that you can run yourself. Everything is [encrypted end to end](docs/encryption-protocol.md), so the relay cannot read it.
 
-Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Android 10 or later) from [Releases](https://github.com/hkilimci/SendCopy/releases/latest). There are no packages for Windows and iOS yet, so build those apps yourself.
+Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Android 10 or later) from [Releases](https://github.com/hkilimci/SendCopy/releases/latest). Get the app for Windows (Windows 10 or later) from the [Microsoft Store](https://apps.microsoft.com/detail/9NVVDQKZT8ZD). Get the app for iPhone and iPad from the [App Store](https://apps.apple.com/app/id6853134266).
+
+**Upgrading to 2.0.0** — Finish pending transfers first. Update the relay and every device, then pair your devices again. Version 1 and version 2 cannot share a group.
 
 ## Screenshots
 
@@ -34,7 +36,7 @@ Use [Shortcuts to send verification codes](docs/native-apps.md#verification-code
 - `native/ios/`: app for iPhone and iPad (Swift, SwiftUI).
 - `native/mcp/`: MCP server bundled with the Windows apps and the standalone Mac app that lets AI agents send text and files to your devices (Rust). See [its README](native/mcp/README.md).
 - `native/monitor/`: macOS app for the operator of a relay. It shows groups, devices and transfers. See [Monitor](docs/native-apps.md#monitor).
-- `landing/`: the privacy policy, and a redirect to the website at [azrapps.com/SendCopy](https://azrapps.com/SendCopy/).
+- `landing/`: the privacy policy, and a redirect to the website at [sendcopy.cc](https://sendcopy.cc/).
 - [`docs/encryption-protocol.md`](docs/encryption-protocol.md): how devices get to know each other and how everything between them is encrypted.
 - [`docs/transfer-protocol.md`](docs/transfer-protocol.md): the file protocol.
 - [`docs/native-apps.md`](docs/native-apps.md): how the apps use the core, and how to build and test each of them.
