@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)] [ValidatePattern('^[A-Za-z0-9.-]+$')] [string] $Identity,
     [Parameter(Mandatory)] [ValidateNotNullOrEmpty()] [string] $Publisher,
     [string] $PublisherDisplayName = 'SendCopy',
-    [ValidatePattern('^\d+\.\d+\.\d+\.0$')] [string] $Version = '1.0.0.0'
+    [ValidatePattern('^\d+\.\d+\.\d+\.0$')] [string] $Version = '2.0.0.0'
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

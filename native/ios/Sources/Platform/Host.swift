@@ -37,6 +37,8 @@ public final class Host {
     /// Names of the shares that the user has already seen in this run. Their folders stay until they are sent.
     @ObservationIgnored private var offered: Set<String> = []
     @ObservationIgnored private var ticks: Task<Void, Never>?
+    @ObservationIgnored private var shortcuts = 0
+    @ObservationIgnored private var waitingForStartup: [UUID] = []
     @ObservationIgnored private var session: RelaySession?
     @ObservationIgnored private var isVisible = false
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
@@ -87,6 +89,29 @@ public final class Host {
 
     public var model: AppModel? { if case .ready(let model) = startup { model } else { nil } }
 
+    /// A shortcut can launch the app without opening a scene, or wake a paused session.
+    public func sendVerificationCode(in message: String) async throws {
+        // Hand concurrent launches to the session in arrival order, even when startup finishes
+        // between two callers' checks. The session then orders delivery per computer.
+        let id = UUID()
+        waitingForStartup.append(id)
+        let deadline = ContinuousClock.now + .seconds(5)
+        do {
+            defer { waitingForStartup.removeAll { $0 == id } }
+            while session == nil || waitingForStartup.first != id {
+                if case .failed = startup { break }
+                guard ContinuousClock.now < deadline else { throw SessionError("SendCopy took too long to start.") }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        guard let session, let model else { throw SessionError("Open SendCopy to finish setup and try again.") }
+        shortcuts += 1
+        defer { shortcuts -= 1 }
+        if !isVisible { time.begin() }
+        if ticks == nil { ticks = Task { await run(model) } }
+        try await session.sendVerificationCode(in: message)
+    }
+
     private func observe(_ name: Notification.Name, _ action: @escaping @MainActor (Host) -> Void) {
         observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if let self { action(self) } }
@@ -124,7 +149,7 @@ public final class Host {
             UIApplication.shared.isIdleTimerDisabled = isVisible && (isMoving || model.needsScreen)
             notifications.show(model.alerts.current)
             if !isVisible, time.isEnding { await pause() }
-            guard isVisible || model.needsBackgroundTime else { break }
+            guard isVisible || model.needsBackgroundTime || shortcuts > 0 else { break }
             try? await Task.sleep(for: Self.tickPause)
         }
         ticks = nil

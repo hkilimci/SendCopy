@@ -93,6 +93,26 @@ struct Live{
         let arrived=try Data(contentsOf:received);try check(arrived==content && received.path==office.root.appendingPathComponent("in/rapor.txt").path,"the file is complete")
         try await home.until("a finished transfer"){home.model.transfers.isEmpty && home.model.recentTransfers.first?.result == .done}
 
+        let manual=home.model.recentTransfers[0].id
+        home.model.agentsAllowed=true
+        home.model.allowAgentFolders([folder])
+        let hidden=try? await home.model.answer(agent:["op":"transfer","id":manual])
+        try check(hidden==nil,"an agent cannot query a manual transfer")
+        let report=folder.appendingPathComponent("report.txt")
+        try content.write(to:report)
+        let reply=try await home.model.answer(agent:["op":"send_file","path":report.path,"device":home.model.peers[0].id])
+        guard let id=(reply as? [String:Any])?["id"] as? String else{throw TestFailure()}
+        try Data("new version".utf8).write(to:report)
+        try await home.until("the agent transfer"){home.model.transfers.isEmpty}
+        let status=try await home.model.answer(agent:["op":"transfer","id":id])
+        let reportData=try Data(contentsOf:office.root.appendingPathComponent("in/report.txt"))
+        try check((status as? [String:Any])?["state"] as? String=="done" && reportData==content,"only the staged copy goes to the group")
+        try check(!FileManager.default.fileExists(atPath:home.root.appendingPathComponent("staging/"+id).path),"the private copy is removed")
+        _=try await home.model.answer(agent:["op":"create_code","text":"agent share"])
+        try check(home.model.oneTime?.isForAgent==true,"an agent code is pending")
+        home.model.agentsAllowed=false
+        try check(home.model.oneTime==nil,"disabling agents cancels their unused code")
+
         // A phone joins with the QR code and sends a verification code.
         let phone=try Phone(relay,folder)
         office.model.showsGroupCode=true
@@ -102,6 +122,8 @@ struct Live{
         try await home.until("the card with the name of who added it"){home.model.joined.first{$0.name=="Phone"}?.addedBy=="Office"}
         try check(!office.model.showsGroupCode,"the window with the QR code closes by itself")
         let row=office.model.peers.first{$0.name=="Phone"}!;try check(row.isPhone && !row.sendsCodes,"codes are off at first")
+        try phone.call(["op":"rename","deviceName":"Phone","platform":"ios"])
+        try await office.until("an iPhone can also send codes"){office.model.peers.contains{$0.id==row.id && $0.platform=="ios" && $0.isPhone}}
         try await office.act{office.model.set(codes:true,from:row)}
         try await office.until("codes allowed"){office.model.peers.first{$0.isPhone}?.sendsCodes==true}
         var shown:ReceivedCode?;office.model.showCode={shown=$0}

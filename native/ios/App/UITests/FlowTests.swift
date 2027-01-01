@@ -159,6 +159,22 @@ final class FlowTests: XCTestCase {
         expect(element(app, "word1"))
     }
 
+    func testVerificationCodeSetup() {
+        let app = launch("verification-codes")
+        tap(app, "verificationCodes")
+        let mac = app.switches["codeReceiver-mac"]
+        expect(mac)
+        XCTAssertFalse(element(app, "codeReceiver-android").exists)
+        XCTAssertFalse(element(app, "testCode").isEnabled)
+        mac.switches.firstMatch.tap()
+        app.switches["codeReceiver-pc"].switches.firstMatch.tap()
+        tap(app, "testCode")
+        let macResult = element(app, "codeResult-mac")
+        expect(macResult)
+        XCTAssertEqual(macResult.label, "Received")
+        XCTAssertEqual(element(app, "codeResult-pc").label, "Offline")
+    }
+
     func testAppearanceFollowsTheSetting() {
         let app = launch("settings")
         func brightness() -> CGFloat {

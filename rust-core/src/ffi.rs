@@ -132,6 +132,7 @@ fn options(request: &Value) -> Result<TransferOptions> {
         options.allow_lan_download = false;
     }
     options.spare_space = request["spareBytes"].as_u64().unwrap_or(0);
+    options.group_only = request["inGroup"].as_bool().unwrap_or(false);
     Ok(options)
 }
 

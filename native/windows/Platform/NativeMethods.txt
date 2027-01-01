@@ -24,6 +24,8 @@ GetClipboardSequenceNumber
 GetCurrentPackageFullName
 GetCursorPos
 GetDpiForWindow
+GetFileInformationByHandle
+GetFinalPathNameByHandle
 GetForegroundWindow
 GetKeyboardLayout
 GetKeyState

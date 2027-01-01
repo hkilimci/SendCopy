@@ -4,6 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SERVER="${1:?Usage: deploy.sh root@<server>}"
+# An old installation can answer /health while refusing every public client.
+ssh "$SERVER" bash -s < deploy/check-origins.sh
 case "$(ssh "$SERVER" uname -m)" in
   x86_64) ARCH=amd64 ;;
   aarch64) ARCH=arm64 ;;

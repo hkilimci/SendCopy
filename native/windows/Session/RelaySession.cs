@@ -16,7 +16,8 @@ public sealed record SessionOptions(string DataFolder, string DefaultReceiveFold
 /// clipboard. `DismissedContacts` are suggestions to save a device that the user does not want to see again.
 public sealed record SessionSettings(
     string Server = "", bool AutoConnect = false, int KeepDays = 30, string? ReceiveFolder = null, string OwnServer = "", string DeviceName = "",
-    bool SharesCopies = false, bool CopiesReceived = true, IReadOnlyCollection<string>? DismissedContacts = null);
+    bool SharesCopies = false, bool CopiesReceived = true, IReadOnlyCollection<string>? DismissedContacts = null,
+    bool AgentsAllowed = false, ImmutableList<string>? AgentFolders = null);
 
 /// Text of a saved device that the user has to accept first.
 public sealed record TextOffer(string Id, string Text, string SenderName);
@@ -282,6 +283,28 @@ public sealed class RelaySession : IAsyncDisposable
             foreach (var (id, state) in states)
                 if (ProblemOf(state, Peers.Find(p => p.Id == id)?.Name ?? "Another device") is { } problem) Events.Notify(problem);
         }
+    }
+
+    /// The caller gets the receipts without putting the text on the clipboard or in the history.
+    public async Task<(List<string> Sent, List<string> Problems)> SendGroupTextAsync(string text, string? device)
+    {
+        RequireGroup(true);
+        if (Group is not { IsUsable: true }) throw new SessionException("The group is not ready.");
+        var peers = Peers;
+        if (device is not null && !peers.Any(p => p.Id == device && p.IsOnline)) throw new SessionException("The device is offline.");
+        text = text.Replace("\r\n", "\n");
+        object command = device is null ? new { op = "send_text_to_group", text } : new { op = "send_text", text, deviceId = device, inGroup = true };
+        var answer = await _core.CallAsync(command, CoreLane.Own);
+        List<string> sent = [], problems = [];
+        IEnumerable<JsonElement> receipts = device is null ? answer.EnumerateArray() : [answer];
+        foreach (var receipt in receipts)
+        {
+            var name = peers.Find(p => p.Id == receipt.Text("deviceId"))?.Name ?? "Another device";
+            var state = receipt.Text("state");
+            if (state is "received" or "accepted") sent.Add(name);
+            else if (ProblemOf(state, name) is { } problem) problems.Add(problem);
+        }
+        return (sent, problems);
     }
 
     /// Saves the history and closes the connection. Transfers continue after the next start.

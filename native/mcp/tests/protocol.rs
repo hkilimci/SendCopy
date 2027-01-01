@@ -1,8 +1,11 @@
 //! The program itself, with a stand-in for the app.
 use serde_json::{json, Value};
-use std::{io::{BufRead, BufReader, Write}, os::unix::net::UnixListener, path::Path, process::{Child, ChildStdin, ChildStdout, Command, Stdio}, sync::{Arc, Mutex}};
+use std::{io::{BufRead, BufReader, Write}, path::Path, process::{Child, ChildStdin, ChildStdout, Command, Stdio}};
+#[cfg(unix)]
+use std::{os::unix::net::UnixListener, sync::{Arc, Mutex}};
 
 /// Answers like the app and keeps the questions.
+#[cfg(unix)]
 fn app(socket: &Path, answer: impl Fn(&Value) -> Value + Send + 'static) -> Arc<Mutex<Vec<Value>>> {
     let (listener, asked) = (UnixListener::bind(socket).unwrap(), Arc::new(Mutex::new(Vec::new())));
     let questions = asked.clone();
@@ -22,7 +25,12 @@ struct Agent { child: Child, input: ChildStdin, output: BufReader<ChildStdout>, 
 
 impl Agent {
     fn start(socket: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_sendcopy-mcp")).env("SENDCOPY_AGENT_SOCKET", socket).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sendcopy-mcp"));
+        #[cfg(unix)]
+        command.env("SENDCOPY_AGENT_SOCKET", socket);
+        #[cfg(windows)]
+        command.env("SENDCOPY_DATA", socket.parent().unwrap());
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (input, output) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
         Self { child, input, output, last: 0 }
     }
@@ -54,6 +62,7 @@ impl Drop for Agent {
     fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_app_does_what_the_agent_asks() {
     let folder = tempfile::tempdir().unwrap();

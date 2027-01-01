@@ -72,6 +72,144 @@ final class SessionTests {
 
     // Connection and group
 
+    @Test func shortcutsSendOnlyTheCodeToChosenComputers() async throws {
+        core.show(group: FakeCore.group(
+            FakeCore.device("mac", "Mac", "macos"), FakeCore.device("pc", "PC", "windows"),
+            FakeCore.device("other", "Other", "macos"), FakeCore.device("phone", "Phone", "ios")
+        ))
+        let session = try await connect()
+        let body = "Doğrulama kodunuz: 571946. Kimseyle paylaşmayın."
+        await #expect(throws: SessionError.self) { try await session.sendVerificationCode(in: body) }
+        #expect(core.callsTo("find_code").isEmpty)
+        try await session.changeSettings { $0.codeReceivers = ["mac", "pc", "phone"] }
+        try await session.sendVerificationCode(in: "Unrelated message")
+        #expect(core.callsTo("send_code").isEmpty)
+        core.answer("find_code", #"{"code":"571946"}"#)
+        core.answer("send_code", #"{"state":"received"}"#)
+        try await session.sendVerificationCode(in: body)
+        let sent = core.callsTo("send_code")
+        #expect(sent.compactMap { $0["deviceId"].text }.sorted() == ["mac", "pc"])
+        #expect(sent.allSatisfy { $0["code"].text == "571946" && !$0.encoded.contains(body) })
+        #expect(core.callsTo("send_text").isEmpty && core.callsTo("send_text_to_group").isEmpty && titles(session).isEmpty)
+        #expect(!session.need.work.contains(.verificationCode))
+        core.answer("send_code", #"{"state":"unconfirmed"}"#)
+        await #expect(throws: SessionError.self) { try await session.sendVerificationCode(in: body) }
+        core.show(group: FakeCore.group(FakeCore.device("other", "Other", "macos")))
+        core.emit("devices-changed")
+        try await until("removed computers no longer selected") { session.settings.codeReceivers.isEmpty }
+        await session.close()
+    }
+
+    @Test func shortcutsCanWakeAHiddenSessionButRespectDisconnect() async throws {
+        let first = try await connectToGroup()
+        try await first.changeSettings { $0.codeReceivers = ["mac"] }
+        await first.close()
+        core = FakeCore()
+        core.show(group: macInGroup)
+        core.answer("find_code", #"{"code":"482913"}"#)
+        core.answer("send_code", #"{"state":"received"}"#)
+        let session = try await open(isVisible: false)
+        await session.pause()
+        try await session.sendVerificationCode(in: "Your verification code is 482913.")
+        #expect(core.connections == 1 && core.callsTo("send_code").count == 1)
+        #expect(!session.need.isConnectionNeeded)
+        try await session.disconnect()
+        await #expect(throws: SessionError.self) { try await session.sendVerificationCode(in: "Your verification code is 482913.") }
+        #expect(core.connections == 1 && core.callsTo("send_code").count == 1)
+        await session.close()
+    }
+
+    @Test func shortcutWakeDoesNotResumeAnOldTransfer() async throws {
+        let session = try await connectToGroup()
+        try await session.changeSettings { $0.codeReceivers = ["mac"] }
+        core.fail("send_file", "disconnected")
+        try await session.transfers.send([file("old.txt")], to: mac)
+        try await until("file interrupted") { self.core.callsTo("send_file").count == 1 && session.transfers.running.isEmpty }
+        session.setAppVisible(false)
+        await session.pause()
+        clock.advance(3600)
+        core.answer("send_file")
+        core.answer("find_code", #"{"code":"571946"}"#)
+        core.answer("send_code", #"{"state":"received"}"#)
+        try await session.sendVerificationCode(in: "Doğrulama kodunuz: 571946.")
+        #expect(session.transfers.jobs.first?.problem != nil)
+        #expect(core.callsTo("send_file").count == 1)
+        #expect(core.callsTo("send_code").count == 1)
+        await session.close()
+    }
+
+    @Test func eachComputerReceivesCodesInOrderWithoutWaitingForTheOther() async throws {
+        core.show(group: FakeCore.group(FakeCore.device("mac", "Mac", "macos"), FakeCore.device("pc", "PC", "windows")))
+        let session = try await connect()
+        try await session.changeSettings { $0.codeReceivers = ["mac", "pc"] }
+        let firstMac = Later()
+        let received = JSON.object(["state": "received"])
+        core.answer("find_code") { .object(["code": $0["text"]]) }
+        core.answer("send_code") { request in
+            if request["deviceId"].text == "mac", request["code"].text == "111111" { return try await firstMac.wait() }
+            return received
+        }
+        func sent(_ id: String) -> [String] {
+            core.callsTo("send_code").filter { $0["deviceId"].text == id }.compactMap { $0["code"].text }
+        }
+        let first = Task { try await session.sendVerificationCode(in: "111111") }
+        defer { firstMac.give(received) }
+        try await until("first Mac code") { sent("mac") == ["111111"] }
+        let second = Task { try await session.sendVerificationCode(in: "222222") }
+        try await until("the PC gets both") { sent("pc") == ["111111", "222222"] }
+        #expect(sent("mac") == ["111111"])
+        firstMac.give(received)
+        try await first.value
+        try await second.value
+        #expect(sent("mac") == ["111111", "222222"])
+        #expect(!session.need.work.contains(.verificationCode))
+        await session.close()
+    }
+
+    @Test func aWaitingCodeRespectsRevocation() async throws {
+        let session = try await connectToGroup()
+        try await session.changeSettings { $0.codeReceivers = ["mac"] }
+        let firstMac = Later()
+        core.answer("find_code", #"{"code":"123456"}"#)
+        core.answer("send_code") { _ in try await firstMac.wait() }
+        let first = Task { try await session.sendVerificationCode(in: "First") }
+        defer { firstMac.give() }
+        try await until("first send") { self.core.callsTo("send_code").count == 1 }
+        let second = Task { try await session.sendVerificationCode(in: "Second") }
+        try await until("second code") { self.core.callsTo("find_code").count == 2 }
+        try await session.changeSettings { $0.codeReceivers.removeAll() }
+        try await session.changeSettings { $0.codeReceivers = ["mac"] }
+        firstMac.give(.object(["state": "received"]))
+        try await first.value
+        await #expect(throws: SessionError.self) { try await second.value }
+        #expect(core.callsTo("send_code").count == 1)
+        await session.close()
+    }
+
+    @Test func codeDeliveryReportsEachComputerAndNeverIncludesTheCode() async throws {
+        core.show(group: FakeCore.group(
+            FakeCore.device("mac", "Mac", "macos"), FakeCore.device("pc", "PC", "windows"),
+            FakeCore.device("home", "Home", "windows", false), FakeCore.device("work", "Work", "macos")
+        ))
+        let session = try await connect()
+        try await session.changeSettings { $0.codeReceivers = ["mac", "pc", "home", "work"] }
+        core.answer("send_code") { request in
+            if request["deviceId"].text == "work" { throw FakeCore.failure("transport") }
+            return .object(["state": request["deviceId"].text == "mac" ? "received" : "unconfirmed"])
+        }
+        let report = try await session.sendTestCode()
+        #expect(report.map(\.name) == ["Home", "Mac", "PC", "Work"])
+        #expect(report.map(\.status) == [.offline, .received, .unconfirmed, .failed])
+        #expect(core.callsTo("send_code").count == 3 && core.callsTo("send_code").allSatisfy { $0["source"].text == "Test code" })
+        core.answer("find_code", #"{"code":"571946"}"#)
+        await #expect { try await session.sendVerificationCode(in: "Doğrulama kodunuz: 571946.") } throws: {
+            let report = $0.localizedDescription
+            return report.contains("Mac — Received") && report.contains("PC — No confirmation") &&
+                report.contains("Home — Offline") && report.contains("Work — Could not send") && !report.contains("571946")
+        }
+        await session.close()
+    }
+
     @Test func coreGetsTheSameKeyAndItsOwnFolder() async throws {
         var session = try await connect()
         #expect(core.servers == [server] && core.folders.map(\.path) == [folder["data/core"].path] && core.resets == [false])

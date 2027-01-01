@@ -1,14 +1,17 @@
 # SendCopy for AI agents
 
-`sendcopy-mcp` is the MCP server inside the SendCopy app for the Mac. With it, Claude and other AI agents can send text and files to your devices: "send this to my phone".
+`sendcopy-mcp` ships with the Windows installer, the Microsoft Store package and the standalone macOS app. Claude, Codex and other AI agents can send text and files to your devices. For example, ask your agent to send a report to your phone.
 
-It has no connection to the relay and no key. It asks the running app, and the app sends. The Mac App Store version does not have it yet, and neither has Windows.
+The running app handles encryption, the relay connection and transfers. The MCP server talks only to the local app. The Mac App Store build omits the server.
 
 ## Set up
 
 1. Open Settings in SendCopy, go to "AI agents", and turn on "Let AI agents send to my devices".
 2. Add the folders that agents may send files from. Without one they can send only text.
-3. Choose "Connect" next to Claude, quit Claude, and open it again. For Claude Code and Codex, choose "Copy command" and run the command once in Terminal.
+3. For Claude Code or Codex, select **Copy command**, choose the agent and run the command once in PowerShell on Windows or Terminal on macOS.
+4. For Claude Desktop, choose **Connect** in SendCopy. In the Microsoft Store version, choose **Copy Claude Desktop config** and merge the `sendcopy` entry into `mcpServers` in Claude Desktop's configuration. Quit and reopen Claude Desktop.
+
+The Microsoft Store version uses the alias `%LOCALAPPDATA%\Microsoft\WindowsApps\sendcopy-mcp.exe`. If Windows cannot find it, turn on `sendcopy-mcp.exe` under **App execution aliases** in Windows Settings.
 
 SendCopy has to be open while an agent sends.
 
@@ -26,12 +29,14 @@ Files of an agent are normal transfers: they are under Transfers in the app and 
 
 ## How it works
 
-The app listens on `~/Library/Application Support/SendCopyNative/agents.sock` while the setting is on. Only the same user of the Mac can connect. Each question is one line of JSON on a connection of its own, and the answer is one line: `{"ok":true,"value":...}` or `{"ok":false,"message":"..."}`.
+While the setting is on, the app accepts local requests from the same user. On macOS it listens on `~/Library/Application Support/SendCopyNative/agents.sock`. On Windows it creates a named pipe and writes its random identifier to `%LOCALAPPDATA%\SendCopy\agents.pipe`. If you use a custom `SENDCOPY_DATA` folder, start the Windows app and helper with the same setting.
+
+Each connection carries one JSON request line and one reply line, either `{"ok":true,"value":...}` or `{"ok":false,"message":"..."}`.
 
 | Question | Answer |
 |---|---|
 | `{"op":"devices"}` | `[{id, name, platform, online}]` |
-| `{"op":"send_text","text","device"?}` | `null`. Without `device` it goes to the whole group |
+| `{"op":"send_text","text","device"?}` | `{sent, problems}` with device names and delivery messages. Without `device` it goes to the whole group |
 | `{"op":"create_code","text"}` | `{code, seconds}` |
 | `{"op":"send_file","path","device"}` | A transfer. The app checks the folder |
 | `{"op":"transfer","id"}` | `{id, title, device, state, percent, note}`. `state` is `running`, `done`, `stopped`, `failed` or `cancelled` |
@@ -39,3 +44,5 @@ The app listens on `~/Library/Application Support/SendCopyNative/agents.sock` wh
 ## Build and test
 
 `bash native/macos/build.sh` puts the program into `SendCopy.app/Contents/Helpers`. `bash native/macos/test.sh` tests it alone and together with the app's side.
+
+`pwsh native/windows/build.ps1` puts `sendcopy-mcp.exe` beside `SendCopy.exe`. To run the Windows pipe test, set `SENDCOPY_MCP` to the full path of that helper and follow the [Windows test instructions](../../docs/native-apps.md#windows-client).

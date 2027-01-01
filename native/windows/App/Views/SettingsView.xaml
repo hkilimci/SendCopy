@@ -246,6 +246,47 @@
                     </Grid>
                 </Border>
 
+                <StackPanel x:Name="AgentSection" Spacing="8" Visibility="Collapsed">
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="AI agents" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Let AI agents send to my devices" />
+                                    <TextBlock Style="{StaticResource Hint}" Text="While SendCopy is open, local agents can list your group, send text and create one-time codes. They cannot read your clipboard or history." />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="AgentsSwitch" Grid.Column="1" MinWidth="0"
+                                    AutomationProperties.Name="Let AI agents send to my devices" Toggled="OnAgents" />
+                            </Grid>
+                            <TextBlock x:Name="AgentsStoppedHint" Style="{StaticResource Hint}" Visibility="Collapsed"
+                                       Text="Agents are stopped for now. Access is still allowed on restart. Turn the switch off to revoke access." />
+                            <StackPanel x:Name="AgentOptions" Spacing="8">
+                                <TextBlock Text="Allowed folders" />
+                                <TextBlock Style="{StaticResource Hint}" Text="Agents can send files only from these folders and their subfolders." />
+                                <StackPanel x:Name="AgentFolders" Spacing="6" />
+                                <Button Content="Add folder…" Click="OnAddAgentFolder" />
+                                <TextBlock Margin="0,4,0,0" Text="Connect an agent" />
+                                <TextBlock Style="{StaticResource Hint}" Text="For Codex or Claude Code, copy the command and run it once in PowerShell." />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="Copy command">
+                                        <Button.Flyout>
+                                            <MenuFlyout>
+                                                <MenuFlyoutItem Text="Codex" Click="OnCopyCodex" />
+                                                <MenuFlyoutItem Text="Claude Code" Click="OnCopyClaude" />
+                                            </MenuFlyout>
+                                        </Button.Flyout>
+                                    </Button>
+                                    <Button x:Name="ClaudeButton" Click="OnClaudeDesktop" />
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
                 <TextBlock Style="{StaticResource SectionTitle}" Text="Privacy" />
                 <TextBlock Style="{StaticResource Hint}" Text="The history stays on this PC. It is encrypted with a key that only your Windows account can open. Text in pictures is read on this PC too. SendCopy sends copied text by itself only when you turn that on under Clipboard sync. It ignores content that an app marks as private, but not all apps do this." />
             </StackPanel>

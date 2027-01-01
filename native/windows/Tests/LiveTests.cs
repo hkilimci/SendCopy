@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using SendCopy.Core;
 using SendCopy.Domain;
+using SendCopy.Platform;
 using SendCopy.Presentation;
 using SendCopy.Session;
 using Xunit;
@@ -200,6 +201,94 @@ public class LiveTests : IDisposable
         File.WriteAllBytes(_folder[name], RandomNumberGenerator.GetBytes(size));
         return _folder[name];
     }
+
+    [Fact]
+    public Task Agents_send_only_to_the_group_and_never_read_the_history() => Run(async () =>
+    {
+        var (a, b) = await StartPair();
+        using var agents = new AgentServer(a.Session, _folder.Root);
+        async Task<JsonElement> Ask(object request) => JsonSerializer.SerializeToElement(
+            await agents.AnswerAsync(JsonSerializer.SerializeToElement(request), CancellationToken.None));
+
+        await Assert.ThrowsAsync<SessionException>(() => Ask(new { op = "devices" }));
+        a.Session.ChangeSettings(s => s with { AgentsAllowed = true });
+        var id = a.Peer("b").Id;
+        var devices = await Ask(new { op = "devices" });
+        Assert.Equal(id, devices[0].GetProperty("id").GetString());
+        Assert.False(devices[0].TryGetProperty("pairingCode", out _));
+        await Assert.ThrowsAsync<SessionException>(() => Ask(new { op = "history" }));
+        await Assert.ThrowsAsync<SessionException>(() => Ask(new { op = "send_text", device = "unknown", text = "no" }));
+        var answer = await Ask(new { op = "send_text", device = id, text = "one" });
+        Assert.Equal("b", answer.GetProperty("sent")[0].GetString());
+        await Ask(new { op = "send_text", text = "two" });
+        await Until(() => b.History.Contains("one") && b.History.Contains("two"), "agent texts");
+        Assert.Empty(a.History);
+
+        var code = await Ask(new { op = "create_code", text = "by code" });
+        a.Session.Codes.Close();
+        Assert.Equal(a.Session.Codes.Share!.Code, code.GetProperty("code").GetString());
+        a.Session.Codes.Cancel();
+        var source = RandomFile("agent.bin", 700_000);
+        var send = new { op = "send_file", device = id, path = source };
+        await Assert.ThrowsAsync<SessionException>(() => Ask(send));
+        agents.AddFolder(_folder.Root);
+        var transfer = await Ask(send);
+        var content = File.ReadAllBytes(source);
+        File.Delete(source);
+        await Until(() => a.IsIdle && b.History.Contains("agent.bin"), "agent file");
+        Assert.Equal(content, File.ReadAllBytes(Path.Combine(b.Received, "agent.bin")));
+        var status = await Ask(new { op = "transfer", id = transfer.GetProperty("id").GetString() });
+        Assert.Equal("done", status.GetProperty("state").GetString());
+        await Assert.ThrowsAsync<SessionException>(() => Ask(new { op = "transfer", id = a.Transfers.Recent[0].Id }));
+        agents.SetEnabled(false);
+        Assert.False(a.Session.Settings.AgentsAllowed);
+    });
+
+    [Fact]
+    public Task Windows_MCP_program_uses_the_local_pipe_only_while_allowed() => Run(async () =>
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Needs Windows named pipes.");
+        var program = Environment.GetEnvironmentVariable("SENDCOPY_MCP");
+        Assert.SkipUnless(program is not null, "Set SENDCOPY_MCP to the Windows helper.");
+        var (a, b) = await StartPair();
+        using var agents = new AgentServer(a.Session, _folder.Root);
+        var start = new ProcessStartInfo(program) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
+        start.Environment["SENDCOPY_DATA"] = _folder.Root;
+        using var helper = Process.Start(start)!;
+        async Task<string> Call(string name, object arguments, bool error = false)
+        {
+            var request = new { jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name, arguments } };
+            await helper.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
+            var line = await helper.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(45));
+            var result = JsonSerializer.Deserialize<JsonElement>(line!).GetProperty("result");
+            var text = result.GetProperty("content")[0].GetProperty("text").GetString()!;
+            Assert.True(result.GetProperty("isError").GetBoolean() == error, text);
+            return text;
+        }
+        try
+        {
+            await Call("list_devices", new { }, error: true);
+            agents.SetEnabled(true);
+            Assert.Contains(a.Peer("b").Id, await Call("list_devices", new { }));
+            await Call("send_text", new { text = "from MCP", device = "b" });
+            await Until(() => b.History.Contains("from MCP"), "MCP text");
+            agents.AddFolder(_folder.Root);
+            var path = RandomFile("pipe.bin", 1024);
+            await Call("send_file", new { path, device = "b" });
+            Assert.Equal(File.ReadAllBytes(path), File.ReadAllBytes(Path.Combine(b.Received, "pipe.bin")));
+            await Call("transfer_status", new { transfer_id = a.Transfers.Recent[0].AgentId });
+            await Call("create_one_time_code", new { text = "new code" });
+            agents.SetEnabled(false);
+            Assert.Null(a.Session.Codes.Share);
+            await Call("list_devices", new { }, error: true);
+        }
+        finally
+        {
+            helper.StandardInput.Close();
+            if (!helper.HasExited) helper.Kill();
+            await helper.WaitForExitAsync();
+        }
+    });
 
     [Fact]
     public Task Files_and_clipboard_content_arrive() => Run(async () =>
@@ -449,8 +538,8 @@ public class LiveTests : IDisposable
     {
         private readonly SendCopyCore _core = new();
 
-        public Task Connect(string folder, string server) =>
-            Run(() => _core.Connect(JsonSerializer.Serialize(new { server, stateDirectory = folder, deviceName = "Phone", platform = "android" }), SendCopyCore.GenerateSeed()));
+        public Task Connect(string folder, string server, string platform = "android") =>
+            Run(() => _core.Connect(JsonSerializer.Serialize(new { server, stateDirectory = folder, deviceName = "Phone", platform }), SendCopyCore.GenerateSeed()));
 
         public Task<JsonElement> Call(object request) => Run(() => _core.Call(JsonSerializer.Serialize(request)));
 
@@ -483,20 +572,24 @@ public class LiveTests : IDisposable
         public void Dispose() => _core.Dispose();
     }
 
-    [Fact]
-    public Task Verification_code_reaches_the_clipboard_only_when_the_switch_is_on() => Run(async () =>
+    [Theory]
+    [InlineData("android")]
+    [InlineData("ios")]
+    public Task Verification_code_reaches_the_clipboard_only_when_the_switch_is_on(string platform) => Run(async () =>
     {
         var pc = await Start("a");
         var clipboard = new FakeClipboard();
         var model = new AppModel(pc.Session, clipboard, new(_folder["app.json"]));
         using var phone = new Phone();
-        await phone.Connect(_folder["phone"], _relay.Address);
+        await phone.Connect(_folder["phone"], _relay.Address, platform);
         await model.Devices.CreateGroupAsync();
         await Until(() => model.Devices.CanAddDevice, "words of the group");
         Assert.True(await model.Devices.ShowCodeAsync());
         await phone.Call(new { op = "enter_code", code = model.Devices.CodeQr });
         await Until(() => model.Devices.Peers.SingleOrDefault() is { IsOnline: true, HasCodes: true } && !model.Devices.HasCode, "phone");
         var row = model.Devices.Peers[0];
+        Assert.Equal(platform == "ios", row.UsesShortcuts);
+        Assert.Equal(platform == "android", row.UsesAndroid);
         Assert.False(row.SendsCodes);
 
         var id = await phone.FindPc();

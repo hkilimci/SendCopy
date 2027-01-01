@@ -18,9 +18,9 @@ on:
         required: true
         type: string
       version:
-        description: 'Package version, e.g. 1.0.0.0'
+        description: 'Package version, e.g. 2.0.0.0'
         required: true
-        default: '1.0.0.0'
+        default: '2.0.0.0'
         type: string
 
 permissions:
@@ -41,7 +41,7 @@ jobs:
           STORE_IDENTITY: ${{ inputs.identity || 'Azrapps.SendCopy' }}
           STORE_PUBLISHER: ${{ inputs.publisher || 'CN=06A39621-AB54-43A8-85FA-DAF0AE324636' }}
           STORE_DISPLAY_NAME: ${{ inputs.publisher_display_name || 'Azrapps' }}
-          STORE_VERSION: ${{ inputs.version || '1.0.0.0' }}
+          STORE_VERSION: ${{ inputs.version || '2.0.0.0' }}
         run: |
           native/windows/build-store.ps1 -Identity $env:STORE_IDENTITY -Publisher $env:STORE_PUBLISHER -PublisherDisplayName $env:STORE_DISPLAY_NAME -Version $env:STORE_VERSION
       # The Store signs the package later. This signs a copy with a certificate that only this machine trusts.

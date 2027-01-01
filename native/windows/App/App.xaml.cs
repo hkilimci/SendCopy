@@ -45,6 +45,11 @@ public partial class App : Application
     /// The state that all windows show.
     public static AppModel Model { get; private set; } = null!;
     public static ShortcutModel Shortcut { get; private set; } = null!;
+    internal static AgentServer? Agents { get; private set; }
+    private const string AgentExecutable = "sendcopy-mcp.exe";
+    internal static string AgentPath => StorePackage.IsCurrent
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", AgentExecutable)
+        : Path.Combine(AppContext.BaseDirectory, AgentExecutable);
     internal static PictureReader Pictures { get; } = new();
     internal static ISignInStart SignInStart { get; } = StorePackage.IsCurrent
         ? new StoreSignInStart()
@@ -77,6 +82,12 @@ public partial class App : Application
         var options = new SessionOptions(Path.Combine(Program.DataFolder, "data"), Downloads(), Environment.MachineName);
         var session = new RelaySession(options, new DpapiSecrets(Path.Combine(Program.DataFolder, "secrets")), new CoreClient(), pictures: Pictures);
         Model = new(session, _clipboard, new(Path.Combine(Program.DataFolder, "app.json")));
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, AgentExecutable)))
+        {
+            Agents = new(session, Program.DataFolder);
+            Agents.Stopped += message => Model.Activity.Note(message);
+            if (session.Settings.AgentsAllowed) Model.Activity.Try(() => Agents.SetEnabled(true));
+        }
         _clipboard.Copied += Model.Record;
         _clipboard.Skipped += message => Model.Activity.Note(message);
 
@@ -173,6 +184,7 @@ public partial class App : Application
         if (_isQuitting) return;
         _isQuitting = true;
         _timer?.Stop();
+        Agents?.Dispose();
         _hotkey.Dispose();
         _tray.Dispose();
         _lastApp.Dispose();

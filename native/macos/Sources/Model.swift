@@ -647,7 +647,7 @@ final class AppModel:ObservableObject {
     }
     private func performSend(_ job:TransferJob)async throws{
         try checkCancelled(job)
-        try await core.call(["op":"send_file","transferId":job.id,"deviceId":job.target,"path":job.path,"name":job.name,"content":job.bundle ? "clipboard":"file"],on:.own)
+        try await core.call(["op":"send_file","transferId":job.id,"deviceId":job.target,"path":job.path,"name":job.name,"content":job.bundle ? "clipboard":"file","inGroup":job.agentID != nil],on:.own)
     }
     /// Returns what the user should know besides the result.
     private func performReceive(_ job:TransferJob)async throws->TransferJob.End{
@@ -772,11 +772,11 @@ final class AppModel:ObservableObject {
             return TransferJob(id:id,server:activeServer,direction:.send,path:dest.path,name:dest.lastPathComponent,bundle:true)
         }catch{try? FileManager.default.removeItem(at:dir);throw error}
     }
-    private func removeStaging(_ job:TransferJob){if job.bundle{try? FileManager.default.removeItem(at:URL(fileURLWithPath:job.path).deletingLastPathComponent())}}
+    private func removeStaging(_ job:TransferJob){if job.isStaged{try? FileManager.default.removeItem(at:URL(fileURLWithPath:job.path).deletingLastPathComponent())}}
     /// Work folders that no saved transfer refers to, for example after a crash.
     private func removeUnusedStaging(){
         guard let vault else{return}
-        let used=Set(transfers.filter(\.bundle).map{URL(fileURLWithPath:$0.path).deletingLastPathComponent().lastPathComponent})
+        let used=Set(transfers.filter(\.isStaged).map{URL(fileURLWithPath:$0.path).deletingLastPathComponent().lastPathComponent})
         let folders=(try? FileManager.default.contentsOfDirectory(at:vault.root.appendingPathComponent("staging"),includingPropertiesForKeys:nil)) ?? []
         for folder in folders where !used.contains(folder.lastPathComponent){try? FileManager.default.removeItem(at:folder)}
     }
@@ -851,12 +851,22 @@ final class AppModel:ObservableObject {
     func addAgentFolders(){
         let panel=NSOpenPanel();panel.canChooseFiles=false;panel.canChooseDirectories=true;panel.allowsMultipleSelection=true;panel.prompt="Allow"
         NSApp.activate(ignoringOtherApps:true)
-        if panel.runModal() == .OK{agentFolders += panel.urls.map(\.path).filter{!agentFolders.contains($0)}}
+        if panel.runModal() == .OK{allowAgentFolders(panel.urls)}
+    }
+    func allowAgentFolders(_ urls:[URL]){
+        for url in urls{
+            if let path=AgentFiles.real(url.path),!agentFolders.contains(path){agentFolders.append(path)}
+        }
     }
     func removeAgentFolder(_ folder:String){agentFolders.removeAll{$0==folder}}
     private func serveAgents(){
         agents?.stop();agents=nil
-        guard agentsAllowed,let vault else{return}
+        guard agentsAllowed else{
+            if preparing?.isForAgent==true{preparing?.isUnwanted=true}
+            if let share=oneTime,share.isForAgent,share.used==nil{endShare()}
+            return
+        }
+        guard let vault else{return}
         let server=AgentServer(path:vault.root.appendingPathComponent("agents.sock").path){[weak self] request in
             guard let self else{throw LocalError.message("SendCopy is closing.")}
             return try await self.answer(agent:request)
@@ -864,7 +874,7 @@ final class AppModel:ObservableObject {
         do{try server.start();agents=server}catch{tell(error.localizedDescription)}
     }
     /// What an agent can ask for. The questions are in `native/mcp/src/tools.rs`.
-    private func answer(agent request:[String:Any])async throws->Any{
+    func answer(agent request:[String:Any])async throws->Any{
         func value(_ key:String)throws->String{
             guard let text=request[key] as? String,!text.isEmpty else{throw LocalError.message("Missing \(key).")}
             return text
@@ -896,14 +906,19 @@ final class AppModel:ObservableObject {
             let path=try value("path"),device=try value("device"),folders=agentFolders
             guard !folders.isEmpty else{throw LocalError.message("The user has not allowed a folder for files yet. They can add one in the settings of SendCopy, under AI agents.")}
             _=try onlinePeer(device)
-            // On its own thread, because a network drive can answer slowly.
-            let file=try await Task.detached{let file=try AgentFiles.allowed(path,in:folders);_=try FileRules.check(file);return file}.value
-            // The user can have changed their mind meanwhile.
-            guard agentsAllowed else{throw LocalError.message("The user does not let AI agents send with SendCopy.")}
-            let now=agentFolders;if now != folders{_=try await Task.detached{try AgentFiles.allowed(path,in:now)}.value}
-            let peer=try onlinePeer(device)
-            let job=TransferJob(id:UUID().uuidString.lowercased(),server:activeServer,direction:.send,path:file.path,name:file.lastPathComponent,target:peer.id,peer:peer.name,bundle:false)
-            try enqueue([job]);return try agentTransfer(job.id)
+            guard let vault else{throw LocalError.message("Transfer storage unavailable.")}
+            let id=UUID().uuidString.lowercased(),server=activeServer,listener=agents
+            let dir=try vault.workdir(id),copy=dir.appendingPathComponent("content")
+            do{
+                let name=try await Task.detached{try AgentFiles.stage(path,in:folders,to:copy)}.value
+                guard agentsAllowed,agents === listener,folders==agentFolders,server==activeServer else{
+                    throw LocalError.message("SendCopy settings changed while preparing this file. Try again.")
+                }
+                let peer=try onlinePeer(device)
+                let job=TransferJob(id:id,server:server,direction:.send,path:copy.path,name:name,target:peer.id,peer:peer.name,bundle:false,agentID:id)
+                try enqueue([job])
+            }catch{try? FileManager.default.removeItem(at:dir);throw error}
+            return try agentTransfer(id)
         default:throw LocalError.message("This version of SendCopy does not know this question.")
         }
     }
@@ -915,11 +930,11 @@ final class AppModel:ObservableObject {
         func answer(_ title:String,_ device:String,_ state:String,_ percent:Int?,_ note:String?)->[String:Any]{
             ["id":id,"title":title,"device":device,"state":state,"percent":percent ?? NSNull(),"note":note ?? NSNull()]
         }
-        if let job=transfers.first(where:{$0.id==id && $0.direction == .send}){
-            let now=core.progress()[id]
+        if let job=transfers.first(where:{$0.agentID==id}){
+            let now=core.progress()[job.id]
             return answer(job.title,job.peer,job.problem==nil ? "running":"stopped",Int((now?.share ?? 0)*100),job.problem ?? now?.waitingFor)
         }
-        guard let past=recentTransfers.first(where:{$0.id==id && $0.direction == .send}) else{throw LocalError.message("SendCopy does not know this transfer any more.")}
+        guard let past=recentTransfers.first(where:{$0.agentID==id}) else{throw LocalError.message("SendCopy does not know this transfer any more.")}
         return answer(past.title,past.peer,past.result.rawValue,nil,past.note)
     }
     #endif

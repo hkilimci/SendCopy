@@ -17,4 +17,7 @@ if ([Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($core)) -match 'vc
 $output = "$PSScriptRoot/build/$Architecture"
 if (Test-Path $output) { Remove-Item $output -Recurse }
 dotnet publish "$PSScriptRoot/App" -c Release -r "win-$Architecture" -o $output "-p:CoreLibrary=$core"
+Push-Location "$root/native/mcp"
+try { cargo --config "target.$target.rustflags=['-Ctarget-feature=+crt-static']" build --locked --release --target $target } finally { Pop-Location }
+Copy-Item "$root/native/mcp/target/$target/release/sendcopy-mcp.exe" $output
 Write-Output "$output/SendCopy.exe"

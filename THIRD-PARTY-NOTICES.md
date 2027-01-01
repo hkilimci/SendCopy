@@ -57,7 +57,9 @@ Parts of `ring` come from BoringSSL and once_cell (Apache-2.0) and from fiat-cry
 | MIT | andybalholm/brotli v1.2.0, dustin/go-humanize v1.1.0, gookit/color v1.5.4, quic-go/qpack v0.5.1, quic-go/quic-go v0.53.0, xo/terminfo v0.0.0-20210125001918-ca9a967f8778, zishang520/engine.io-go-parser v1.3.2, zishang520/engine.io/v2 v2.5.0, zishang520/socket.io-go-parser/v2 v2.5.0, zishang520/socket.io/v2 v2.5.0, zishang520/webtransport-go v0.9.1 |
 | Public domain | SQLite, which modernc.org/sqlite contains |
 
-`sendcopy-mcp` contains only the Go standard library.
+## Local MCP server
+
+The standalone Windows and macOS apps include `sendcopy-mcp`. It uses the Rust standard library and the Rust libraries listed above, with Tokio 1.55.1 (MIT).
 
 ## Apps for macOS and iOS, and the Monitor
 

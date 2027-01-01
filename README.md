@@ -15,6 +15,8 @@ Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Andr
 
 ### iPhone
 
+Use [Shortcuts to send verification codes](docs/native-apps.md#verification-codes-with-shortcuts) from Messages to a Mac or Windows PC in your group.
+
 <p>
   <img src="screenshots/apple/en-US/iPhone%2017%20Pro%20Max-01_History.png" alt="Clipboard history on an iPhone" width="32%">
   <img src="screenshots/apple/en-US/iPhone%2017%20Pro%20Max-02_Devices.png" alt="Devices on an iPhone" width="32%">
@@ -30,7 +32,7 @@ Download the apps for macOS (Apple silicon, macOS 13 or later) and Android (Andr
 - `native/windows/`: Windows app (C#, WinUI 3). It is not signed yet.
 - `native/android/`: Android app (Kotlin, Jetpack Compose).
 - `native/ios/`: app for iPhone and iPad (Swift, SwiftUI).
-- `native/mcp/`: MCP server inside the Mac app that lets AI agents send text and files to your devices (Rust). See [its README](native/mcp/README.md).
+- `native/mcp/`: MCP server bundled with the Windows apps and the standalone Mac app that lets AI agents send text and files to your devices (Rust). See [its README](native/mcp/README.md).
 - `native/monitor/`: macOS app for the operator of a relay. It shows groups, devices and transfers. See [Monitor](docs/native-apps.md#monitor).
 - `landing/`: the privacy policy, and a redirect to the website at [azrapps.com/SendCopy](https://azrapps.com/SendCopy/).
 - [`docs/encryption-protocol.md`](docs/encryption-protocol.md): how devices get to know each other and how everything between them is encrypted.

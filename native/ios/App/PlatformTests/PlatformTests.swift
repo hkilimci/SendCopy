@@ -15,6 +15,30 @@ import UniformTypeIdentifiers
 final class PlatformTests {
     private let folder = TemporaryFolder()
 
+    @Test func shortcutUsesTheRunningSessionAndRespectsRevocation() async throws {
+        let core = FakeCore()
+        core.show(group: FakeCore.group(FakeCore.device("pc", "PC", "windows")))
+        core.answer("find_code", #"{"code":"482913"}"#)
+        core.answer("send_code", #"{"state":"received"}"#)
+        let host = Host(folder: folder["data"], secrets: MemorySecrets(), files: PhoneStorage(folder["files"]), core: core, inbox: nil, asksForNotifications: false)
+        try await until("start") { host.model != nil }
+        let model = try #require(host.model)
+        model.devices.usesOwnRelay = true
+        model.devices.serverInput = "https://relay.example"
+        model.devices.connect()
+        try await until("computer") { model.settings.computers.count == 1 }
+        model.settings.allowCodes(true, to: model.settings.computers[0])
+        try await until("allowed") { model.settings.codeReceivers.contains("pc") }
+        try await host.sendVerificationCode(in: "Your verification code is 482913.")
+        #expect(core.connections == 1 && core.callsTo("send_code").first?["deviceId"].text == "pc")
+        model.settings.stopSendingCodes()
+        try await until("off") { model.settings.codeReceivers.isEmpty }
+        await #expect { try await host.sendVerificationCode(in: "Your verification code is 482913.") } throws: {
+            $0.localizedDescription == "Choose a computer in SendCopy Settings under Send Verification Codes."
+        }
+        #expect(core.callsTo("send_code").count == 1)
+    }
+
     // Keychain
 
     @Test func keychainKeepsSecretsOnThisPhone() throws {

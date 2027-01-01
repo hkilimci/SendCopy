@@ -15,7 +15,7 @@ android {
         // From 37 on Android asks the user before an app reaches the local network, and direct transfers need that.
         targetSdk = 36
         // The same version as on the other systems, and a number from it that grows with each one: 10203 for 1.2.3.
-        versionName = providers.gradleProperty("sendcopy.version").getOrElse("1.0.0")
+        versionName = providers.gradleProperty("sendcopy.version").getOrElse("2.0.0")
         versionCode = versionName!!.split('.').fold(0) { code, part -> code * 100 + part.toInt() }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

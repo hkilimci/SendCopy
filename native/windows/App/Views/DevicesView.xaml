@@ -137,7 +137,9 @@
                                                     Tag="{x:Bind}"
                                                     Toggled="OnCodes" />
                                             </Grid>
-                                            <Grid ColumnSpacing="12">
+                                            <TextBlock Visibility="{x:Bind UsesShortcuts}" Style="{StaticResource Hint}"
+                                                Text="On your iPhone or iPad, open Send Verification Codes in SendCopy Settings and set up Shortcuts." />
+                                            <Grid ColumnSpacing="12" Visibility="{x:Bind UsesAndroid}">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />

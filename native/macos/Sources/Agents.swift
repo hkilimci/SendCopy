@@ -63,16 +63,36 @@ final class AgentServer:@unchecked Sendable{
 }
 
 enum AgentFiles{
+    /// Copy from the descriptor we checked. The queue must never reopen the user's path.
+    static func stage(_ path:String,in folders:[String],to destination:URL)throws->String{
+        let file=try allowed(path,in:folders)
+        let refused=LocalError.message("Choose a non-empty regular file in an allowed folder.")
+        let source=open(file.path,O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY)
+        guard source>=0 else{throw refused}
+        defer{close(source)}
+        var info=stat(),name=[CChar](repeating:0,count:Int(MAXPATHLEN))
+        guard fstat(source,&info)==0,info.st_mode & S_IFMT == S_IFREG,info.st_nlink==1,info.st_size>0,
+              name.withUnsafeMutableBufferPointer({fcntl(source,F_GETPATH,$0.baseAddress!)})==0,
+              String(cString:name).utf8.elementsEqual(file.path.utf8) else{throw refused}
+        let copy=open(destination.path,O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC,0o600)
+        guard copy>=0 else{throw POSIXError(POSIXErrorCode(rawValue:errno) ?? .EIO)}
+        defer{close(copy)}
+        guard fcopyfile(source,copy,nil,copyfile_flags_t(COPYFILE_DATA))==0 else{
+            throw POSIXError(POSIXErrorCode(rawValue:errno) ?? .EIO)
+        }
+        guard try FileRules.check(destination)==info.st_size else{throw refused}
+        return file.lastPathComponent
+    }
     /// The real place of a file that an agent may send. A link inside an allowed folder does not lead out of it.
     static func allowed(_ path:String,in folders:[String])throws->URL{
-        guard path.hasPrefix("/") else{throw LocalError.message("The path of the file has to be absolute.")}
+        guard path.hasPrefix("/"),!path.utf8.contains(0) else{throw LocalError.message("The path of the file has to be absolute.")}
         // The same answer for a missing file, so an agent cannot look for files outside the folders.
-        guard let file=real(path),folders.compactMap(real).contains(where:{file.hasPrefix($0=="/" ? $0:$0+"/")}) else{
+        guard let file=real(path),folders.contains(where:{file.utf8.starts(with:($0=="/" ? $0:$0+"/").utf8)}) else{
             throw LocalError.message("There is no such file in a folder that the user allows. These are allowed: \(folders.joined(separator:", ")).")
         }
         return URL(fileURLWithPath:file)
     }
-    private static func real(_ path:String)->String?{
+    static func real(_ path:String)->String?{
         guard let found=realpath(path,nil) else{return nil}
         defer{free(found)};return String(cString:found)
     }

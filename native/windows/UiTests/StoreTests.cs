@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Definitions;
 using Microsoft.Win32;
@@ -33,7 +34,7 @@ public sealed class StoreTests : IDisposable
     }
 
     [Fact]
-    public void Package_opens_and_starts_at_sign_in_when_the_user_wants_it()
+    public async Task Package_opens_and_starts_at_sign_in_when_the_user_wants_it()
     {
         Start();
         var main = Main;
@@ -54,5 +55,45 @@ public sealed class StoreTests : IDisposable
 
         using var menu = Registry.CurrentUser.OpenSubKey(@"Software\Classes\*\shell\SendCopy");
         Assert.Null(menu);
+        await CheckAgentAlias(main);
+    }
+
+    private static async Task CheckAgentAlias(Window main)
+    {
+        var toggle = main.Find("Let AI agents send to my devices", ControlType.Button).Patterns.Toggle.Pattern;
+        Assert.Equal(ToggleState.Off, toggle.ToggleState.Value);
+        var alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Microsoft", "WindowsApps", "sendcopy-mcp.exe");
+        using var helper = Process.Start(new ProcessStartInfo(alias)
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true,
+        })!;
+        // An unknown transfer has a distinct answer even with no relay or real devices.
+        async Task<string> Ask(int id)
+        {
+            var request = new { jsonrpc = "2.0", id, method = "tools/call",
+                @params = new { name = "transfer_status", arguments = new { transfer_id = "store-test" } } };
+            await helper.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
+            var line = await helper.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            var response = JsonSerializer.Deserialize<JsonElement>(line!);
+            Assert.Equal(id, response.GetProperty("id").GetInt32());
+            return response.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+        }
+        try
+        {
+            Assert.StartsWith("SendCopy does not answer.", await Ask(1));
+            toggle.Toggle();
+            main.Find("Copy Claude Desktop config", ControlType.Button);
+            Assert.StartsWith("SendCopy does not know this transfer", await Ask(2));
+            toggle.Toggle();
+            Ui.Until(() => toggle.ToggleState.Value == ToggleState.Off, "agents switched off");
+            Assert.StartsWith("SendCopy does not answer.", await Ask(3));
+        }
+        finally
+        {
+            helper.StandardInput.Close();
+            if (!helper.HasExited) helper.Kill();
+            await helper.WaitForExitAsync();
+        }
     }
 }

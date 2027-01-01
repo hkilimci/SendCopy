@@ -4,7 +4,7 @@
 Draft. It describes the code of December 2026: the Go relay, the Rust core and the native apps. The owner has not reviewed this file. Entries marked `(assumed)` come from the code and the documentation, not from a statement of the owner.
 
 ## System
-SendCopy shares clipboard content and files between devices. It has a Go relay (`backend/`) with Socket.IO v4, HTTP routes and SQLite, one Rust core (`rust-core/`) that speaks the whole protocol, and native apps for macOS, Windows, Android and iOS (`native/`) that use the core through a C ABI. Everything that devices send each other is encrypted end to end, as `docs/encryption-protocol.md` describes. A device is its Ed25519 key. Two devices get to know each other's key in a meeting, with a QR code or with a number that a user types. Devices send to each other inside a group, as saved devices, or with a one-time code. Files go directly over the local network when both devices reach each other, and otherwise through the relay. An Android phone can send the verification codes of its messages to a computer of the group. The local MCP server (`native/mcp/`) lets AI agents send through the Mac app, while the user allows it.
+SendCopy shares clipboard content and files between devices. It has a Go relay (`backend/`) with Socket.IO v4, HTTP routes and SQLite, one Rust core (`rust-core/`) that speaks the whole protocol, and native apps for macOS, Windows, Android and iOS (`native/`) that use the core through a C ABI. Everything that devices send each other is encrypted end to end, as `docs/encryption-protocol.md` describes. A device is its Ed25519 key. Two devices get to know each other's key in a meeting, with a QR code or with a number that a user types. Devices send to each other inside a group, as saved devices, or with a one-time code. Files go directly over the local network when both devices reach each other, and otherwise through the relay. Android can send verification codes from message notifications. On iOS the user can pass messages to SendCopy through Shortcuts. Both send codes to selected computers in the group. The local MCP server (`native/mcp/`) lets AI agents send through the Windows and Mac apps, while the user allows it.
 
 ## Deployment facts
 - The relay is reachable for untrusted clients over the network. `HOST` defaults to `0.0.0.0`.
@@ -21,7 +21,7 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
 - P3 Group member: a device that a member added after a meeting. Controls: texts, files and verification codes to its group, new members, removal of members. Trusted for: sending to its group without a question, except verification codes.
 - P4 Device outside the group that a user knows: a saved device, or the other side of a one-time code. Controls: texts and files as a saved device, one file with a code. Trusted for: what the receiver allows in its own list, or the one transfer of the code.
 - P6 Host in the same local network: reaches the port that a sender opens for a direct transfer, and can answer on an address that a receiver tries. Trusted for: nothing.
-- P7 Local MCP client: an AI agent that runs `sendcopy-mcp` and controls its JSON-RPC input. Text that the agent reads elsewhere can steer it. Trusted for: text to the devices of the user's group, and files from the folders that the user named, while the user allows agents in the Mac app. Not trusted for: other files, the words of the group, the clipboard and its history.
+- P7 Local MCP client: an AI agent that runs `sendcopy-mcp` and controls its JSON-RPC input. Text that the agent reads elsewhere can steer it. Trusted for: text to the devices of the user's group, and files from the folders that the user named, while the user allows agents in the desktop app. Not trusted for: other files, the words of the group, the clipboard and its history.
 - P8 Operator, or somebody who controls the relay: its environment, disk and every message that passes. Holds the admin token. Trusted for: availability and the metadata, not for content, identities or the members of a group.
 - P9 Other app on the user's device: puts content on the clipboard, shares files to SendCopy, or starts it with a file. Trusted for: nothing, but an app with the full rights of the user is out of scope.
 
@@ -133,7 +133,7 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
 ### S6 Native apps
 - paths: `native/macos/**`, `native/windows/**`, `native/android/**`, `native/ios/**`, `native/apple/**`
 - reached by: P2, P3, P4, P9
-- input: names, texts, images, files and verification codes of other devices, the system clipboard, content from share menus, the file manager and the camera, the notifications of the messages app on Android, the newest release on GitHub.
+- input: names, texts, images, files and verification codes of other devices, the system clipboard, content from share menus, the file manager and the camera, the notifications of the messages app on Android, message text passed by Shortcuts on iOS, the newest release on GitHub.
 - invariants:
   - I1 Seeds and vault keys are in the Keychain (macOS, iOS), in files under a key of the Android Keystore, or under DPAPI. The state folder of the core is not in backups. Enforced: `native/macos/Sources/Clipboard.swift`, `native/ios/Sources/Platform/KeychainSecrets.swift`, `KeystoreSecrets`, `DpapiSecrets`.
   - I2 History and transfers are saved with AES-GCM under the vault key. Enforced: `Vault` of each app.
@@ -147,20 +147,21 @@ SendCopy shares clipboard content and files between devices. It has a Go relay (
   - I10 Only copies from GitHub on macOS and Android update themselves, and only when the user agrees. The file must have the SHA-256 that GitHub publishes. On macOS the disk image and the app must have the Developer ID signature of the installed copy, and the app must have the version of the release. The quarantine mark is removed only after these checks. Android checks the key and refuses an older version. Enforced: `native/macos/Sources/Update.swift`, `GitHubUpdater`, `native/android/app/build.gradle.kts`.
   - I11 The Android app reads notifications only after an explanation and a yes, only from the messages app, and only the code leaves the phone, to the computers that the user has chosen. Neither the text nor the code is stored or logged. Enforced: `rust-core/src/codes.rs` and the Auto Send parts of `native/android/**`.
   - I12 A verification code on a computer is marked as private, stays out of the history and of the clipboards of other devices, is shown with its sender, and leaves the clipboard after 60 seconds if nothing else was copied. Enforced: `AppModel.received` and `ClipboardAccess.writePrivate` (macOS), the same rules in `native/windows/Session`.
+  - I13 Shortcuts provides text, never a destination. SendCopy extracts a code locally and sends it only to selected online computers in the same group. The action returns no content and keeps no message or code in SendCopy history. Enforced by `SendVerificationCode`, `RelaySession.sendVerificationCode(in:)` and `send_code`.
 - sinks: system clipboard, chosen receive folder, notifications, simulated paste on macOS and Windows, the installed app (I10).
 
 ### S7 Local MCP server
-- paths: `native/mcp/**`, `native/macos/Sources/Agents*.swift`
+- paths: `native/mcp/**`, `native/macos/Sources/Agents*.swift`, `native/windows/Platform/Agent*.cs`, `native/windows/Platform/ClaudeDesktop.cs`
 - reached by: P7
-- input: JSON-RPC on stdin; lines of JSON on the socket of the Mac app.
+- input: JSON-RPC on stdin; lines of JSON on the Mac socket or Windows named pipe.
 - invariants:
-  - I1 The app answers agents only while the user allows it; it is off at first. Enforced: `AppModel.serveAgents`, `AppModel.answer(agent:)`.
-  - I2 Only processes of the same user of the Mac can ask. Enforced: `AgentServer.start` (rights of the socket), `AgentServer.serve` (`getpeereid`).
-  - I3 A file leaves the Mac for an agent only from a folder that the user named, by its real path, so a link does not lead out of it. The app checks it, not the program of the agent. Enforced: `AgentFiles.allowed`.
-  - I4 No question returns clipboard content, history or the words of the group. Enforced: `AppModel.answer(agent:)`.
+  - I1 The app answers agents only while the user allows it; it is off at first. Enforced: `AppModel.serveAgents`, `AppModel.answer(agent:)`, `AgentServer.SetEnabled` and `AgentServer.AnswerAsync`.
+  - I2 Only local processes of the same user can ask. Enforced: `AgentServer.start` (rights of the socket), `AgentServer.serve` (`getpeereid`) and the pipe access rules in `AgentServer.Listen` on Windows.
+  - I3 The app checks the opened file against the allowed folders and queues a private copy. Enforced by `AgentFiles.stage` on macOS and `AgentFiles.CheckHandle` with `TransferManager.SendAgentFileAsync` on Windows. Both apps require group membership for agent file transfers, including retries.
+  - I4 No question returns clipboard content, history or the words of the group. Enforced: `AppModel.answer(agent:)` and `AgentServer.AnswerAsync`.
   - I5 A device name that fits several devices or none is refused, never guessed. Enforced: `tools::online`.
-  - I6 The settings of Claude keep everything else in them, and stay as they are when they cannot be read. Enforced: `ClaudeDesktop.change`.
-- sinks: transfers and texts of the Mac app, the settings file of Claude Desktop, replies on stdout.
+  - I6 The settings of Claude keep everything else in them, and stay as they are when they cannot be read. Enforced: `ClaudeDesktop.change` and `ClaudeDesktop.SetConnected`.
+- sinks: transfers and texts of the desktop apps, the settings file of Claude Desktop, replies on stdout.
 - accepted: another program of the same user can also ask the app. It could read the user's files itself, but this way it can also reach the devices of the group.
 
 ### S8 Monitor

@@ -21,6 +21,7 @@ public sealed class OneTimeCodes
     private DateTimeOffset? _used;
     /// `_isUnwanted` means that the window of a code was closed while the code was on its way.
     private bool _creating, _isUnwanted;
+    private bool _forAgent;
 
     internal OneTimeCodes(ICore core, TransferManager transfers, Meetings meetings, TimeProvider time, SessionEvents events)
     {
@@ -46,7 +47,7 @@ public sealed class OneTimeCodes
     public bool IsUsed => _used is not null;
 
     /// Creates a code for this entry. A code carries one file or one clipboard item.
-    public async Task ShareAsync(ClipEntry entry)
+    public async Task ShareAsync(ClipEntry entry, bool forAgent = false)
     {
         if (IsSharing) throw new SessionException("Cancel the current one-time code first.");
         RequireFree();
@@ -57,6 +58,7 @@ public sealed class OneTimeCodes
         string? path = null;
         var isCreated = false;
         (_creating, _isUnwanted) = (true, false);
+        _forAgent = forAgent;
         _events.Change();
         try
         {
@@ -98,6 +100,15 @@ public sealed class OneTimeCodes
     /// The window that shows the code is closed. A device that has used the code already still gets the content.
     public void Close()
     {
+        // An agent can create a code while the window is closed.
+        if (_forAgent) return;
+        _isUnwanted = _creating;
+        if (!IsUsed) Cancel();
+    }
+
+    public void StopAgentShare()
+    {
+        if (!_forAgent) return;
         _isUnwanted = _creating;
         if (!IsUsed) Cancel();
     }

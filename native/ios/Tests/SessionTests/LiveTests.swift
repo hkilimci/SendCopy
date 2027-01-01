@@ -48,6 +48,24 @@ final class LiveTests {
         }
     }
 
+    /// Observe the real receiver's event without competing with its session for next_event.
+    private final class ObservedCore: Core {
+        let client: CoreClient
+        let codes = Locked<[JSON]>([])
+        init() throws { client = try CoreClient() }
+        func connect(_ settings: ConnectionSettings) async throws { try await client.connect(settings) }
+        func call(_ request: JSON, on lane: CoreLane) async throws -> JSON {
+            let answer = try await client.call(request, on: lane)
+            if request["op"].text == "next_event", answer["name"].text == "code" {
+                codes.change { $0.append(answer["data"]) }
+            }
+            return answer
+        }
+        func cancel(_ transferId: String) -> Bool { client.cancel(transferId) }
+        func progress() -> [String: RunProgress] { client.progress() }
+        func close() { client.close() }
+    }
+
     /// One installation of the app. It keeps its data and secrets when the app starts again.
     @MainActor
     private final class Device {
@@ -57,7 +75,7 @@ final class LiveTests {
         private let secrets = MemorySecrets()
         private var ticks: Task<Void, Never>?
         private(set) var session: RelaySession!
-        private(set) var core: CoreClient!
+        private(set) var core: ObservedCore!
         private(set) var notices: [String] = []
 
         init(_ name: String, _ folder: TemporaryFolder) {
@@ -76,7 +94,7 @@ final class LiveTests {
         func peer(_ name: String) throws -> Peer { try #require(session.peers.first { $0.name == name }) }
 
         func start(_ address: String) async throws {
-            let core = try CoreClient()
+            let core = try ObservedCore()
             let session = try await RelaySession.open(folder: folder[name], deviceName: name, secrets: secrets, files: files, core: core)
             self.core = core
             self.session = session
@@ -156,6 +174,32 @@ final class LiveTests {
     }
 
     private func finish() async { for device in devices { await device.quit() } }
+
+    @Test func shortcutDeliversAVerificationCodeAfterAPause() async throws {
+        let (phone, mac) = try await startPair()
+        try await mac.core.call(.request("rename", ["deviceName": "Mac", "platform": "macos"]))
+        try await wait("computer") { phone.session.computers.first?.isOnline == true }
+        let target = try #require(phone.session.computers.first)
+        try await mac.core.call(.request("allow_codes", ["deviceId": .string(try mac.peer("a").id), "allow": .bool(true)]))
+        try await phone.session.changeSettings { $0.codeReceivers = [target.id] }
+        phone.session.setAppVisible(false)
+        await phone.session.pause()
+        try await phone.session.sendVerificationCode(in: "Your order has shipped.")
+        #expect(phone.session.state == .disconnected)
+        try await phone.session.sendVerificationCode(in: "Doğrulama kodunuz: 571946. Kimseyle paylaşmayın.")
+        try await wait("code received on the Mac") { !mac.core.codes.value.isEmpty }
+        let received = try #require(mac.core.codes.value.first)
+        #expect(received["code"].text == "571946")
+        #expect(received["source"].text == "Shortcuts" && received["app"].text == "Shortcuts")
+        #expect(!received.encoded.contains("Kimseyle"))
+        let results = try await phone.session.sendTestCode()
+        #expect(results.map(\.status) == [.received])
+        try await wait("test code received on the Mac") { mac.core.codes.value.count == 2 }
+        let test = try #require(mac.core.codes.value.last)
+        #expect(test["code"].text == "482913" && test["source"].text == "Test code" && test["app"].text == "SendCopy")
+        #expect(phone.titles.isEmpty && mac.titles.isEmpty)
+        await finish()
+    }
 
     private func randomFile(_ name: String, _ size: Int) -> URL {
         var generator = SystemRandomNumberGenerator()

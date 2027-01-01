@@ -1,3 +1,4 @@
+import Domain
 import Foundation
 import Observation
 import Session
@@ -45,6 +46,42 @@ public final class SettingsModel {
     public var sharesCopies: Bool {
         get { session.settings.sharesCopies }
         set { activity.attempt { [self] in try await session.changeSettings { $0.sharesCopies = newValue } } }
+    }
+
+    public var computers: [Peer] { session.computers }
+    public var codeReceivers: Set<String> { session.settings.codeReceivers }
+    public private(set) var codeTestResults: [CodeDelivery] = []
+    public private(set) var testingCodes = false
+
+    public func allowCodes(_ allow: Bool, to computer: Peer) {
+        codeTestResults = []
+        activity.attempt { [self] in
+            try await session.changeSettings { [self] settings in
+                if allow {
+                    guard computers.contains(where: { $0.id == computer.id }) else { return }
+                    settings.codeReceivers.insert(computer.id)
+                } else {
+                    settings.codeReceivers.remove(computer.id)
+                }
+            }
+        }
+    }
+
+    public func stopSendingCodes() {
+        codeTestResults = []
+        activity.attempt { [self] in try await session.changeSettings { $0.codeReceivers.removeAll() } }
+    }
+
+    public func testCodes() {
+        guard !testingCodes else { return }
+        let selected = codeReceivers
+        testingCodes = true
+        codeTestResults = []
+        activity.attempt { [self] in
+            defer { testingCodes = false }
+            let results = try await session.sendTestCode()
+            if codeReceivers == selected { codeTestResults = results }
+        }
     }
 
     /// Put received clipboard content on the clipboard of the phone.

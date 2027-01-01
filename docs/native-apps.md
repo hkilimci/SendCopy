@@ -116,7 +116,7 @@ If the received content is already saved on this device, an error never means th
 - Saved devices: `save_device` (deviceId, rule `ask`, `allow` or `deny`, optional tag) for one of `contacts` or a member, `update_device`, `forget_device`. The rule is about what the other device sends here. To send in both directions, both users save the other device. `isConnected` is true if this device can send to it now.
 - `rename` (deviceName, platform) also works without a group.
 - Text: `send_text` (deviceId, text, optional `inGroup`: only if the device is in the group, not if it is only saved) and `send_text_to_group` return `{deviceId, state, messageId}` for each device. `state` is `received`, `waiting` (the other user has to agree), `offline`, or `unconfirmed`: no receipt came within 15 seconds, so say that the text may not have arrived. A text has at most 400,000 bytes.
-- Files: `send_file` (transferId, deviceId, path, name, optional mediaType, content `file` or `clipboard`, disableLan, lanBind) takes the way that the devices have: group, saved device or one-time code. `receive_file` (transferId, destination, optional spareBytes: free space that the app needs besides the file, for example for a copy). `pending_offers` returns `{transferId, senderDeviceId, senderDeviceName, fileName, mediaType, content, fileSize, needsApproval, expiresAt}`; the file name is only a text for people and never a path. Also `transfer_status`, `reject_transfer`, `cancel_transfer`, `discard_transfer`.
+- Files: `send_file` (transferId, deviceId, path, name, optional mediaType, content `file` or `clipboard`, disableLan, lanBind) takes the way that the devices have: group, saved device or one-time code. Optional `inGroup: true` requires the group route, including on retries. `receive_file` (transferId, destination, optional spareBytes: free space that the app needs besides the file, for example for a copy). `pending_offers` returns `{transferId, senderDeviceId, senderDeviceName, fileName, mediaType, content, fileSize, needsApproval, expiresAt}`; the file name is only a text for people and never a path. Also `transfer_status`, `reject_transfer`, `cancel_transfer`, `discard_transfer`.
 - Relay traffic: `relay_usage` returns `{groupBytes, groupLimit?, resetsAt}`. Without `groupLimit` the relay does not limit groups, and the settings show nothing. The traffic of all groups is only in the Monitor. The days of the relay are in UTC. The event `relay-usage-warning` has the same fields; tell the user once.
 - The apps have no size limit of their own. The core checks the free space of the receiver.
 - One-time codes: text and images are sent by code as a clipboard bundle. Neither device needs a group. Three codes a minute can be entered per connection. After a meeting for a file the core refuses another one-time code (`busy`) until both devices have the file in their lists, at most for two minutes.
@@ -217,6 +217,7 @@ The rules are those of the macOS client, with these differences:
 - Windows has no part that draws QR codes, so `QrCode` in `Domain` does it, up to version 20 with correction level M (666 bytes). The app does not scan codes.
 - A verification code of a phone goes to the clipboard for 60 seconds, without a trace in the history of SendCopy or of Windows and without the cloud clipboard. The notification of Windows names only the sender, because Windows keeps notifications; the code itself is in the status line of the app.
 - `PictureReader` uses `Windows.Media.Ocr`. An engine knows only the letters of its own language, so Turkish, the language of the user and English each read the picture, as far as they are installed. Without Turkish the settings show how to add it (`ms-settings:regionlanguage`). After a new language all pictures are read again at the next start.
+- Both Windows packages include [the MCP server](../native/mcp/README.md). **Settings > AI agents** enables a named pipe for the current Windows user. Agents may send files from allowed local folders. Each transfer keeps a private copy until it finishes or the user discards it. The Microsoft Store package registers the `sendcopy-mcp.exe` app execution alias so clients can keep the same command across updates.
 
 ## Android client
 
@@ -343,11 +344,24 @@ What iOS requires:
 - Received content that arrives while the app is hidden goes to the clipboard when the app opens, unless the user copied something newer.
 - Meetings need the visible app. When iOS stops it, the meeting is over, also a request to join. The screen stays on while the user has something to do in one.
 - The state of the core is in the folder `core` of the app and not in the app group, because iOS ends a hidden app that holds a file lock in a shared folder. The share extension does not use the core.
-- iPhone and iPad neither send nor receive verification codes.
+- iPhone and iPad can send [verification codes through Shortcuts](#verification-codes-with-shortcuts). The receivers are Macs and Windows PCs.
 - The camera needs `NSCameraUsageDescription`. After a refusal the scanner shows a button to the settings.
 - iOS stops a hidden app, so text in pictures is read while the app is visible.
 
-Rules of the screens:
+### Verification codes with Shortcuts
+
+1. Join the same SendCopy group on the iPhone or iPad and the computer. In **Devices** on the computer, allow verification codes from this device.
+2. On the phone, open **Settings → Send Verification Codes**, select each trusted computer and tap **Send a Test Code**. Check the result for each computer and look for the **Test code** label on its screen.
+3. In Apple Shortcuts, create a personal automation with the [Message trigger](https://support.apple.com/en-mz/guide/shortcuts/apdd711f9dff/ios). Choose a sender or a phrase such as `kodunuz`, and select **Run Immediately**.
+4. Add SendCopy’s **Send Verification Code** action. For **Message**, choose the message content of **Shortcut Input**. Save the automation. Repeat for additional senders or phrases.
+
+The action shares the app's session. It runs `find_code` locally and ignores unrelated messages. Shortcuts supplies text without a verified sender, so the computer shows **Shortcuts** as the source. Only the extracted code goes through `send_code` to selected online computers in the group.
+
+Each computer receives codes in order. Different computers can receive them in parallel. If delivery fails or cannot be confirmed, the action reports the result for each computer. The message and code stay out of the report and history. Pending codes stay in memory and are discarded when the app pauses, the user disconnects or permission is revoked.
+
+Choose **Stop Sending Codes** in SendCopy to stop forwarding. Delete the automation in Shortcuts to stop passing messages to the app.
+
+### Screen rules
 
 - Use the native parts: large titles, grouped lists, sheets and SF Symbols. The blue has two shades, `Accent` for text and `Fill` for buttons.
 - Settings, the scanner, the code of the group, a saved device and the question for the device are sheets. Only one is open at a time, and shared content comes first.

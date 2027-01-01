@@ -115,7 +115,7 @@ struct Peer:Identifiable,Equatable{
         guard let id=v["deviceId"] as? String else{return nil}
         self.id=id;name=v["deviceName"] as? String ?? "New device";platform=v["platform"] as? String ?? "";online=v["isConnected"] as? Bool ?? false;sendsCodes=v["sendsCodes"] as? Bool ?? false
     }
-    var isPhone:Bool{platform=="android"}
+    var isPhone:Bool{platform=="android" || platform=="ios"}
 }
 /// The group of this Mac.
 struct DeviceGroup:Equatable{

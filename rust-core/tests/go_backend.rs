@@ -451,6 +451,10 @@ async fn one_time_codes_and_saved_devices() {
     assert!(b.devices()["contacts"].as_array().unwrap().is_empty() && b.devices()["saved"][0]["tag"] == "Büro");
     a.save_device(&b.id(), Rule::Deny, "").await.unwrap();
     a.sees(&b).await;
+    let restricted = TransferOptions { group_only: true, ..over(RELAY_ONLY) };
+    let source = root.path().join("second");
+    let error = a.send_file(file(&new_id(), &b.id(), &source), restricted, &TransferControl::default(), |_, _| {}).await.unwrap_err();
+    assert_eq!(error.reason(), Some("unknown_device"), "an agent cannot send to a saved device outside the group");
     assert_eq!(b.send_text(&a.id(), "nein", false).await.unwrap_err().reason(), Some("offline"), "the Mac does not show itself");
     for accept in [true, false] {
         let sent = a.send_text(&b.id(), "darf ich?", false).await.unwrap();

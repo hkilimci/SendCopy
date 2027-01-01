@@ -62,7 +62,7 @@ impl Tools {
             },
             {
                 "name": "create_one_time_code", "title": "Create a one-time code",
-                "description": "Create a six-digit code for a text. Somebody enters it in SendCopy on another device within its validity, also without a group. That device then shows a number, and the user types it in SendCopy on this Mac before the text goes. Tell the user the code and this at once.",
+                "description": "Create a six-digit code for a text. Somebody enters it in SendCopy on another device within its validity, also without a group. That device then shows a number, and the user types it in SendCopy on this computer before the text goes. Tell the user the code and this at once.",
                 "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "minLength": 1}}, "required": ["text"], "additionalProperties": false},
                 "annotations": {"readOnlyHint": false, "destructiveHint": false},
             },
@@ -118,7 +118,7 @@ impl Tools {
 
     async fn create_one_time_code(&self, arguments: &Value) -> Result<String, String> {
         let code: Code = self.app.ask(json!({"op": "create_code", "text": required(arguments, "text")?})).await?;
-        Ok(format!("The code is {}. It is valid for {} seconds and works once. The other device shows a number after the code; the user types it under Transfers in SendCopy on this Mac.", code.code, code.seconds))
+        Ok(format!("The code is {}. It is valid for {} seconds and works once. The other device shows a number after the code; the user types it under Transfers in SendCopy on this computer.", code.code, code.seconds))
     }
 
     async fn send_file(&self, arguments: &Value) -> Result<String, String> {

@@ -27,9 +27,16 @@ jobs:
       - name: Build the Rust core
         working-directory: rust-core
         run: cargo build --locked --lib
+      - name: Test the MCP server and build it for the pipe test
+        working-directory: native/mcp
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked
       - name: Test domain and session with the live relay
         env:
           SENDCOPY_TEST_BACKEND: ${{ github.workspace }}\rust-core\sendcopy-test-backend.exe
+          SENDCOPY_MCP: ${{ github.workspace }}\native\mcp\target\debug\sendcopy-mcp.exe
         run: |
           $env:PATH = "$(Resolve-Path rust-core/target/debug);$env:PATH"
           dotnet run --project native/windows/Tests
@@ -52,6 +59,8 @@ jobs:
         run: go build -o ../rust-core/sendcopy-test-backend.exe .
       - name: Build the app as users get it
         run: native/windows/build.ps1
+      - name: Check the bundled MCP server
+        run: native/windows/build/x64/sendcopy-mcp.exe --version
       - name: Use the app
         env:
           SENDCOPY_APP: ${{ github.workspace }}\native\windows\build\x64\SendCopy.exe

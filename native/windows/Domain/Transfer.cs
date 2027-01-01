@@ -27,6 +27,8 @@ public sealed record TransferJob
     private const string NewCode = "Create a new code to send it again.";
 
     public required string Id { get; init; }
+    /// Stable across retries that need a new relay ID. Only agent requests have one.
+    public string? AgentId { get; init; }
     public required string Server { get; init; }
     public required TransferDirection Direction { get; init; }
     public required string Path { get; init; }
@@ -70,7 +72,7 @@ public sealed record TransferJob
         _ => new(TransferResult.Cancelled),
     };
 
-    public RecentTransfer Ended(TransferOutcome.Drop outcome, DateTimeOffset now) => new(Id, Direction, Title, PeerName, now, outcome.Result, outcome.Note);
+    public RecentTransfer Ended(TransferOutcome.Drop outcome, DateTimeOffset now) => new(Id, Direction, Title, PeerName, now, outcome.Result, outcome.Note, AgentId);
 
     /// The list of recent transfers shows the title itself, and it has no Retry.
     private string NoteOf(string problem)

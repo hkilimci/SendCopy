@@ -119,6 +119,8 @@ pub struct TransferOptions {
     /// Free space that a receiver needs on top of the file, for example for
     /// the copy in its final place.
     pub spare_space: u64,
+    /// An agent may send only to a member, even if the user also saved the device.
+    pub group_only: bool,
 }
 impl Default for TransferOptions {
     fn default() -> Self {
@@ -130,6 +132,7 @@ impl Default for TransferOptions {
             lan_preference: LanPreference::Auto,
             allow_lan_download: true,
             spare_space: 0,
+            group_only: false,
         }
     }
 }
@@ -705,7 +708,7 @@ impl Client {
             }
             return Ok(SentFile { transfer_id: id.into(), file_size: size, sha256: hex(&sha), transport: TransferTransport::Relay });
         }
-        let ticket = match self.ticket_to_send(&file, size, sha).await {
+        let ticket = match self.ticket_to_send(&file, size, sha, options.group_only).await {
             // Another file now. This ID is of no more use, and the other device must not wait for it.
             Err(error @ Error::Integrity(_)) => return match (self.stop(id, options).await, earlier) {
                 // It had arrived before the file changed.
@@ -766,15 +769,18 @@ impl Client {
 
     /// The ticket of an earlier run, or a new one. It is on the disk before the
     /// other device hears of the file.
-    async fn ticket_to_send(&self, file: &FileToSend<'_>, size: u64, sha: Hash) -> Result<Ticket> {
+    async fn ticket_to_send(&self, file: &FileToSend<'_>, size: u64, sha: Hash, group_only: bool) -> Result<Ticket> {
         let peer = self.trust().find(file.device_id);
+        let outside_group = || Error::rejected("unknown_device", "This device is not in the group.");
         if let Some(ticket) = self.ticket(file.transfer_id).await? {
+            if group_only && ticket.way != Way::Group { return Err(outside_group()); }
             let is_same = ticket.is_sender && ticket.peer.device_id() == file.device_id && ticket.offer.size == size && ticket.offer.sha256 == sha;
             return if is_same { Ok(ticket) } else { Err(Error::Integrity("the file is no longer the one that was offered".into())) };
         }
         let peer = peer.ok_or_else(|| Error::rejected("unknown_device", "This device does not know the other one."))?;
         let ticket = {
             let mut trust = self.trust();
+            if group_only && trust.way_to(&peer)? != Way::Group { return Err(outside_group()); }
             let way = trust.way_for_file(&peer, file.transfer_id)?;
             let standing = trust.standing(&peer, way, true).ok_or_else(|| Error::rejected("not_authorized", "This device cannot send files to the other one."))?;
             let code = if way == Way::OneTime { lock(&self.0.one_time_code).clone().unwrap_or_default() } else { String::new() };

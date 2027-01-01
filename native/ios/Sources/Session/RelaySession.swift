@@ -7,6 +7,20 @@ public enum ConnectionState: Sendable { case disconnected, connecting, online, r
 
 public enum Appearance: String, Codable, Sendable, CaseIterable { case system, light, dark }
 
+/// The result for one computer. Neither the message nor the code belongs in the report.
+public struct CodeDelivery: Identifiable, Sendable, Equatable {
+    public enum Status: String, Sendable {
+        case received = "Received"
+        case offline = "Offline"
+        case unconfirmed = "No confirmation. Check the verification code permission on this computer."
+        case cancelled = "Cancelled"
+        case failed = "Could not send"
+    }
+    public let id: String
+    public let name: String
+    public let status: Status
+}
+
 public struct SessionSettings: Codable, Equatable, Sendable {
     public var server = ""
     /// The address that the user typed. It stays while the phone uses the relay of SendCopy.
@@ -19,6 +33,8 @@ public struct SessionSettings: Codable, Equatable, Sendable {
     public var appearance = Appearance.system
     /// Send copied text to the group by itself.
     public var sharesCopies = false
+    /// Only these group computers can receive verification codes from Shortcuts.
+    public var codeReceivers: Set<String> = []
     /// Put received clipboard content on the clipboard of the phone.
     public var copiesReceived = true
     /// Suggestions to save a device that the user does not want to see again.
@@ -36,6 +52,7 @@ extension SessionSettings {
         keepDays = try saved.decodeIfPresent(Int.self, forKey: .keepDays) ?? keepDays
         appearance = try saved.decodeIfPresent(Appearance.self, forKey: .appearance) ?? appearance
         sharesCopies = try saved.decodeIfPresent(Bool.self, forKey: .sharesCopies) ?? sharesCopies
+        codeReceivers = try saved.decodeIfPresent(Set<String>.self, forKey: .codeReceivers) ?? []
         copiesReceived = try saved.decodeIfPresent(Bool.self, forKey: .copiesReceived) ?? copiesReceived
         dismissedContacts = try saved.decodeIfPresent(Set<String>.self, forKey: .dismissedContacts) ?? dismissedContacts
     }
@@ -73,7 +90,12 @@ public final class RelaySession {
     /// An older text would surprise the user on the other devices.
     private static let copyPatience: TimeInterval = 60
 
-    public private(set) var settings: SessionSettings
+    public private(set) var settings: SessionSettings {
+        didSet {
+            // Turning permission back on must not revive a code that was waiting when it was revoked.
+            for id in oldValue.codeReceivers.subtracting(settings.codeReceivers) { codeOrder[id] = nil }
+        }
+    }
     public private(set) var state = ConnectionState.disconnected
     /// The relay that this device belongs to, also while it is offline. Nil after the user disconnects.
     public private(set) var relay: String?
@@ -91,6 +113,10 @@ public final class RelaySession {
     public private(set) var group: DeviceGroup?
     /// The other devices of the group.
     public var peers: [Peer] { group?.peers ?? [] }
+    public var computers: [Peer] { peers.filter { $0.platform == "macos" || $0.platform == "windows" } }
+    @ObservationIgnored private var codeRequests = 0
+    /// Reserve each destination before reading the message, so a later code cannot overtake this one.
+    @ObservationIgnored private var codeOrder: [String: [UUID]] = [:]
     /// Devices that came into the group and that the user has not seen yet.
     public var newcomers: [Newcomer] { added.filter { device in peers.contains { $0.id == device.id } } }
     /// The core can announce a device before the list of the group has it.
@@ -198,13 +224,15 @@ public final class RelaySession {
         isAppVisible = isVisible
         history.readsPictures = isVisible
         received.isAppVisible = isVisible
-        if isVisible {
-            if !hasBackgroundTime { transfers.returned() }
-            hasBackgroundTime = true
-            // The user looks at the app now, so do not wait for the next attempt.
-            nextConnect = .distantPast
-        }
+        if isVisible { resumeSession() }
         tick()
+    }
+
+    /// A shortcut can wake this process before the user opens the app.
+    private func resumeSession() {
+        if !hasBackgroundTime { transfers.returned() }
+        hasBackgroundTime = true
+        nextConnect = .distantPast
     }
 
     /// iOS will stop the hidden app soon. This saves everything and closes the connection, so that
@@ -212,6 +240,7 @@ public final class RelaySession {
     public func pause() async {
         guard !isAppVisible else { return }
         hasBackgroundTime = false
+        codeOrder.removeAll()
         updateNeed()
         // The user can return meanwhile. A new connection must wait, or this would end it.
         let wasBusy = isBusy
@@ -279,6 +308,7 @@ public final class RelaySession {
 
     private func end() async throws {
         relay = nil
+        codeOrder.removeAll()
         isStateDamaged = false
         transfers.consent.withdraw()
         meetings.hideGroup()
@@ -539,6 +569,14 @@ public final class RelaySession {
         let new = DeviceGroup(parsing: devices["group"])
         if new != group { group = new }
         if state != .disconnected {
+            if group == nil || group?.isUsable == true {
+                let members = Set(peers.map(\.id))
+                if !settings.codeReceivers.isSubset(of: members) {
+                    settings.codeReceivers.formIntersection(members)
+                    settingsWriter.changed()
+                    background.launch(Self.settingsProblem) { [self] in try await settingsWriter.save() }
+                }
+            }
             meetings.groupChanged(group)
             if group == nil {
                 added = []
@@ -556,6 +594,92 @@ public final class RelaySession {
         transfers.offline()
         traffic.offline()
         self.state = state
+    }
+
+    /// Shortcuts supplies text, without a verified sender or messaging app.
+    public func sendVerificationCode(in message: String) async throws {
+        let results = try await sendCodes(.shortcut(message))
+        if results.contains(where: { $0.status != .received }) {
+            throw SessionError(results.map { "\($0.name) — \($0.status.rawValue)" }.joined(separator: "\n"))
+        }
+    }
+
+    public func sendTestCode() async throws -> [CodeDelivery] { try await sendCodes(.test) }
+
+    private enum CodeInput { case shortcut(String), test }
+
+    private func sendCodes(_ input: CodeInput) async throws -> [CodeDelivery] {
+        let selected = settings.codeReceivers
+        guard !selected.isEmpty else { throw SessionError("Choose a computer in SendCopy Settings under Send Verification Codes.") }
+        let ticket = UUID()
+        for id in selected { codeOrder[id, default: []].append(ticket) }
+        // Also release reservations for unrelated messages, cancellation and failed connections.
+        defer { for id in selected { releaseCode(ticket, for: id) } }
+
+        let code: String, source: String, app: String
+        switch input {
+        case .shortcut(let message):
+            let found = try await core.call(.request("find_code", ["text": .string(message)]), on: .local)
+            guard let value = found["code"].text else { return [] }
+            (code, source, app) = (value, "Shortcuts", "Shortcuts")
+        case .test:
+            (code, source, app) = ("482913", "Test code", "SendCopy")
+        }
+        try Task.checkCancellation()
+        guard let server = relay, !isStateDamaged else { throw SessionError("Connect this device in SendCopy first.") }
+        guard selected.contains(where: { codeOrder[$0]?.contains(ticket) == true }) else { throw SessionError("Sending was cancelled.") }
+        codeRequests += 1
+        defer { codeRequests -= 1; updateNeed() }
+        resumeSession()
+        tick()
+        let deadline = ContinuousClock.now + .seconds(8)
+        while true {
+            try Task.checkCancellation()
+            guard hasBackgroundTime, server == relay, !isStateDamaged else { throw SessionError("SendCopy was disconnected.") }
+            let targets = computers.filter { selected.contains($0.id) && settings.codeReceivers.contains($0.id) }
+            guard !selected.isDisjoint(with: settings.codeReceivers) else { throw SessionError("No selected computer is still in this group.") }
+            let timedOut = ContinuousClock.now >= deadline
+            if state == .online, group?.isUsable == true, !targets.isEmpty, targets.contains(where: \.isOnline) || timedOut {
+                let fields: [String: JSON] = ["code": .string(code), "source": .string(source), "app": .string(app)]
+                return try await withThrowingTaskGroup(of: CodeDelivery.self) { group in
+                    for peer in targets {
+                        group.addTask { [self] in
+                            try await deliverCode(fields, to: peer, on: server, ticket: ticket)
+                        }
+                    }
+                    var results: [CodeDelivery] = []
+                    for try await result in group { results.append(result) }
+                    return results.sorted { $0.name < $1.name }
+                }
+            }
+            guard !timedOut else { throw SessionError("No selected computer is online in SendCopy.") }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+    }
+
+    private func releaseCode(_ ticket: UUID, for id: String) {
+        codeOrder[id]?.removeAll { $0 == ticket }
+        if codeOrder[id]?.isEmpty == true { codeOrder[id] = nil }
+    }
+
+    private func deliverCode(_ fields: [String: JSON], to peer: Peer, on server: String, ticket: UUID) async throws -> CodeDelivery {
+        defer { releaseCode(ticket, for: peer.id) }
+        func result(_ status: CodeDelivery.Status) -> CodeDelivery { CodeDelivery(id: peer.id, name: peer.name, status: status) }
+        while let line = codeOrder[peer.id], line.contains(ticket), line.first != ticket {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try Task.checkCancellation()
+        guard codeOrder[peer.id]?.first == ticket, settings.codeReceivers.contains(peer.id), hasBackgroundTime, server == relay else { return result(.cancelled) }
+        guard state == .online, group?.isUsable == true, computers.contains(where: { $0.id == peer.id && $0.isOnline }) else { return result(.offline) }
+        var request = fields
+        request["deviceId"] = .string(peer.id)
+        do {
+            let answer = try await core.call(.request("send_code", request), on: .own)
+            return result(answer["state"].text == "received" ? .received : .unconfirmed)
+        } catch {
+            try Task.checkCancellation()
+            return result(.failed)
+        }
     }
 
     /// Sends copied text to the group when the user wants that. The phone may still be connecting.
@@ -599,7 +723,7 @@ public final class RelaySession {
         let now = clock.now
         var new = ConnectionNeed(
             isAppVisible: isAppVisible, hasBackgroundTime: hasBackgroundTime, isPreparing: transfers.isPreparing, jobs: transfers.jobs.filter { $0.server == relay },
-            offers: transfers.offers, hasTextOffer: !textOffers.isEmpty, share: meetings.share, isMeeting: meetings.current != nil
+            offers: transfers.offers, hasTextOffer: !textOffers.isEmpty, share: meetings.share, isMeeting: meetings.current != nil, sendsCode: codeRequests > 0
         )
         // Without a relay there is nothing to stay connected to.
         if relay == nil { new = ConnectionNeed(isAppVisible: isAppVisible, hasBackgroundTime: hasBackgroundTime) }

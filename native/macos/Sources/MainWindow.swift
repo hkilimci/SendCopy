@@ -259,9 +259,13 @@ struct CodeSection:View {
         if !phones.isEmpty{
             Section{
                 ForEach(phones){phone in Toggle(isOn:Binding(get:{phone.sendsCodes},set:{model.set(codes:$0,from:phone)})){Text("Codes from \(phone.name)")}.disabled(model.busy)}
-                if phones.contains(where:\.sendsCodes){
+                if phones.contains(where:{$0.platform=="android" && $0.sendsCodes}){
                     LabeledContent{Button("Open Bluetooth settings…"){if let url=URL(string:"x-apple.systempreferences:com.apple.BluetoothSettings"){NSWorkspace.shared.open(url)}}}
                         label:{Text("Phone with Android 15 or later");Text("It has to be paired with this Mac once. It finds the Mac only while these settings are open.")}
+                }
+                if phones.contains(where:{$0.platform=="ios" && $0.sendsCodes}){
+                    Text("On your iPhone or iPad, open Send Verification Codes in SendCopy Settings and set up Shortcuts.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }header:{Text("Verification codes")}footer:{Text("A code from the messages of the phone goes to the clipboard of this Mac for \(Int(ReceivedCode.lifetime)) seconds, and not into the history. Turn it on there too: Settings, Send verification codes.").font(.caption).foregroundStyle(.secondary)}
         }

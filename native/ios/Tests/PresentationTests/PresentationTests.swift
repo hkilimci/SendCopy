@@ -311,6 +311,7 @@ final class PresentationTests {
         model.meetings.open("m1")
         #expect(model.activity.message?.text == "This request is no longer waiting.")
         model.meetings.open("m2")
+        try await until("request opened") { !self.core.callsTo("open_request").isEmpty }
         meet("enter-number", "join", "host", #","deviceName":"Tablet""#)
         try await until("question") { self.current(model)?.title == "Type the number that Tablet shows" && self.current(model)?.task == .type }
         // One meeting at a time.

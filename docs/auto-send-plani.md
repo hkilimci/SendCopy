@@ -174,6 +174,8 @@ Dinleyici, kod tanıma, kurulum ekranı ve Mac'te özel pano.
 
 Aynı ekranlar. Windows'un QR üreticisi (`native/windows/Domain/QrCode.cs`) yalnız kısa kodlar için yazılmış, uzun içerik için genişletilir.
 
+iOS için [Kestirmeler eylemi](native-apps.md#verification-codes-with-shortcuts) eklendi. Kullanıcı bilgisayarları seçer ve Mesaj otomasyonunu kurar. SendCopy mesajı telefonda işler, yalnızca doğrulama kodunu gönderir. Kilitli gerçek iPhone'da SMS ile deneme bekliyor.
+
 ### Adım 7: Son inceleme ve yayın
 
 - Kodun ayrı bir güvenlik incelemesi.
@@ -184,7 +186,7 @@ Aynı ekranlar. Windows'un QR üreticisi (`native/windows/Domain/QrCode.cs`) yal
 
 ### Sonra
 
-Serbest regex kuralları ve kopyalama tetikleyicisi (Mac, Windows); iPhone için Kestirmeler ile SMS kodu.
+Serbest regex kuralları ve kopyalama tetikleyicisi (Mac, Windows).
 
 ## Riskler
 

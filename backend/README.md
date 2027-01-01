@@ -46,6 +46,7 @@ value it becomes a part of the value.
 ```bash
 cd backend
 go test ./...
+bash deploy/test-origins.sh
 ```
 
 The tests use a real Socket.IO connection. Package `e2e` runs the test values that
@@ -226,7 +227,10 @@ backend/deploy/deploy.sh root@SERVER
 Devices sign in with the address that they use, and the relay accepts only those in
 `RELAY_ORIGINS`. Groups and devices do not depend on the address, so it can change
 later: add the new one to the setting before the devices use it. `setup.sh` writes
-the setting.
+the setting. Before upgrading an existing installation, add
+`RELAY_ORIGINS=relay.example.com` with your own hostname to
+`/etc/sendcopy/relay.env`. The deploy script checks for an address before
+replacing the running relay.
 
 Use HTTPS in production, restrict the default `Access-Control-Allow-Origin: *`
 CORS setting for browser deployments, and protect the SQLite volume.

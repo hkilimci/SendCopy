@@ -11,6 +11,9 @@ struct TransferJob:Codable,Equatable,Identifiable {
     /// Device ID and name of the other side.
     var target="",peer=""
     let bundle:Bool
+    /// The agent follows this ID even when the relay needs a new transfer ID.
+    var agentID:String?
+    var isStaged:Bool{bundle || agentID != nil}
     /// It goes to the device that used a one-time code, which counts for one transfer.
     var isOneTime=false
     /// The core gives a file its final name when it is complete. Until a clipboard bundle is in the history, that file is the only copy.
@@ -81,6 +84,7 @@ struct TransferJob:Codable,Equatable,Identifiable {
 struct PastTransfer:Codable,Equatable,Identifiable {
     enum Result:String,Codable{case done,cancelled,failed}
     let id:String;let direction:TransferJob.Direction;let title,peer:String;let ended:Date;let result:Result;let note:String?
+    var agentID:String?
     #if DEBUG
     init(screenshotID:String,direction:TransferJob.Direction,title:String,peer:String,minutesAgo:Double){
         id=screenshotID;self.direction=direction;self.title=title;self.peer=peer
@@ -88,7 +92,7 @@ struct PastTransfer:Codable,Equatable,Identifiable {
     }
     #endif
     init(_ job:TransferJob,_ end:TransferJob.End,at ended:Date){
-        id=job.id;direction=job.direction;title=job.title;peer=job.peer;self.ended=ended;result=end.result;note=end.note
+        id=job.id;agentID=job.agentID;direction=job.direction;title=job.title;peer=job.peer;self.ended=ended;result=end.result;note=end.note
     }
 }
 extension Array where Element==PastTransfer {

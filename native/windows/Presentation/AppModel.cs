@@ -153,6 +153,9 @@ public sealed class AppModel : Observable, IAsyncDisposable
     /// The words let a device ask to join the group, so they stay out of the history and are not sent.
     public Task<bool> CopyWordsAsync() => Activity.RunAsync("Copying the words…", () => _clipboard.WriteAsync(PlainEntry(Devices.CodeWords, "This PC"), isPrivate: true));
 
+    public Task<bool> CopyAgentCommandAsync(string command) =>
+        Activity.RunAsync("Copying the command…", () => _clipboard.WriteAsync(PlainEntry(command, "This PC"), isPrivate: true));
+
     /// Puts a verification code on the clipboard for a minute. It stays out of the history and is not sent.
     private async Task TakeCodeAsync(VerificationCode code)
     {

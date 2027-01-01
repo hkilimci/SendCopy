@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.Windows.Storage.Pickers;
 using SendCopy.Platform;
 using SendCopy.Presentation;
 using Windows.System;
@@ -25,16 +27,94 @@ public sealed partial class SettingsView : UserControl
         StartSwitch.IsEnabled = Program.UsesDefaultData;
         Loaded += async (_, _) =>
         {
+            RefreshAgents();
+            if (App.Agents is { } agents) agents.Stopped += OnAgentsStopped;
             // The user can add the language meanwhile.
             TurkishHint.Visibility = PictureReader.IsTurkishMissing ? Visibility.Visible : Visibility.Collapsed;
             if (Model.Devices.IsOnline) Model.RefreshTraffic();
             // Task Manager can change this too.
             StartSwitch.IsOn = await App.SignInStart.IsOnAsync();
         };
+        Unloaded += (_, _) => { if (App.Agents is { } agents) agents.Stopped -= OnAgentsStopped; };
     }
 
     public AppModel Model => App.Model;
     public ShortcutModel Shortcut => App.Shortcut;
+
+    private readonly ClaudeDesktop _claude = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "Claude", "claude_desktop_config.json"), App.AgentPath);
+
+    private void OnAgentsStopped(string message) => RefreshAgents();
+
+    private void RefreshAgents()
+    {
+        if (App.Agents is not { } agents) return;
+        AgentSection.Visibility = Visibility.Visible;
+        AgentsSwitch.IsOn = agents.IsAllowed;
+        AgentsStoppedHint.Visibility = agents.IsAllowed && !agents.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        AgentOptions.Visibility = agents.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        AgentFolders.Children.Clear();
+        if (!agents.IsEnabled) return;
+        foreach (var path in agents.Folders)
+        {
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
+            var remove = new Button { Content = "Remove" };
+            remove.Click += (_, _) =>
+            {
+                Model.Activity.Try(() => agents.RemoveFolder(path));
+                RefreshAgents();
+            };
+            Grid.SetColumn(remove, 1);
+            row.Children.Add(remove);
+            AgentFolders.Children.Add(row);
+        }
+        ClaudeButton.Content = StorePackage.IsCurrent ? "Copy Claude Desktop config"
+            : _claude.IsConnected ? "Disconnect Claude Desktop" : "Connect Claude Desktop";
+    }
+
+    private void OnAgents(object sender, RoutedEventArgs e)
+    {
+        if (App.Agents is not { } agents || agents.IsAllowed == AgentsSwitch.IsOn) return;
+        Model.Activity.Try(() => agents.SetEnabled(AgentsSwitch.IsOn));
+        RefreshAgents();
+    }
+
+    private async void OnAddAgentFolder(object sender, RoutedEventArgs e)
+    {
+        if (await new FolderPicker(XamlRoot.ContentIslandEnvironment.AppWindowId).PickSingleFolderAsync() is { } folder &&
+            App.Agents is { IsEnabled: true } agents)
+        {
+            Model.Activity.Try(() => agents.AddFolder(folder.Path));
+            RefreshAgents();
+        }
+    }
+
+    private void OnCopyCodex(object sender, RoutedEventArgs e) => CopyCommand("codex mcp add");
+    private void OnCopyClaude(object sender, RoutedEventArgs e) => CopyCommand("claude mcp add --scope user");
+
+    private async void CopyCommand(string prefix)
+    {
+        var command = $"{prefix} sendcopy -- '{App.AgentPath.Replace("'", "''")}'";
+        if (await Model.CopyAgentCommandAsync(command)) Model.Activity.Note("Command copied. Paste it in PowerShell.");
+    }
+
+    private async void OnClaudeDesktop(object sender, RoutedEventArgs e)
+    {
+        // MSIX can redirect AppData writes into the package's private storage.
+        if (StorePackage.IsCurrent)
+        {
+            var config = JsonSerializer.Serialize(new { mcpServers = new { sendcopy = new { command = App.AgentPath } } });
+            if (await Model.CopyAgentCommandAsync(config))
+                Model.Activity.Note("Config copied. Merge the sendcopy entry into mcpServers in Claude Desktop's config, then restart Claude Desktop.", stays: true);
+            return;
+        }
+        if (Model.Activity.Try(() => _claude.SetConnected(!_claude.IsConnected)))
+            Model.Activity.Note("Quit Claude Desktop and reopen it to apply the change.");
+        RefreshAgents();
+    }
 
     private void OnConnect(object sender, RoutedEventArgs e) => _ = Model.Devices.ToggleConnectionAsync();
     private void OnRelayChanged(object sender, SelectionChangedEventArgs e) => Model.Devices.UsesOwnRelay = RelayBox.SelectedIndex == 1;

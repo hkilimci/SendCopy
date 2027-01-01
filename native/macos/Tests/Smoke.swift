@@ -90,6 +90,11 @@ struct Smoke{
         try check(jobs[1].outcome(of:failure("disconnected")) == .wait && jobs[1].outcome(of:failure("retry_later","rate_limited")) == .wait,"connection trouble continues without the user")
         guard case .hold(let reissued)=jobs[1].outcome(of:failure("rejected","declined")) else{throw TestFailure()}
         try check(reissued.id != "2" && reissued.problem=="why" && reissued.path==jobs[1].path,"a closed offer is retried under a new ID")
+        var agentJob=jobs[1];agentJob.agentID=agentJob.id
+        guard case .hold(let retry)=agentJob.outcome(of:failure("rejected","declined")) else{throw TestFailure()}
+        let restoredJob=try JSONDecoder().decode(TransferJob.self,from:JSONEncoder().encode(retry))
+        let past=PastTransfer(restoredJob,.init(),at:Date())
+        try check(restoredJob.id != "2" && restoredJob.agentID=="2" && restoredJob.isStaged && past.agentID=="2","the agent can follow a retry through restart and completion")
         var shared=jobs[1];shared.isOneTime=true
         func failed(_ note:String,_ message:String)->TransferJob.Outcome{.drop(TransferJob.End(result:.failed,note:note,message:message))}
         try check(shared.outcome(of:failure("rejected","declined")) == failed("why Create a new code to send it again.","a.txt: why Create a new code to send it again.") && shared.outcome(of:failure("rejected","removed")) == shared.outcome(of:failure("rejected","declined")) && shared.outcome(of:failure("disconnected")) == .wait,"a used code cannot be tried again")
@@ -268,10 +273,22 @@ struct Smoke{
         let open=root.appendingPathComponent("open"),closed=root.appendingPathComponent("open-not"),manager=FileManager.default
         for folder in [open,closed]{try manager.createDirectory(at:folder,withIntermediateDirectories:false);try Data("x".utf8).write(to:folder.appendingPathComponent("file"))}
         try manager.createSymbolicLink(at:open.appendingPathComponent("link"),withDestinationURL:closed.appendingPathComponent("file"))
-        func allowed(_ path:String)->Bool{(try? AgentFiles.allowed(path,in:[open.path])) != nil}
+        let folders=[AgentFiles.real(open.path)!]
+        func allowed(_ path:String)->Bool{(try? AgentFiles.allowed(path,in:folders)) != nil}
         try check(allowed(open.path+"/file") && allowed(closed.path+"/../open/file"),"a file in an allowed folder")
         for path in [open.path,closed.path+"/file",open.path+"/link",open.path+"/../open-not/file",open.path+"/missing","file",""]{try check(!allowed(path),"not allowed: \(path)")}
 
+        let staged=root.appendingPathComponent("staged"),original=open.appendingPathComponent("file")
+        let name=try AgentFiles.stage(original.path,in:folders,to:staged)
+        try Data("changed".utf8).write(to:original)
+        let copy=try Data(contentsOf:staged)
+        try check(name=="file" && copy==Data("x".utf8),"a queued file keeps its original contents and name")
+        let other=root.appendingPathComponent("other")
+        try manager.linkItem(at:closed.appendingPathComponent("file"),to:open.appendingPathComponent("hard"))
+        for item in ["link","hard"]{
+            let denied=try? AgentFiles.stage(open.appendingPathComponent(item).path,in:folders,to:other)
+            try check(denied==nil && !manager.fileExists(atPath:other.path),"no copy of an outside file")
+        }
         let socket=root.appendingPathComponent("a").path
         let server=AgentServer(path:socket){request in
             if request["op"] as? String=="devices"{return [["id":"p","name":"Phone","platform":"ios","online":true]]}

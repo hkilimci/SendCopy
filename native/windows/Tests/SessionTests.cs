@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SendCopy.Domain;
+using SendCopy.Platform;
 using SendCopy.Session;
 using Xunit;
 
@@ -60,6 +61,24 @@ public class SessionTests : IDisposable
         File.Delete(path);
         Directory.CreateDirectory(path);
     }
+
+    [Fact]
+    public Task An_unsaved_revocation_stays_visible_and_can_be_retried() => Run(async () =>
+    {
+        var session = Open();
+        session.ChangeSettings(s => s with { AgentsAllowed = true });
+        using var agents = new AgentServer(session, _folder.Root);
+        if (OperatingSystem.IsWindows()) agents.SetEnabled(true);
+        var obstacle = Directory.CreateDirectory(_folder[Path.Combine("data", "settings.enc.tmp")]);
+        Assert.ThrowsAny<UnauthorizedAccessException>(() => agents.SetEnabled(false));
+        Assert.False(agents.IsEnabled);
+        Assert.True(agents.IsAllowed);
+        obstacle.Delete();
+        agents.SetEnabled(false);
+        Assert.False(agents.IsAllowed);
+        Assert.False(Open().Settings.AgentsAllowed);
+        await Task.CompletedTask;
+    });
 
     private void ListOffers(params object[] offers)
     {

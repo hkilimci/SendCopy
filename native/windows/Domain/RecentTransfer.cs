@@ -6,7 +6,7 @@ public enum TransferResult { Done, Cancelled, Failed }
 
 /// A transfer that is over. It has the ID of its job. `Note` says what the result alone does not.
 public sealed record RecentTransfer(
-    string Id, TransferDirection Direction, string Title, string PeerName, DateTimeOffset Ended, TransferResult Result, string? Note = null)
+    string Id, TransferDirection Direction, string Title, string PeerName, DateTimeOffset Ended, TransferResult Result, string? Note = null, string? AgentId = null)
 {
     public const int Max = 50;
 

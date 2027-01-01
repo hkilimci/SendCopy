@@ -87,6 +87,30 @@ public sealed class TransferManager
         Enqueue(files.Select(file => NewSend(file, peer, server)));
     }
 
+    /// A queued transfer must keep the exact file that was approved, even on retry or after a restart.
+    public async Task<string> SendAgentFileAsync(FileStream source, Func<Peer> checkTarget, CancellationToken cancellation)
+    {
+        var server = RequireServer();
+        var id = TransferJob.NewId();
+        var path = Path.Combine(_vault.CreateWorkFolder(id), "content");
+        try
+        {
+            await using (var copy = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+                await source.CopyToAsync(copy, cancellation);
+            await LocalFiles.CheckSendableAsync(path);
+            cancellation.ThrowIfCancellationRequested();
+            if (server != RequireServer()) throw new SessionException("The relay changed. Try again.");
+            var peer = checkTarget();
+            Enqueue([NewSend(path, peer, server) with { AgentId = id, Name = Path.GetFileName(source.Name) }]);
+            return id;
+        }
+        catch
+        {
+            _vault.RemoveWorkFolder(path);
+            throw;
+        }
+    }
+
     /// `all` also accepts further files of this sender while they keep arriving.
     public void Accept(IncomingOffer offer, bool all = false)
     {
@@ -320,6 +344,7 @@ public sealed class TransferManager
         await _core.CallAsync(new
         {
             op = "send_file", transferId = job.Id, deviceId = job.PeerId, path = job.Path, name = job.Name, content = job.IsBundle ? "clipboard" : "file",
+            inGroup = job.AgentId is not null,
         }, CoreLane.Own);
         return new TransferOutcome.Drop(TransferResult.Done);
     }

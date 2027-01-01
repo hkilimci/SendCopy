@@ -19,6 +19,15 @@ struct SettingsView: View {
                 NameSection(settings: model.settings)
                 if host.notifications.isDenied { notifications }
                 ClipboardSection(settings: model.settings)
+                SwiftUI.Section {
+                    NavigationLink {
+                        VerificationCodesView(settings: model.settings)
+                            .messages(model.activity)
+                    } label: {
+                        LabeledContent("Send Verification Codes", value: model.settings.codeReceivers.isEmpty ? "Off" : "On")
+                    }
+                    .accessibilityIdentifier("verificationCodes")
+                }
                 AppearanceSection(settings: model.settings)
                 HistorySection(model: model, settings: model.settings, question: $question)
                 SwiftUI.Section {} footer: {
@@ -104,6 +113,55 @@ private struct ClipboardSection: View {
             Toggle("Send Copied Text to My Group", isOn: $settings.sharesCopies).accessibilityIdentifier("shareCopies")
             Toggle("Copy Received Items", isOn: $settings.copiesReceived).accessibilityIdentifier("copyReceived")
         } header: { Text("Clipboard") } footer: { Text(SettingsModel.shareHelp) }
+    }
+}
+
+private struct VerificationCodesView: View {
+    let settings: SettingsModel
+
+    var body: some View {
+        Form {
+            SwiftUI.Section {
+                ForEach(settings.computers) { computer in
+                    Toggle(isOn: Binding(
+                        get: { settings.codeReceivers.contains(computer.id) },
+                        set: { settings.allowCodes($0, to: computer) }
+                    )) {
+                        Text(verbatim: computer.name)
+                        Text(computer.isOnline ? "Online" : "Offline")
+                    }
+                    .accessibilityIdentifier("codeReceiver-\(computer.id)")
+                }
+                if settings.computers.isEmpty {
+                    Text("Connect to a group with a Mac or Windows PC to choose a computer.").foregroundStyle(.secondary)
+                }
+                if !settings.codeReceivers.isEmpty {
+                    Button("Stop Sending Codes", role: .destructive) { settings.stopSendingCodes() }
+                }
+            } header: { Text("Computers") } footer: {
+                Text("Shortcuts passes a message to SendCopy on this device. Only its verification code goes to the selected online computers. Anyone with access to their clipboard could use it.")
+            }
+            SwiftUI.Section {
+                Text("On each computer, open Devices in SendCopy and allow verification codes from this device.")
+                Button(settings.testingCodes ? "Sending a Test Code…" : "Send a Test Code") { settings.testCodes() }
+                    .disabled(settings.testingCodes || settings.codeReceivers.isEmpty).accessibilityIdentifier("testCode")
+                ForEach(settings.codeTestResults) { result in
+                    VStack(alignment: .leading, spacing: 4) {
+                        UserText(result.name)
+                        Text(result.status.rawValue).font(.subheadline).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("codeResult-\(result.id)")
+                    }
+                }
+            } header: { Text("Check the connection") }
+            SwiftUI.Section {
+                Text("1. In Shortcuts, open Automation, tap + and choose Message.")
+                Text("2. Choose a sender or enter a phrase your messages contain. Choose Run Immediately.")
+                Text("3. Add the SendCopy action Send Verification Code. Set Message to the content of Shortcut Input and save.")
+            } header: { Text("Set up Shortcuts") } footer: {
+                Text("SendCopy ignores messages without a recognized code. It does not save messages or codes in your history.")
+            }
+        }
+        .navigationTitle("Send Verification Codes").navigationBarTitleDisplayMode(.inline)
     }
 }
 

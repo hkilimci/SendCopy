@@ -7,8 +7,6 @@ namespace SendCopy.Presentation;
 /// Another device of the group.
 public sealed class PeerRow(Peer peer) : Observable
 {
-    /// Only this platform can read the codes of messages.
-    private const string PhonePlatform = "android";
     private Peer _peer = peer;
 
     public Peer Peer => _peer;
@@ -16,14 +14,16 @@ public sealed class PeerRow(Peer peer) : Observable
     public bool IsOnline => _peer.IsOnline;
     public string Detail => _peer.IsOnline ? Texts.Platform(_peer.Platform) : $"{Texts.Platform(_peer.Platform)} · offline";
     /// It can send the verification codes of its messages.
-    public bool HasCodes => _peer.Platform == PhonePlatform;
+    public bool HasCodes => _peer.Platform is "android" or "ios";
+    public bool UsesShortcuts => _peer.Platform == "ios";
+    public bool UsesAndroid => _peer.Platform == "android";
     public bool SendsCodes => _peer.SendsCodes;
     public string CodesText => $"Codes from messages on {Name} go to the clipboard for 60 seconds.";
 
     internal void Update(Peer peer)
     {
         if (!Set(ref _peer, peer, nameof(Peer))) return;
-        foreach (var name in new[] { nameof(Name), nameof(IsOnline), nameof(Detail), nameof(HasCodes), nameof(SendsCodes), nameof(CodesText) }) Raise(name);
+        foreach (var name in new[] { nameof(Name), nameof(IsOnline), nameof(Detail), nameof(HasCodes), nameof(UsesShortcuts), nameof(UsesAndroid), nameof(SendsCodes), nameof(CodesText) }) Raise(name);
     }
 
     /// The switch shows the choice of the user before the core has it. This returns to the state that is valid.

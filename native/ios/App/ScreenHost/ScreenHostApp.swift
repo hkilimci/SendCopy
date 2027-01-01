@@ -101,6 +101,10 @@ private final class Stage {
                 try await join(model)
                 if Self.isStore { try await fillStoreTransfers(model) } else { try await fillTransfers(model) }
                 show(.transfers, model)
+            case "verification-codes":
+                core.answer("send_code", #"{"state":"received"}"#)
+                try await join(model)
+                model.isSettingsOpen = true
             case "settings-offline":
                 show(.history, model)
                 model.isSettingsOpen = true
