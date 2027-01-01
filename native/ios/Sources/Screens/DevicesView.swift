@@ -62,7 +62,10 @@ struct DevicesView: View {
     private func members(_ peers: [PeerRow]) -> some View {
         if let problem = model.devices.groupProblem {
             SwiftUI.Section {
-                Label { Text(verbatim: problem) } icon: { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }.accessibilityIdentifier("groupProblem")
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityHidden(true)
+                    Text(verbatim: problem).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("groupProblem")
+                }
             }
         }
         if model.devices.isCheckingGroup { HStack(spacing: 12) { ProgressView(); Text("Checking the group…") } }

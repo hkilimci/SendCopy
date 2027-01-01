@@ -87,7 +87,9 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(element(app, "qrCode").exists)
         XCTAssertFalse(element(app, "enterNumber").isEnabled)
         tap(app, "numberInput")
-        app.typeText("654321")
+        // The sheet can still be resizing when the number field first appears.
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 2) { tap(app, "numberInput") }
+        app.textFields["numberInput"].typeText("654321")
         // The simulator puts its keyboard away with the next touch, wherever that is, and on an iPad this moves the sheet.
         tap(app, "meetingTitle")
         Thread.sleep(forTimeInterval: 1)

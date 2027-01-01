@@ -84,6 +84,8 @@ final class ScreenTests: XCTestCase {
         var touched = Set<String>()
         var last = ""
         var steps = 0
+        // In landscape the detail actions occupy the lower part of the screen.
+        let range = page.hasPrefix("detail-") && name == "turned" ? 0.36...0.52 : 0.5...0.7
         for number in 0..<40 {
             guard let tree = try? app.snapshot() else { return XCTFail("\(page): no snapshot") }
             let now = describe(tree)
@@ -91,20 +93,21 @@ final class ScreenTests: XCTestCase {
             last = now
             capture("\(name)-\(page)" + (number == 0 ? "" : "-\(number)"))
             look(tree, page, &seen, &touched)
-            scroll()
+            scroll(range: range)
             steps = number
         }
         for id in seen.subtracting(touched).sorted() { XCTFail("\(page): \(id) is always covered") }
         audit(page)
         for _ in 0..<steps {
-            scroll(back: true)
+            scroll(back: true, range: range)
             audit(page)
         }
     }
 
     /// Less than the free place between the bars, also on a small phone that is turned, so that everything stops there once.
-    private func scroll(back: Bool = false) {
-        let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)), high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    private func scroll(back: Bool = false, range: ClosedRange<Double> = 0.5...0.7) {
+        let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: range.upperBound))
+        let high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: range.lowerBound))
         let (start, end) = back ? (high, low) : (low, high)
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.2)
         Thread.sleep(forTimeInterval: 0.3)
@@ -125,8 +128,8 @@ final class ScreenTests: XCTestCase {
                 let id = element.identifier
                 // Text of people has any length and may end with dots. It can also be an address or the name of a file.
                 if id == "userText", issue.auditType != .hitRegion { return true }
-                // A text by itself is nothing to touch.
-                if element.elementType == .staticText, issue.auditType == .hitRegion { return true }
+                // Text and activity indicators have no action.
+                if issue.auditType == .hitRegion, [.staticText, .activityIndicator].contains(element.elementType) { return true }
                 // The search field of iOS.
                 if element.elementType == .searchField { return true }
                 XCTFail("\(page): \(issue.compactDescription) \(id) \"\(element.label.prefix(40))\" \(element.frame)")

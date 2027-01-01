@@ -261,6 +261,7 @@ final class HostTests {
         try await until("code", seconds: 20) { a.meetings.groupCode != nil }
         // The lock would end the meeting.
         try await until("screen on", seconds: 5) { UIApplication.shared.isIdleTimerDisabled }
+        b.meetings.isScanning = true
         b.meetings.scanned(try #require(a.meetings.groupCode).qr)
         try await until("devices", seconds: 20) { self.peers(a).contains(where: \.isOnline) && self.peers(b).contains(where: \.isOnline) }
         try await until("window closed", seconds: 20) { !a.meetings.isShowingGroup }
