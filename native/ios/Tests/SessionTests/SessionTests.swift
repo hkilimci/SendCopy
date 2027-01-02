@@ -1716,6 +1716,30 @@ final class SessionTests {
         #expect(session.traffic.usage == nil)
     }
 
+    @Test func olderAnswerDoesNotReplaceTheTrafficWarning() async throws {
+        func usage(_ bytes: Int) -> String { #"{"groupBytes":\#(bytes),"groupLimit":1000,"resetsAt":1800144000000}"# }
+        core.answer("relay_usage", usage(700))
+        let session = try await connect()
+        try await until("usage") { session.traffic.usage?.usedBytes == 700 }
+        let answer = Later()
+        let asked = Locked(false), answered = Locked(false)
+        core.answer("relay_usage") { _ in
+            asked.value = true
+            defer { answered.value = true }
+            return try await answer.wait()
+        }
+        session.traffic.refresh()
+        try await until("question") { asked.value }
+        core.emit("relay-usage-warning", usage(800))
+        try await until("warning") { session.traffic.usage?.usedBytes == 800 }
+        answer.give(try JSON(parsing: usage(790)))
+        try await until("older answer") { answered.value }
+        #expect(session.traffic.usage?.usedBytes == 800)
+        core.answer("relay_usage", usage(810))
+        session.traffic.refresh()
+        try await until("newer answer") { session.traffic.usage?.usedBytes == 810 }
+    }
+
     @Test func failedHistoryWriteIsReportedAndTriedAgain() async throws {
         let session = try await open()
         _ = folder.write("data/entries")

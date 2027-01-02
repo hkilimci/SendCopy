@@ -951,7 +951,21 @@ func TestOneTimeCodeLeadsToOneMeeting(t *testing.T) {
 	b.bad("unknown_code", got)
 	_, got = meetAsk(a, "transfer", code, "")
 	a.bad("unknown_code", got)
+
+	// Closing A locally does not order the relay's disconnect handler before
+	// B's request. Listen on A's server socket after the relay's own handler.
+	env.server.mu.Lock()
+	sock := env.server.sockets[a.socketID]
+	env.server.mu.Unlock()
+	if sock == nil {
+		t.Fatal("sender is not connected")
+	}
+	disconnected := make(chan struct{})
+	if err := sock.Once("disconnect", func(...any) { close(disconnected) }); err != nil {
+		t.Fatal(err)
+	}
 	a.close()
+	waitChan(t, disconnected, "the relay to disconnect the sender")
 	_, got = meetAsk(b, "transfer", code, "")
 	b.bad("sender_offline", got)
 	a = env.again(a)
