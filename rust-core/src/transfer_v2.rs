@@ -655,6 +655,9 @@ impl Client {
     /// sender passes `None`.
     pub async fn discard_transfer(&self, id: &str, destination: Option<&Path>, options: TransferOptions) -> Result<()> {
         if let Some(destination) = destination { remove_partial(id, destination).await?; }
+        // Otherwise the next code would wait for a file that never comes.
+        if self.ticket(id).await?.is_none() { self.trust().end_unused_one_time(); }
+        self.trust().end_one_time(id);
         match self.cancel_transfer(id, options).await {
             // Nothing is left to cancel.
             Err(error) if matches!(error.reason(), Some("unavailable" | "state")) => self.drop_ticket(id).await,
@@ -688,10 +691,15 @@ impl Client {
         if !meta.is_file() || size == 0 || size > MAX_FILE_SIZE { return Err(Error::Invalid("unsupported source size or type".into())); }
         // An earlier run may have offered it already.
         let earlier = self.ticket(id).await?.filter(|ticket| ticket.is_sender);
+        if earlier.is_none() {
+            // The code is for this file from now on. Reading a large one takes time.
+            let mut trust = self.trust();
+            if let Some(peer) = trust.find(file.device_id) { let _ = trust.way_for_file(&peer, id); }
+        }
         let sha = tokio::select! {
             biased;
             _ = control.cancelled() => return match earlier {
-                None => Err(cancelled()),
+                None => { self.trust().end_one_time(id); Err(cancelled()) }
                 Some(ticket) => { let result = self.stop(id, options).await; self.conclude(&ticket, result, &options).await }
             },
             result = source_hash(file.path, &mut source, size) => result?,

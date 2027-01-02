@@ -493,6 +493,17 @@ async fn the_next_code_waits_for_the_file_of_the_last_one() {
     assert_eq!(guest.enter_code("123456").await.unwrap_err().reason(), Some("busy"));
     exchange(&host, &guest, root.path(), over(RELAY_ONLY), TransferTransport::Relay).await;
     meet_for_a_file(&guest, &host, true).await;
+    // A file that the user gives up while it is read, and one that this device has not begun to send.
+    let source = root.path().join("source");
+    tokio::fs::write(&source, data(1, 0)).await.unwrap();
+    let (id, target, control) = (new_id(), host.id(), TransferControl::default());
+    control.cancel();
+    assert_eq!(guest.send_file(file(&id, &target, &source), over(RELAY_ONLY), &control, |_, _| {}).await.unwrap_err().reason(), Some("cancelled"));
+    guest.create_one_time_code().await.unwrap();
+    let host = Device::new(&relay, "Tablet").await;
+    meet_for_a_file(&guest, &host, true).await;
+    guest.discard_transfer(&new_id(), None, over(RELAY_ONLY)).await.unwrap();
+    guest.create_one_time_code().await.unwrap();
 
     // In a group the file goes the way of the group, and the code is over as well.
     let (a, b) = group(&relay).await;

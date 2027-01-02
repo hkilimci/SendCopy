@@ -472,6 +472,14 @@ impl Trust {
         self.drop_strangers();
     }
 
+    /// The user of the host gave up the file before this device began to send it. Then it cannot be known whether the
+    /// transfer was the one of the code.
+    pub fn end_unused_one_time(&mut self) {
+        if self.one_time.as_ref().is_none_or(|one| one.side != Side::Host || one.transfer.is_some()) { return; }
+        self.one_time = None;
+        self.drop_strangers();
+    }
+
     /// The file of the last code has not come far enough for another code.
     pub fn is_one_time_open(&self, now: Instant) -> bool { self.one_time.as_ref().is_some_and(|one| now + (ONE_TIME - ONE_TIME_ALONE) < one.until) }
 
